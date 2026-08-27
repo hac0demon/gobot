@@ -90,5 +90,3 @@ When adding a new tool in `pkg/tools`:
 ## ⚠️ Critical Warnings
 - **Terminal Access:** The agent has access to `terminal_tools.go`. Be extremely cautious when modifying the execution pipeline to prevent accidental recursive loops or destructive commands.
 - **MCP Compliance:** Ensure any changes to `pkg/mcp` maintain compatibility with the Model Context Protocol specification.
-
-- **Fixing Import/Type Errors**: When types are moved to `pkg/agent/types.go`, import `"gobot/pkg/agent"` in the target file and prefix types as `agent.Type` (e.g., `agent.Message`, `agent.ToolCall`).
