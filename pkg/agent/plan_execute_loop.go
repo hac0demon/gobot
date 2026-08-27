@@ -1,0 +1,221 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"gobot/pkg/types"
+	"regexp"
+	"strings"
+
+	"gobot/pkg/acp"
+)
+
+type PlanExecuteLoop struct {
+	MaxDepth int
+}
+
+func NewPlanExecuteLoop(maxDepth int) *PlanExecuteLoop {
+	return &PlanExecuteLoop{MaxDepth: maxDepth}
+}
+
+type ExecutionPlan struct {
+	Task  string   `json:"task"`
+	Steps []string `json:"steps"`
+}
+
+func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
+	if len(*lctx.Messages) > 0 {
+		lastIdx := len(*lctx.Messages) - 1
+		if (*lctx.Messages)[lastIdx].Role == "user" {
+			(*lctx.Messages)[lastIdx].Content = EnrichPromptWithFileContext((*lctx.Messages)[lastIdx].Content)
+		}
+	}
+
+	plan, err := p.generatePlan(ctx, lctx)
+	if err != nil || len(plan.Steps) == 0 {
+		fmt.Printf("\033[31m❌ Planning phase failed or returned 0 steps. Falling back to single turn.\033[0m\n")
+		return err
+	}
+
+	fmt.Printf("\n\033[35m📋 Initial Plan Generated (%d steps):\033[0m\n", len(plan.Steps))
+	for i, step := range plan.Steps {
+		fmt.Printf("  %d. %s\n", i+1, step)
+	}
+	fmt.Println()
+
+	for i := 0; i < len(plan.Steps); i++ {
+		if i >= p.MaxDepth {
+			fmt.Println("\033[31m⚠️ Maximum plan depth reached. Delegating remaining tasks via ACP...\033[0m")
+			return acp.DelegateTask(ctx, "claude-agent-acp", fmt.Sprintf("%s\n\nRemaining plan steps: %v", plan.Task, plan.Steps[i:]))
+		}
+
+		currentStep := plan.Steps[i]
+		fmt.Printf("\033[36m🚀 Executing Step %d/%d: %s\033[0m\n", i+1, len(plan.Steps), currentStep)
+
+		stepCompleted, err := p.executeStep(ctx, lctx, i+1, len(plan.Steps), currentStep)
+		if err != nil {
+			fmt.Printf("\033[31m❌ Error executing step %d: %v\033[0m\n", i+1, err)
+		}
+
+		p.persist(lctx)
+
+		if !stepCompleted {
+			fmt.Printf("\033[33m⚠️ Step %d failed to complete. Re-evaluating remaining plan...\033[0m\n", i+1)
+			newSteps, replanErr := p.replan(ctx, lctx, plan.Task, i, plan.Steps)
+			if replanErr == nil && len(newSteps) > 0 {
+				plan.Steps = append(plan.Steps[:i], newSteps...)
+				fmt.Printf("\033[32m🔄 Plan updated! Remaining steps: %d\033[0m\n", len(plan.Steps)-i)
+			}
+		}
+	}
+
+	p.persist(lctx)
+	fmt.Println("\033[32m✔ Plan-and-Execute task sequence completed!\033[0m")
+	return nil
+}
+
+func (p *PlanExecuteLoop) generatePlan(ctx context.Context, lctx *LoopContext) (*ExecutionPlan, error) {
+	lastUserMsg := (*lctx.Messages)[len(*lctx.Messages)-1].Content
+
+	plannerPrompt := fmt.Sprintf(`[USER TASK]: %s
+
+Decompose this task into a concise, ordered list of concrete execution steps.
+Return ONLY a valid JSON object matching this schema:
+{
+  "task": "short summary of goal",
+  "steps": [
+    "Step 1 action",
+    "Step 2 action"
+  ]
+}`, lastUserMsg)
+
+	reqPayload := types.ChatRequest{
+		Model:       *lctx.ModelID,
+		Messages:    []types.Message{{Role: "user", Content: plannerPrompt}},
+		Temperature: 0.1,
+	}
+
+	fmt.Printf("%s \033[36mGoBot Planner [%s] Generating Execution Plan...\033[0m\n", lctx.Security.GetMode().Emoji(), *lctx.ModelID)
+
+	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
+	if err != nil {
+		return nil, err
+	}
+	if len(chatResp.Choices) == 0 {
+		return nil, fmt.Errorf("failed to decode planner response")
+	}
+
+	content := chatResp.Choices[0].Message.Content
+	content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, ""))
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+
+	var plan ExecutionPlan
+	if err := json.Unmarshal([]byte(content), &plan); err != nil || len(plan.Steps) == 0 {
+		lines := strings.Split(content, "\n")
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if len(line) > 0 && (line[0] >= '1' && line[0] <= '9') {
+				plan.Steps = append(plan.Steps, line)
+			}
+		}
+		plan.Task = lastUserMsg
+	}
+
+	return &plan, nil
+}
+
+func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, stepNum, totalSteps int, stepDesc string) (bool, error) {
+	stepDirective := fmt.Sprintf("[ACTIVE PLAN STEP %d/%d]: %s\nExecute only the tools required to complete this step.", stepNum, totalSteps, stepDesc)
+	*lctx.Messages = append(*lctx.Messages, types.Message{Role: "user", Content: stepDirective})
+
+	reqPayload := types.ChatRequest{
+		Model:       *lctx.ModelID,
+		Messages:    *lctx.Messages,
+		Tools:       lctx.Registry.GetDefinitions(),
+		Temperature: 0.1,
+	}
+
+	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
+	if err != nil {
+		return false, err
+	}
+	if len(chatResp.Choices) == 0 {
+		return false, fmt.Errorf("failed to decode response")
+	}
+
+	assistantMsg := chatResp.Choices[0].Message
+	assistantMsg.Content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(assistantMsg.Content, ""))
+
+	if len(assistantMsg.ToolCalls) == 0 && strings.Contains(assistantMsg.Content, "<|tool_call|>") {
+		ParseFallbackToolCalls(&assistantMsg)
+	}
+
+	if assistantMsg.Content != "" {
+		fmt.Printf("\n%s \033[1mGoBot Executor:\033[0m %s\n", lctx.Security.GetMode().Emoji(), assistantMsg.Content)
+	}
+
+	*lctx.Messages = append(*lctx.Messages, assistantMsg)
+
+	if len(assistantMsg.ToolCalls) > 0 {
+		for _, toolCall := range assistantMsg.ToolCalls {
+			toolResult := ExecuteToolCall(ctx, lctx, toolCall)
+			*lctx.Messages = append(*lctx.Messages, types.Message{
+				Role:       "tool",
+				ToolCallID: toolCall.ID,
+				Content:    toolResult,
+			})
+			p.persist(lctx)
+		}
+	}
+
+	return true, nil
+}
+
+func (p *PlanExecuteLoop) replan(ctx context.Context, lctx *LoopContext, originalTask string, currentIdx int, steps []string) ([]string, error) {
+	replanPrompt := fmt.Sprintf(`[GOAL]: %s
+[COMPLETED STEPS]: %v
+[FAILED STEP]: %s
+
+Re-evaluate the problem and output an updated JSON list of remaining steps:
+{
+  "steps": ["Revised step 1", "Revised step 2"]
+}`, originalTask, steps[:currentIdx], steps[currentIdx])
+
+	reqPayload := types.ChatRequest{
+		Model:       *lctx.ModelID,
+		Messages:    []types.Message{{Role: "user", Content: replanPrompt}},
+		Temperature: 0.1,
+	}
+
+	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
+	if err != nil {
+		return nil, err
+	}
+	if len(chatResp.Choices) == 0 {
+		return nil, fmt.Errorf("failed to decode replan response")
+	}
+
+	content := chatResp.Choices[0].Message.Content
+	content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, ""))
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+
+	var result struct {
+		Steps []string `json:"steps"`
+	}
+	if err := json.Unmarshal([]byte(content), &result); err != nil {
+		return nil, err
+	}
+
+	return result.Steps, nil
+}
+
+func (p *PlanExecuteLoop) persist(lctx *LoopContext) {
+	if lctx.SessionDir != "" {
+		SaveSessionHistory(lctx.SessionDir, *lctx.Messages)
+	}
+}

@@ -1,0 +1,676 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"gobot/pkg/types"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxPackageBundleBytes int64 = 32768 // 32 KB threshold
+const defaultLMStudioURL = "http://localhost:1234/v1"
+
+var (
+	prewarmedModels = make(map[string]bool)
+	prewarmMutex    sync.Mutex
+)
+
+// DefaultLLMClient implements types.LLMClient over standard HTTP
+type DefaultLLMClient struct {
+	HTTPClient *http.Client
+	BaseURL    string
+}
+
+func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient {
+	if baseURL == "" {
+		baseURL = GetBaseURL()
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 360 * time.Second}
+	}
+	return &DefaultLLMClient{
+		HTTPClient: client,
+		BaseURL:    baseURL,
+	}
+}
+
+func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (*types.ChatResponse, error) {
+	jsonData, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+
+	maxRetries := 3
+	initialBackoff := 1 * time.Second
+	var lastErr error
+
+	baseURL := c.BaseURL
+	if baseURL == "" {
+		baseURL = GetBaseURL()
+	}
+
+	for i := 0; i < maxRetries; i++ {
+		reqHttp, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/chat/completions", bytes.NewBuffer(jsonData))
+		if err != nil {
+			return nil, err
+		}
+		reqHttp.Header.Set("Content-Type", "application/json")
+
+		resp, err := c.HTTPClient.Do(reqHttp)
+		if err == nil && resp.StatusCode < 500 {
+			defer resp.Body.Close()
+			var chatResp types.ChatResponse
+			if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
+				return nil, fmt.Errorf("failed to decode response: %v", err)
+			}
+			return &chatResp, nil
+		}
+
+		lastErr = err
+		if resp != nil {
+			lastErr = fmt.Errorf("server returned status %d", resp.StatusCode)
+			resp.Body.Close()
+		}
+
+		if i < maxRetries-1 {
+			backoff := initialBackoff * (1 << i)
+			fmt.Printf("\033[33m⚠️ LLM Request failed (attempt %d/%d). Retrying in %v...\033[0m\n", i+1, maxRetries, backoff)
+			time.Sleep(backoff)
+		}
+	}
+
+	return nil, fmt.Errorf("LLM call failed after %d attempts: %v", maxRetries, lastErr)
+}
+
+func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMsg types.Message) {
+	prewarmMutex.Lock()
+	if prewarmedModels[modelID] {
+		prewarmMutex.Unlock()
+		return
+	}
+	prewarmedModels[modelID] = true
+	prewarmMutex.Unlock()
+
+	fmt.Printf("\033[35m🔥 Pre-warming KV prefix cache for [%s]...\033[0m\n", modelID)
+
+	llmClient := NewDefaultLLMClient(client, baseURL)
+	reqPayload := types.ChatRequest{
+		Model: modelID,
+		Messages: []types.Message{
+			systemMsg,
+			{Role: "user", Content: "ping"},
+		},
+		MaxTokens:   1,
+		Temperature: 0.0,
+	}
+
+	_, err := llmClient.CallLLM(context.Background(), reqPayload)
+	if err == nil {
+		fmt.Printf("\033[32m✔ KV Cache pre-warmed for [%s]\033[0m\n\n", modelID)
+	} else {
+		fmt.Printf("\033[33m⚠️ Pre-warm ping skipped: %v\033[0m\n\n", err)
+	}
+}
+
+func GetToolCallSignature(toolCalls []types.ToolCall) string {
+	var sigs []string
+	for _, tc := range toolCalls {
+		sigs = append(sigs, fmt.Sprintf("%s:%s", tc.Function.Name, tc.Function.Arguments))
+	}
+	return strings.Join(sigs, "|")
+}
+
+func RepairToolCallArguments(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return "{}"
+	}
+
+	raw = strings.ReplaceAll(raw, `<|"|>,content:<|"|>`, `","content":"`)
+	raw = strings.ReplaceAll(raw, `<|"|>`, `"`)
+	raw = regexp.MustCompile(`<\|?tool_call\|?>`).ReplaceAllString(raw, "")
+	raw = strings.TrimSpace(raw)
+
+	unquotedKeyRe := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
+	raw = unquotedKeyRe.ReplaceAllString(raw, `$1"$2":`)
+
+	var testObj map[string]interface{}
+	if json.Unmarshal([]byte(raw), &testObj) == nil {
+		return raw
+	}
+
+	var sbEscapes strings.Builder
+	runes := []rune(raw)
+	n := len(runes)
+	for i := 0; i < n; i++ {
+		if runes[i] == '\\' && i+1 < n {
+			next := runes[i+1]
+			if next == '"' || next == '\\' || next == '/' || next == 'b' || next == 'f' || next == 'n' || next == 'r' || next == 't' || next == 'u' {
+				sbEscapes.WriteRune('\\')
+				sbEscapes.WriteRune(next)
+				i++
+			} else {
+				sbEscapes.WriteString(`\\`)
+			}
+		} else {
+			sbEscapes.WriteRune(runes[i])
+		}
+	}
+	raw = sbEscapes.String()
+
+	if json.Unmarshal([]byte(raw), &testObj) == nil {
+		return raw
+	}
+
+	keyHeaderRe := regexp.MustCompile(`(?:^\{|\,)\s*"([a-zA-Z0-9_]+)"\s*:\s*"`)
+	indices := keyHeaderRe.FindAllStringIndex(raw, -1)
+
+	if len(indices) > 0 {
+		var sb strings.Builder
+		sb.WriteString("{")
+
+		for i := 0; i < len(indices); i++ {
+			match := keyHeaderRe.FindStringSubmatch(raw[indices[i][0]:indices[i][1]])
+			keyName := match[1]
+
+			valStart := indices[i][1]
+			var valEnd int
+
+			if i+1 < len(indices) {
+				valEnd = indices[i+1][0]
+				valSegment := raw[valStart:valEnd]
+				valSegment = strings.TrimSuffix(strings.TrimSpace(valSegment), ",")
+				valSegment = strings.TrimSuffix(strings.TrimSpace(valSegment), `"`)
+
+				sb.WriteString(fmt.Sprintf(`"%s":"`, keyName))
+				valClean := strings.ReplaceAll(valSegment, `\"`, `"`)
+				valFixed := strings.ReplaceAll(valClean, `"`, `\"`)
+				sb.WriteString(valFixed)
+				sb.WriteString(`",`)
+			} else {
+				valEnd = strings.LastIndex(raw, "}")
+				if valEnd == -1 || valEnd <= valStart {
+					valEnd = len(raw)
+				}
+				valSegment := raw[valStart:valEnd]
+				valSegment = strings.TrimSuffix(strings.TrimSpace(valSegment), `"`)
+
+				sb.WriteString(fmt.Sprintf(`"%s":"`, keyName))
+				valClean := strings.ReplaceAll(valSegment, `\"`, `"`)
+				valFixed := strings.ReplaceAll(valClean, `"`, `\"`)
+				sb.WriteString(valFixed)
+				sb.WriteString(`"`)
+			}
+		}
+		sb.WriteString("}")
+
+		repaired := sb.String()
+		if json.Unmarshal([]byte(repaired), &testObj) == nil {
+			return repaired
+		}
+	}
+
+	return raw
+}
+
+func ParseFallbackToolCalls(msg *types.Message) {
+	catRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?(?:cat|read|view)\s+([^\s\{]+)(?:<\|tool_call\|?>)?`)
+	if matches := catRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
+		filePath := strings.Trim(matches[1], "`'\"")
+		argsJSON, _ := json.Marshal(map[string]string{"filepath": filePath})
+
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: "read_local_file", Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(catRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	grepRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?(?:grep|rg|search_grep)\b([^\{]*?)(?:\{.*?\})?(?:<\|tool_call\|?>)?`)
+	if matches := grepRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
+		rawArgs := strings.TrimSpace(matches[1])
+		query := rawArgs
+		if qMatch := regexp.MustCompile(`["']([^"']+)["']`).FindStringSubmatch(rawArgs); len(qMatch) >= 2 {
+			query = qMatch[1]
+		} else {
+			query = strings.TrimSpace(regexp.MustCompile(`-[a-zA-Z]+\s+`).ReplaceAllString(query, ""))
+		}
+
+		argsJSON, _ := json.Marshal(map[string]string{"query": query, "path": "."})
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: "search_grep", Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(grepRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	findRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?(?:find|ls|dir|find_files)\b([^\{]*?)(?:\{.*?\})?(?:<\|tool_call\|?>)?`)
+	if matches := findRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
+		rawArgs := strings.TrimSpace(matches[1])
+		pattern := "*"
+		if qMatch := regexp.MustCompile(`["']([^"']+)["']`).FindStringSubmatch(rawArgs); len(qMatch) >= 2 {
+			pattern = qMatch[1]
+		} else if rawArgs != "" && !strings.HasPrefix(rawArgs, "-") {
+			pattern = strings.Fields(rawArgs)[0]
+		}
+
+		argsJSON, _ := json.Marshal(map[string]string{"pattern": pattern, "path": "."})
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: "find_files", Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(findRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	webSearchRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?(?:search|google|web_search)\b([^\{]*?)(?:\{.*?\})?(?:<\|tool_call\|?>)?`)
+	if matches := webSearchRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
+		rawArgs := strings.TrimSpace(matches[1])
+		query := rawArgs
+		if qMatch := regexp.MustCompile(`["']([^"']+)["']`).FindStringSubmatch(rawArgs); len(qMatch) >= 2 {
+			query = qMatch[1]
+		} else {
+			query = strings.TrimSpace(regexp.MustCompile(`-[a-zA-Z]+\s+`).ReplaceAllString(query, ""))
+		}
+
+		argsJSON, _ := json.Marshal(map[string]string{"query": query})
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: "web_search", Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(webSearchRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	webFetchRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?(?:fetch|open_url|open|browse|web_extract|curl)\s+([^\s\{]+)(?:<\|tool_call\|?>)?`)
+	if matches := webFetchRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
+		targetURL := strings.Trim(matches[1], "`'\"")
+
+		targetTool := "open_url"
+		rawCall := strings.ToLower(matches[0])
+		if strings.Contains(rawCall, "extract") || strings.Contains(rawCall, "web_extract") {
+			targetTool = "web_extract"
+		} else if strings.Contains(rawCall, "curl") {
+			targetTool = "curl"
+		}
+
+		argsJSON, _ := json.Marshal(map[string]string{"url": targetURL})
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: targetTool, Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(webFetchRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	gitRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?git\s+([a-zA-Z0-9_-]+)?(.*?)?(?:<\|tool_call\|?>)?`)
+	if matches := gitRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
+		subCmd := strings.ToLower(strings.TrimSpace(matches[1]))
+		var targetTool string
+		var argsJSON []byte
+
+		switch subCmd {
+		case "status":
+			targetTool = "git_status"
+			argsJSON = []byte("{}")
+		case "diff":
+			targetTool = "git_diff"
+			argsJSON = []byte("{}")
+		case "log":
+			targetTool = "git_log"
+			argsJSON = []byte("{}")
+		default:
+			targetTool = "run_terminal_command"
+			fullCmd := strings.TrimSpace("git " + subCmd + " " + matches[2])
+			argsJSON, _ = json.Marshal(map[string]string{"command": fullCmd})
+		}
+
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: targetTool, Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(gitRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	cliRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(go|make|npm|pnpm|yarn|docker|python|pytest|sh|bash)\b([^\{]*?)(?:\{\s*\})?(?:<\|tool_call\|?>)?`)
+	if matches := cliRe.FindStringSubmatch(msg.Content); len(matches) >= 3 {
+		cmd := strings.TrimSpace(matches[1] + " " + matches[2])
+		argsJSON, _ := json.Marshal(map[string]string{"command": cmd})
+
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: "run_terminal_command", Arguments: string(argsJSON)},
+		}}
+		msg.Content = strings.TrimSpace(cliRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	re := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?([\w:-]+)\s*\{(.*?)\}(?:<\|tool_call\|?>)?`)
+	matches := re.FindStringSubmatch(msg.Content)
+	if len(matches) >= 3 {
+		toolName := matches[1]
+
+		if idx := strings.Index(toolName, ":"); idx != -1 {
+			toolName = toolName[idx+1:]
+		}
+
+		switch toolName {
+		case "cat", "read", "view", "read_file":
+			toolName = "read_local_file"
+		case "grep", "rg":
+			toolName = "search_grep"
+		case "find", "ls", "locate", "list_files":
+			toolName = "find_files"
+		case "search", "google":
+			toolName = "web_search"
+		case "fetch", "open", "browse":
+			toolName = "open_url"
+		case "extract":
+			toolName = "web_extract"
+		case "execute_command", "shell_exec", "terminal", "bash", "sh", "exec":
+			toolName = "run_terminal_command"
+		case "write", "edit", "write_file", "save":
+			toolName = "code_editor"
+		}
+
+		rawJsonArgs := strings.ReplaceAll(matches[2], `<|"|>`, `"`)
+		if !strings.HasPrefix(rawJsonArgs, "{") {
+			rawJsonArgs = "{" + rawJsonArgs + "}"
+		}
+		rawJsonArgs = RepairToolCallArguments(rawJsonArgs)
+
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: toolName, Arguments: rawJsonArgs},
+		}}
+		msg.Content = strings.TrimSpace(re.ReplaceAllString(msg.Content, ""))
+	}
+}
+
+func SaveSessionHistory(sessionDir string, messages []types.Message) {
+	if sessionDir == "" {
+		return
+	}
+
+	_ = os.MkdirAll(sessionDir, 0755)
+	historyPath := filepath.Join(sessionDir, "history.json")
+
+	data, err := json.MarshalIndent(messages, "", "  ")
+	if err != nil {
+		return
+	}
+
+	_ = os.WriteFile(historyPath, data, 0644)
+}
+
+func GetBaseURL() string {
+	if url := os.Getenv("LM_STUDIO_URL"); url != "" {
+		return url
+	}
+	return defaultLMStudioURL
+}
+
+func CallLLM(ctx context.Context, httpClient *http.Client, req types.ChatRequest) (*types.ChatResponse, error) {
+	client := NewDefaultLLMClient(httpClient, GetBaseURL())
+	return client.CallLLM(ctx, req)
+}
+
+func extractToolDetail(fnName string, rawArgs json.RawMessage) string {
+	var args map[string]any
+	_ = json.Unmarshal(rawArgs, &args)
+
+	switch fnName {
+	case "run_terminal_command", "shell_exec":
+		if cmd, ok := args["command"].(string); ok {
+			return cmd
+		}
+	case "code_editor", "read_local_file", "process_data_query":
+		if fp, ok := args["filepath"].(string); ok {
+			return fp
+		}
+	case "web_search":
+		if q, ok := args["query"].(string); ok {
+			return q
+		}
+	case "open_url", "web_extract", "web_extractor", "curl":
+		if u, ok := args["url"].(string); ok {
+			return u
+		}
+	}
+	return string(rawArgs)
+}
+
+func EnrichPromptWithFileContext(input string) string {
+	words := strings.Fields(input)
+	var appendedCode strings.Builder
+	seen := make(map[string]bool)
+
+	validExts := []string{
+		".go", ".md", ".json", ".yaml", ".yml", ".toml",
+		".ts", ".js", ".py", ".java", ".rs", ".sql", ".sh",
+	}
+
+	for _, word := range words {
+		cleanPath := strings.Trim(word, "`'\",:;()[]{}<>")
+		if cleanPath == "" || seen[cleanPath] {
+			continue
+		}
+
+		targetDir := ""
+		if info, err := os.Stat(cleanPath); err == nil && info.IsDir() {
+			targetDir = cleanPath
+		} else {
+			dirBase := filepath.Base(cleanPath)
+			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
+				if err != nil || !d.IsDir() {
+					return nil
+				}
+				if d.Name() == ".git" || d.Name() == "vendor" || d.Name() == ".sessions" || d.Name() == "node_modules" {
+					return filepath.SkipDir
+				}
+				if strings.EqualFold(d.Name(), dirBase) {
+					targetDir = path
+					return filepath.SkipAll
+				}
+				return nil
+			})
+		}
+
+		if targetDir != "" && !seen[targetDir] {
+			var bundleFiles []string
+			var totalSize int64
+
+			_ = filepath.WalkDir(targetDir, func(p string, d os.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					if d.Name() == ".git" || d.Name() == "vendor" || d.Name() == ".sessions" {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if strings.HasSuffix(d.Name(), ".go") {
+					if fi, err := d.Info(); err == nil {
+						totalSize += fi.Size()
+						bundleFiles = append(bundleFiles, p)
+					}
+				}
+				return nil
+			})
+
+			if totalSize > 0 && totalSize <= maxPackageBundleBytes {
+				seen[targetDir] = true
+				appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDir, len(bundleFiles), totalSize))
+
+				for _, fp := range bundleFiles {
+					seen[fp] = true
+					seen[filepath.Base(fp)] = true
+					if data, err := os.ReadFile(fp); err == nil {
+						appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```go\n%s\n```", fp, string(data)))
+					}
+				}
+
+				fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDir, len(bundleFiles), totalSize/1024)
+				continue
+			}
+		}
+
+		hasValidExt := false
+		for _, ext := range validExts {
+			if strings.HasSuffix(strings.ToLower(cleanPath), ext) {
+				hasValidExt = true
+				break
+			}
+		}
+
+		if !hasValidExt {
+			continue
+		}
+
+		seen[cleanPath] = true
+		targetFilePath := ""
+
+		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
+			targetFilePath = cleanPath
+		} else {
+			targetBase := filepath.Base(cleanPath)
+			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					if d != nil && d.IsDir() && (d.Name() == ".git" || d.Name() == "vendor" || d.Name() == ".sessions") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if strings.EqualFold(d.Name(), targetBase) {
+					targetFilePath = path
+					return filepath.SkipAll
+				}
+				return nil
+			})
+		}
+
+		if targetFilePath != "" && !seen[targetFilePath] {
+			seen[targetFilePath] = true
+			if data, err := os.ReadFile(targetFilePath); err == nil && len(data) > 0 {
+				content := string(data)
+				if len(content) > 8000 {
+					content = content[:8000] + "\n... [File truncated for auto-injection] ..."
+				}
+				fmt.Printf("\033[35m⚡ [Auto-Context] Attached file: %s (%d bytes)\033[0m\n", targetFilePath, len(content))
+				appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED FILE CONTEXT: %s]:\n```\n%s\n```", targetFilePath, content))
+			}
+		}
+	}
+
+	return input + appendedCode.String()
+}
+
+func PruneContextIfNecessary(lctx *LoopContext) {
+	if lctx == nil || lctx.Messages == nil || len(*lctx.Messages) < 8 || lctx.CtxManager == nil {
+		return
+	}
+
+	totalTokens := EstimateMessageTokens(*lctx.Messages, nil)
+	maxWindow := lctx.MaxContextLength
+	threshold := int(float64(maxWindow) * 0.80)
+
+	if totalTokens < threshold {
+		return
+	}
+
+	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens. Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	compressedMessages, err := lctx.CtxManager.Summarize(
+		ctx,
+		lctx.LLMClient,
+		*lctx.ModelID,
+		*lctx.Messages,
+	)
+
+	if err != nil {
+		fmt.Printf("\033[31m⚠️ LLM Context Summarization failed (%v). Falling back to slice truncation.\033[0m\n", err)
+		fallbackTruncateMessages(lctx)
+		return
+	}
+
+	*lctx.Messages = compressedMessages
+	fmt.Printf("\033[32m✔ Context successfully compressed to %d tokens using SESSION_PROTOCOL\033[0m\n", EstimateMessageTokens(*lctx.Messages, nil))
+}
+
+func fallbackTruncateMessages(lctx *LoopContext) {
+	if len(*lctx.Messages) <= 6 {
+		return
+	}
+	systemMsg := (*lctx.Messages)[0]
+	recent := (*lctx.Messages)[len(*lctx.Messages)-4:]
+	*lctx.Messages = append([]types.Message{systemMsg}, recent...)
+}
+
+func EstimateMessageTokens(messages []types.Message, tools interface{}) int {
+	totalChars := 0
+	for _, msg := range messages {
+		totalChars += len(msg.Content) + len(msg.Role) + len(msg.Name)
+		for _, tc := range msg.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+
+	if tools != nil {
+		if toolsBytes, err := json.Marshal(tools); err == nil {
+			totalChars += len(toolsBytes)
+		}
+	}
+
+	return int(float64(totalChars) / 3.5)
+}
+
+func CalculateDynamicMaxTokens(lctx *LoopContext) int {
+	maxContext := lctx.MaxContextLength
+	if maxContext <= 0 {
+		maxContext = 32768
+	}
+
+	var toolsDef interface{}
+	if lctx.Registry != nil {
+		toolsDef = lctx.Registry.GetDefinitions()
+	}
+
+	promptTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+
+	safetyBuffer := 500
+	availableTokens := maxContext - promptTokens - safetyBuffer
+
+	const maxOutputCeiling = 16384
+	if availableTokens > maxOutputCeiling {
+		return maxOutputCeiling
+	}
+
+	if availableTokens < 512 {
+		return 512
+	}
+
+	return availableTokens
+}

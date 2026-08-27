@@ -1,0 +1,122 @@
+package tasks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gobot/pkg/agent"
+	"gobot/pkg/types"
+)
+
+const TasksDir = ".gobot/.tasks"
+
+type TaskFile struct {
+	Path     string
+	FileName string
+	Content  string
+}
+
+// DiscoverPendingTasks scans .gobot/.tasks/ for task_*.md files (excluding .done.md) sorted alphabetically
+func DiscoverPendingTasks() ([]TaskFile, error) {
+	dirs := []string{TasksDir, ".tasks"}
+	var pending []TaskFile
+	seen := make(map[string]bool)
+
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			continue
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+
+			name := entry.Name()
+			if strings.HasPrefix(name, "task_") && strings.HasSuffix(name, ".md") && !strings.Contains(name, ".done.") {
+				fullPath := filepath.Join(dir, name)
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+
+				data, err := os.ReadFile(fullPath)
+				if err != nil {
+					continue
+				}
+
+				pending = append(pending, TaskFile{
+					Path:     fullPath,
+					FileName: name,
+					Content:  string(data),
+				})
+			}
+		}
+	}
+
+	sort.Slice(pending, func(i, j int) bool {
+		return pending[i].FileName < pending[j].FileName
+	})
+
+	return pending, nil
+}
+
+// RunPendingTasks executes all pending specification files sequentially via local subagent loops
+func RunPendingTasks(ctx context.Context, lctx *agent.LoopContext) error {
+	pending, err := DiscoverPendingTasks()
+	if err != nil {
+		return fmt.Errorf("failed discovering tasks: %w", err)
+	}
+
+	if len(pending) == 0 {
+		fmt.Println("\033[33m💡 No pending tasks found in .gobot/.tasks/\033[0m")
+		return nil
+	}
+
+	fmt.Printf("\n\033[35m📋 Found %d pending task specification(s) in queue:\033[0m\n", len(pending))
+	for i, t := range pending {
+		fmt.Printf("  %d. %s\n", i+1, t.FileName)
+	}
+	fmt.Println()
+
+	for i, t := range pending {
+		fmt.Printf("\033[36m🚀 [Task Queue %d/%d] Executing: %s\033[0m\n", i+1, len(pending), t.FileName)
+
+		taskPrompt := fmt.Sprintf("[EXECUTING TASK SPECIFICATION FILE: %s]\n\n%s", t.FileName, t.Content)
+		*lctx.Messages = append(*lctx.Messages, types.Message{
+			Role:    "user",
+			Content: taskPrompt,
+		})
+
+		var activeLoop agent.AgentLoop
+		if lctx.Security != nil && lctx.Security.GetMode() == agent.ModePlan {
+			activeLoop = agent.NewPlanExecuteLoop(10)
+		} else {
+			activeLoop = agent.NewHierarchicalLoop(10, 6)
+		}
+
+		if err := activeLoop.Run(ctx, lctx); err != nil {
+			fmt.Printf("\033[31m❌ Task %s failed: %v\033[0m\n", t.FileName, err)
+			return fmt.Errorf("task %s execution failed: %w", t.FileName, err)
+		}
+
+		donePath := strings.TrimSuffix(t.Path, ".md") + ".done.md"
+		if err := os.Rename(t.Path, donePath); err != nil {
+			fmt.Printf("\033[33m⚠️ Could not rename task file to .done.md: %v\033[0m\n", err)
+		} else {
+			fmt.Printf("\033[32m✔ Completed task marked as done: %s\033[0m\n\n", donePath)
+		}
+	}
+
+	fmt.Println("\033[32m🎉 All task queue items executed successfully!\033[0m\n")
+	return nil
+}

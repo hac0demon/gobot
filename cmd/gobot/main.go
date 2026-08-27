@@ -1,0 +1,399 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gobot/pkg/agent"
+	"gobot/pkg/config"
+	gobotCtx "gobot/pkg/context"
+	"gobot/pkg/experience"
+	"gobot/pkg/mcp"
+	"gobot/pkg/prompts"
+	"gobot/pkg/skills"
+	"gobot/pkg/tools"
+	"gobot/pkg/types"
+)
+
+func main() {
+	enableRouter := flag.Bool("enable-router", false, "Enable dynamic LLM router classification (default: false)")
+	timeoutSec := flag.Int("timeout", 360, "Timeout in seconds for API communications")
+	maxMsgs := flag.Int("max-messages", 64, "Maximum conversation turns before trimming")
+	resumeFlag := flag.Bool("resume", false, "Interactive menu to select and resume a previous session")
+	flag.Parse()
+
+	modelsCfg, err := config.LoadModelsConfig()
+	if err != nil {
+		fmt.Printf("\033[33m[Warning] Models config error: %v. Using defaults.\033[0m\n", err)
+	}
+
+	client := &http.Client{Timeout: time.Duration(*timeoutSec) * time.Second}
+	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
+
+	modelID, maxContextLength, err := getActiveModelInfo(client)
+	if err != nil {
+		fmt.Printf("\033[31mError connecting to LM Studio: %v\033[0m\n", err)
+		os.Exit(1)
+	}
+
+	enableBracketedPaste()
+	defer disableBracketedPaste()
+
+	stdinReader := bufio.NewReader(os.Stdin)
+
+	var sessionID string
+	var sessionDir string
+	var messages []types.Message
+
+	baseSessionsDir := filepath.Join(".gobot", "sessions")
+
+	if *resumeFlag {
+		sessionID, sessionDir, messages = selectAndResumeSession(stdinReader, baseSessionsDir)
+	}
+
+	if sessionID == "" {
+		sessionID = time.Now().Format("20060102_150405")
+		sessionDir = filepath.Join(baseSessionsDir, sessionID)
+		_ = os.MkdirAll(sessionDir, 0755)
+	}
+
+	mcpManager := mcp.NewManager()
+
+	mcpFlags := make(map[string]*bool)
+	serverNames := mcpManager.GetAvailableServerNames()
+
+	for _, name := range serverNames {
+		flagName := "mcp-" + name
+		mcpFlags[name] = flag.Bool(flagName, false, fmt.Sprintf("Enable %s MCP connector", name))
+	}
+
+	flag.Parse()
+
+	enabledMCPs := make(map[string]bool)
+	for name, flagPtr := range mcpFlags {
+		if *flagPtr {
+			enabledMCPs[name] = true
+		}
+	}
+
+	expStore, _ := experience.NewStore("")
+	expInjector := experience.NewInjector(expStore)
+
+	skillsLoader := skills.NewLoader()
+	discoveredSkills, _ := skillsLoader.Discover()
+
+	security := agent.NewSecurityGuard()
+	registry := tools.NewRegistry()
+	tools.RegisterDefaultTools(registry)
+	tools.RegisterGitTools(registry)
+	registry.Register(experience.NewTool(expStore))
+
+	mcpCount := mcpManager.LoadAndRegisterConnectors(registry, enabledMCPs)
+	if mcpCount > 0 {
+		fmt.Printf("\033[32m✔ Loaded %d external MCP tools\033[0m\n", mcpCount)
+	} else {
+		fmt.Println("ℹ️ Running in lightweight mode (All MCP servers detached).")
+	}
+	defer mcpManager.CloseAll()
+
+	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
+	sessionPromptPath, _ := promptManager.CreateSessionPrompt(sessionDir)
+
+	ctxManager := gobotCtx.NewContextManager(*maxMsgs, maxContextLength, client, agent.GetBaseURL(), promptManager)
+
+	fmt.Println("==================================================")
+	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[0m\n", agent.GetBaseURL(), modelID)
+	fmt.Printf("🛠️  Active Tools: \033[1m%d Registered (%d MCP Tools)\033[0m\n", len(registry.GetDefinitions()), mcpCount)
+	fmt.Printf("💻 Skills:       %d Loaded | 📜 Session: \033[36m%s\033[0m (%d msgs)\n", len(discoveredSkills), sessionID, len(messages))
+	fmt.Println("--------------------------------------------------")
+	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
+	fmt.Println(" ⚡ AUTO MODE      - Auto-approves safe tools; prompts for dangerous commands. ✏️  ACCEPT EDITS  - Auto-approves file edits")
+	fmt.Println(" 🔍 PLAN MODE (RO) - Read-Only mode; blocks/prompts for any mutative edits.    🛡️  MANUAL MODE   - Prompts for authorization on every single operation")
+	fmt.Println("==================================================\n")
+
+	projectInstructions := loadProjectInstructions()
+	claudeRulesContext := loadClaudeRules()
+	nestedPromptsContext := promptManager.DiscoverNestedPrompts()
+	skillsContext := skillsLoader.BuildSkillsContext(discoveredSkills)
+
+	for {
+		// Switch to PlanExecuteLoop dynamically when in ModePlan
+		var activeLoop agent.AgentLoop
+		if security.GetMode() == agent.ModePlan {
+			activeLoop = agent.NewPlanExecuteLoop(10)
+		} else {
+			activeLoop = agent.NewHierarchicalLoop(10, 6)
+		}
+
+		fmt.Printf("\033[1m%s > \033[0m", security.GetMode().Emoji())
+
+		input, err := readInput(stdinReader, security)
+		if err != nil {
+			fmt.Println("\nSession terminated. Goodbye!")
+			break
+		}
+
+		if input == "" {
+			continue
+		}
+		if strings.ToLower(input) == "exit" || strings.ToLower(input) == "quit" {
+			fmt.Println("Session terminated. Goodbye!")
+			break
+		}
+
+		// --- SLASH COMMAND DISPATCHER ---
+		if strings.HasPrefix(input, "/") {
+			parts := strings.Fields(input)
+			cmd := strings.ToLower(parts[0])
+
+			if cmd == "/model" {
+				if len(parts) > 1 {
+					switch strings.ToLower(parts[1]) {
+					case "routing":
+						modelID = modelsCfg.RoutingModel
+						client.Timeout = 60 * time.Second
+						fmt.Printf("\033[32m✔ Active model set to Routing Tier: %s\033[0m\n\n", modelID)
+						continue
+					case "default":
+						modelID = modelsCfg.DefaultLocalModel
+						client.Timeout = 420 * time.Second
+						fmt.Printf("\033[32m✔ Active model set to Default Local Tier: %s\033[0m\n\n", modelID)
+						continue
+					case "complex":
+						modelID = modelsCfg.ComplexLocalModel
+						client.Timeout = 1200 * time.Second
+						fmt.Printf("\033[32m✔ Active model set to Complex Local Tier: %s\033[0m\n\n", modelID)
+						continue
+					}
+				}
+				handleModelCommand(client, &modelID, &maxContextLength, ctxManager)
+				fmt.Println()
+				continue
+			}
+
+			if cmd == "/claude" || cmd == "/external" {
+				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				if taskPrompt == "" {
+					fmt.Println("\033[33m💡 Usage: /claude <complex task prompt>\033[0m")
+					continue
+				}
+
+				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)
+				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
+				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
+
+				handleExternalDelegation(modelsCfg, security, fullSystemContent, taskPrompt)
+				fmt.Println()
+				continue
+			}
+
+			if cmd == "/init" {
+				initLLMClient := agent.NewDefaultLLMClient(&http.Client{Timeout: 15 * time.Minute}, agent.GetBaseURL())
+				handleInitCommand(context.Background(), initLLMClient, modelID, registry, security, ctxManager, &messages, maxContextLength)
+				fmt.Println()
+				continue
+			}
+
+			if cmd == "/review" {
+				arg := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				handleReviewCommand(
+					context.Background(),
+					llmClient,
+					modelID,
+					security,
+					arg,
+					maxContextLength,
+				)
+				fmt.Println()
+				continue
+			}
+
+			// Slash Command: High-Level Architecture Planning via Claude Code ACP
+			if cmd == "/claude-plan" {
+				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				if taskPrompt == "" {
+					fmt.Println("\033[33m💡 Usage: /claude-plan <feature or architectural prompt>\033[0m")
+					continue
+				}
+
+				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)
+				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
+				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
+
+				handleClaudePlanCommand(modelsCfg, security, fullSystemContent, taskPrompt)
+				fmt.Println()
+				continue
+			}
+
+			// Slash Command: Execute Pending Tasks in .gobot/.tasks/
+			if cmd == "/run-tasks" {
+				loopCtx := &agent.LoopContext{
+					HTTPClient:       client,
+					LLMClient:        llmClient,
+					ModelID:          &modelID,
+					Registry:         registry,
+					Security:         security,
+					CtxManager:       ctxManager,
+					Messages:         &messages,
+					MaxContextLength: maxContextLength,
+					ModelsConfig:     modelsCfg,
+					SessionDir:       sessionDir,
+				}
+				handleRunTasksCommand(context.Background(), loopCtx)
+				fmt.Println()
+				continue
+			}
+
+			if cmd == "/btw" {
+				query := strings.TrimSpace(input[len("/btw"):])
+				if query == "" {
+					fmt.Println("\n\033[33m💡 Usage: /btw <your question>\033[0m\n")
+					continue
+				}
+				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)
+				memoryContext := expInjector.BuildMemoryContext(query)
+				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
+
+				handleBtwCommand(context.Background(), llmClient, modelID, security, messages, fullSystemContent, query, maxContextLength)
+				fmt.Println()
+				continue
+			}
+
+			var matchedSkill *skills.Skill
+			for _, s := range discoveredSkills {
+				if "/"+strings.ToLower(s.Name) == cmd {
+					matchedSkill = &s
+					break
+				}
+			}
+
+			if matchedSkill != nil {
+				args := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				fmt.Printf("\033[35m⚡ Executing Skill: /%s [%s]\033[0m\n", matchedSkill.Name, matchedSkill.FilePath)
+
+				skillPrompt := fmt.Sprintf("[SKILL INVOCATION: /%s]\nSource: %s\n", matchedSkill.Name, matchedSkill.FilePath)
+				if args != "" {
+					skillPrompt += fmt.Sprintf("Arguments: %s\n", args)
+				}
+				skillPrompt += fmt.Sprintf("\n[INSTRUCTIONS]:\n%s", matchedSkill.Content)
+
+				messages = append(messages, types.Message{Role: "user", Content: skillPrompt})
+
+				loopCtx := &agent.LoopContext{
+					HTTPClient:       client,
+					LLMClient:        llmClient,
+					ModelID:          &modelID,
+					Registry:         registry,
+					Security:         security,
+					CtxManager:       ctxManager,
+					Messages:         &messages,
+					MaxContextLength: maxContextLength,
+					ModelsConfig:     modelsCfg,
+					SessionDir:       sessionDir,
+				}
+
+				if err := activeLoop.Run(context.Background(), loopCtx); err != nil {
+					fmt.Printf("\033[31mSkill Execution Error: %v\033[0m\n\n", err)
+				}
+				continue
+			}
+		}
+
+		if tryDirectExecution(input, security) {
+			fmt.Println()
+			continue
+		}
+
+		targetModelID := modelsCfg.DefaultLocalModel
+
+		if *enableRouter {
+			var routeDecision RouteDecision
+			var routeReason string
+
+			if decision, ok := fastPathCheck(input); ok {
+				routeDecision = decision
+				routeReason = "Fast-path: Single-file edit / code explanation / basic script detected"
+			} else {
+				stopSpinner := startSpinner("Evaluating prompt route with Router Model", security.GetMode().Emoji(), messages, maxContextLength)
+				result := classifyWithRouter(context.Background(), llmClient, modelsCfg, input)
+				stopSpinner()
+
+				routeDecision = result.Route
+				routeReason = result.Reason
+			}
+
+			switch routeDecision {
+			case RouteClaude:
+				fmt.Printf("\033[35m🎯 [Router Decision] -> Claude Code Delegate | Reason: %s\033[0m\n", routeReason)
+
+				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)
+				memoryContext := expInjector.BuildMemoryContext(input)
+				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
+
+				handleExternalDelegation(modelsCfg, security, fullSystemContent, input)
+				fmt.Println()
+				continue
+
+			case RouteComplex:
+				targetModelID = modelsCfg.ComplexLocalModel
+				fmt.Printf("\033[35m🎯 [Router Decision] -> Complex Local Model [%s] | Reason: %s\033[0m\n", targetModelID, routeReason)
+
+			case RouteDefault:
+				fallthrough
+			default:
+				targetModelID = modelsCfg.DefaultLocalModel
+				fmt.Printf("\033[35m🎯 [Router Decision] -> Default Local Model [%s] | Reason: %s\033[0m\n", targetModelID, routeReason)
+			}
+		}
+
+		if len(messages) == 0 {
+			dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
+			if err != nil {
+				dynamicSystemPrompt = "You are an autonomous local developer agent."
+			}
+			fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext
+			systemMsg := types.Message{Role: "system", Content: fullSystemContent}
+
+			messages = append(messages, systemMsg)
+		}
+
+		agent.EnsureModelPrewarmed(client, agent.GetBaseURL(), targetModelID, messages[0])
+
+		var userTurnContent strings.Builder
+		userTurnContent.WriteString(input)
+		memoryContext := expInjector.BuildMemoryContext(input)
+		if memoryContext != "" {
+			userTurnContent.WriteString("\n\n--- DYNAMIC CONTEXT (TAIL) ---")
+			userTurnContent.WriteString(fmt.Sprintf("\n[RELEVANT MEMORY CONTEXT]:\n%s", memoryContext))
+		}
+
+		messages = append(messages, types.Message{
+			Role:    "user",
+			Content: userTurnContent.String(),
+		})
+
+		loopCtx := &agent.LoopContext{
+			HTTPClient:       client,
+			LLMClient:        llmClient,
+			ModelID:          &targetModelID,
+			Registry:         registry,
+			Security:         security,
+			CtxManager:       ctxManager,
+			Messages:         &messages,
+			MaxContextLength: maxContextLength,
+			ModelsConfig:     modelsCfg,
+			SessionDir:       sessionDir,
+		}
+
+		if err := activeLoop.Run(context.Background(), loopCtx); err != nil {
+			fmt.Printf("\033[31mLoop Execution Error: %v\033[0m\n\n", err)
+		}
+	}
+}

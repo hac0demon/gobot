@@ -1,0 +1,242 @@
+package agent
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+)
+
+type OperatingMode int
+
+const (
+	ModeAuto OperatingMode = iota
+	ModeAcceptEdits
+	ModePlan
+	ModeManual
+)
+
+func (m OperatingMode) String() string {
+	switch m {
+	case ModeAuto:
+		return "AUTO MODE"
+	case ModeAcceptEdits:
+		return "ACCEPT EDITS"
+	case ModePlan:
+		return "PLAN MODE (Read-Only)"
+	case ModeManual:
+		return "MANUAL MODE"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+func (m OperatingMode) Emoji() string {
+	switch m {
+	case ModeAuto:
+		return "⚡"
+	case ModeAcceptEdits:
+		return "✏️"
+	case ModePlan:
+		return "🔍"
+	case ModeManual:
+		return "🛡️"
+	default:
+		return "🤖"
+	}
+}
+
+var commandBlacklist = map[string]bool{
+	"rm": true, "dd": true, "mkfs": true, "chmod": true, "chown": true,
+	"shutdown": true, "reboot": true, "passwd": true, "userdel": true,
+	"groupdel": true, "mv": true, "killall": true, "pkill": true,
+}
+
+var dangerousSubstrings = []string{
+	"/dev/sda", "/dev/sdb", "/dev/nvme", "> /etc/", ">> /etc/", ":(){ :|:& };:",
+}
+
+type SecurityGuard struct {
+	mode           OperatingMode
+	sessionAllowed map[string]bool
+	projectAllowed map[string]bool
+}
+
+func NewSecurityGuard() *SecurityGuard {
+	mode := ModeAuto
+
+	return &SecurityGuard{
+		mode:           mode,
+		sessionAllowed: make(map[string]bool),
+		projectAllowed: make(map[string]bool),
+	}
+}
+
+func (s *SecurityGuard) GetMode() OperatingMode {
+	return s.mode
+}
+
+func (s *SecurityGuard) SetMode(m OperatingMode) {
+	s.mode = m
+}
+
+func (s *SecurityGuard) CycleMode() OperatingMode {
+	s.mode = (s.mode + 1) % 4
+	return s.mode
+}
+
+func TruncateString(str string, maxLen int) string {
+	cleaned := strings.ReplaceAll(str, "\n", " ")
+	if len(cleaned) > maxLen {
+		return cleaned[:maxLen-3] + "..."
+	}
+	return cleaned
+}
+
+// IsReadOnlyGitCommand detects read-only git operations (e.g. status, log, diff, show, branch, blame).
+func IsReadOnlyGitCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if !strings.HasPrefix(trimmed, "git ") && trimmed != "git" {
+		return false
+	}
+	// Reject commands using output redirection or mutation operators
+	if strings.Contains(trimmed, ">") || strings.Contains(trimmed, ">>") || strings.Contains(trimmed, "|") {
+		return false
+	}
+
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return true // 'git' or 'git '
+	}
+
+	subCmd := strings.ToLower(fields[1])
+	readOnlySubCmds := map[string]bool{
+		"status": true, "log": true, "diff": true, "show": true,
+		"branch": true, "tag": true, "blame": true, "check-ignore": true,
+		"rev-parse": true, "ls-files": true, "version": true, "help": true,
+		"shortlog": true, "describe": true,
+	}
+
+	if readOnlySubCmds[subCmd] {
+		return true
+	}
+
+	if subCmd == "remote" && len(fields) >= 3 {
+		act := strings.ToLower(fields[2])
+		if act == "add" || act == "remove" || act == "rm" || act == "set-url" || act == "rename" {
+			return false
+		}
+		return true
+	}
+
+	return false
+}
+
+func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
+	normalized := strings.ToLower(strings.TrimSpace(cmd))
+	replacer := strings.NewReplacer(";", " ", "&&", " ", "||", " ", "|", " ")
+	tokens := strings.Fields(replacer.Replace(normalized))
+
+	for _, token := range tokens {
+		if commandBlacklist[token] {
+			return false, fmt.Sprintf("Blocked forbidden command primitive: '%s'", token)
+		}
+	}
+
+	for _, pattern := range dangerousSubstrings {
+		if strings.Contains(normalized, pattern) {
+			return false, fmt.Sprintf("Blocked dangerous pattern: '%s'", pattern)
+		}
+	}
+
+	return true, ""
+}
+
+func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, detail string) (bool, string) {
+	truncatedDetail := TruncateString(detail, 140)
+
+	// Static safeguard checks for terminal execution
+	if toolName == "run_terminal_command" || toolName == "shell_exec" {
+		if isSafe, reason := s.ValidateCommand(detail); !isSafe {
+			return false, fmt.Sprintf("Safeguard Blocked: %s", reason)
+		}
+	}
+
+	// 1. ALWAYS AUTO-APPROVE READ-ONLY GIT COMMANDS IN AUTO, ACCEPT EDITS, & PLAN MODES
+	if (toolName == "run_terminal_command" || toolName == "shell_exec" || (strings.HasPrefix(toolName, "git_") && toolName != "git_commit")) && IsReadOnlyGitCommand(detail) {
+		if s.mode == ModeAuto || s.mode == ModeAcceptEdits || s.mode == ModePlan {
+			fmt.Printf("\033[33m%s Auto-authorizing read-only Git command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
+			return true, ""
+		}
+	}
+
+	// 2. Check Whitelist Caches
+	cacheKey := fmt.Sprintf("%s:%s", toolName, detail)
+	if s.sessionAllowed[cacheKey] || s.projectAllowed[cacheKey] || s.sessionAllowed[toolName] || s.projectAllowed[toolName] {
+		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (Whitelisted)\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
+		return true, ""
+	}
+
+	needsPrompt := false
+
+	switch s.mode {
+	case ModeAuto:
+		if isDangerous || toolName == "run_terminal_command" || toolName == "shell_exec" {
+			needsPrompt = true
+		} else {
+			fmt.Printf("\033[33m%s Auto-authorizing execution of '%s' [%s]\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
+			return true, ""
+		}
+
+	case ModeAcceptEdits:
+		if toolName == "run_terminal_command" || toolName == "shell_exec" {
+			needsPrompt = true
+		} else {
+			fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s]\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
+			return true, ""
+		}
+
+	case ModePlan:
+		if isDangerous || toolName == "modify_file_regex" || toolName == "code_editor" || toolName == "shell_exec" {
+			fmt.Printf("\033[31m🔍 [PLAN MODE] Mutative tool '%s' blocked in Read-Only mode.\033[0m\n", toolName)
+			needsPrompt = true
+		} else {
+			return true, ""
+		}
+
+	case ModeManual:
+		needsPrompt = true
+	}
+
+	if !needsPrompt {
+		return true, ""
+	}
+
+	// Interactive 4-Option Prompt
+	fmt.Printf("\n\033[31m⚠️  PERMISSION REQUESTED [%s]\033[0m\n", s.mode.String())
+	fmt.Printf("   Tool:   \033[1m%s\033[0m\n", toolName)
+	if detail != "" {
+		fmt.Printf("   Detail: \033[36m%s\033[0m\n", truncatedDetail)
+	}
+	fmt.Println("   1. Allow in this session (default)")
+	fmt.Println("   2. Allow for this project (remember)")
+	fmt.Println("   3. Allow this time")
+	fmt.Println("   4. Disallow")
+	fmt.Print("\033[1;31mChoice [1-4] (default 1): \033[0m")
+
+	reader := bufio.NewReader(os.Stdin)
+	input, _ := reader.ReadString('\n')
+	input = strings.TrimSpace(input)
+
+	if input == "" || input == "1" {
+		s.sessionAllowed[cacheKey] = true
+		return true, ""
+	} else if input == "2" {
+		s.projectAllowed[cacheKey] = true
+		return true, ""
+	} else if input == "3" {
+		return true, ""
+	}
+
+	return false, "User disallowed execution."
+}

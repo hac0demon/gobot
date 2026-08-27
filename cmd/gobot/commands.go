@@ -1,0 +1,419 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"gobot/pkg/tasks"
+	"io/fs"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"gobot/pkg/acp"
+	"gobot/pkg/agent"
+	"gobot/pkg/config"
+	gobotCtx "gobot/pkg/context"
+	"gobot/pkg/tools"
+	"gobot/pkg/types"
+)
+
+var instructionFiles = []string{
+	"AGENT.md",
+	".agentinstructions",
+	"instructions.md",
+	filepath.Join(".gobot", "prompts", "default_system.md"),
+	filepath.Join(".gobot", "instructions.md"),
+}
+
+var thinkingPhrases = []string{
+	"Thinking", "Bip-Boping", "Prestidigitating", "Brewing", "Cooking", "Slithering",
+	"Cogitating", "Reticulating Splines", "Deliberating", "Crunching Bytes", "Regurgitating",
+	"Pontificating", "Noodling", "Conjuring", "Synthesizing", "Mulling It Over", "Simmering",
+}
+
+type ClaudeRule struct {
+	FilePath    string
+	ScopedPaths []string
+	Body        string
+}
+
+func getRandomPhrase() string {
+	return thinkingPhrases[rand.Intn(len(thinkingPhrases))]
+}
+
+func loadProjectInstructions() string {
+	for _, filename := range instructionFiles {
+		data, err := os.ReadFile(filename)
+		if err == nil && len(data) > 0 {
+			content := strings.TrimSpace(string(data))
+			fmt.Printf("\033[35m[Context Loaded] Applied project instructions from '%s' (%d bytes)\033[0m\n", filename, len(data))
+			return fmt.Sprintf("\n\n[CRITICAL PROJECT INSTRUCTIONS - FOLLOW THESE RULES ABOVE ALL ELSE]:\n%s", content)
+		}
+	}
+	return ""
+}
+
+func parseClaudeRule(filePath string, data []byte) ClaudeRule {
+	content := string(data)
+	normalizedPath := filepath.ToSlash(filePath)
+
+	baseDir := ""
+	if idx := strings.Index(normalizedPath, "/.claude/rules/"); idx != -1 {
+		baseDir = normalizedPath[:idx]
+	}
+
+	var scopedPaths []string
+	body := content
+
+	if strings.HasPrefix(strings.TrimSpace(content), "---") {
+		parts := strings.SplitN(content, "---", 3)
+		if len(parts) >= 3 {
+			frontmatter := parts[1]
+			body = strings.TrimSpace(parts[2])
+
+			lines := strings.Split(frontmatter, "\n")
+			inPathsBlock := false
+
+			for _, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "paths:") {
+					inPathsBlock = true
+					continue
+				}
+
+				if inPathsBlock {
+					if strings.HasPrefix(trimmed, "-") {
+						rawPattern := strings.TrimPrefix(trimmed, "-")
+						rawPattern = strings.TrimSpace(rawPattern)
+						rawPattern = strings.Trim(rawPattern, `"'`)
+
+						if rawPattern != "" {
+							resolvedPattern := rawPattern
+							if baseDir != "" {
+								resolvedPattern = filepath.ToSlash(filepath.Join(baseDir, rawPattern))
+							}
+							scopedPaths = append(scopedPaths, resolvedPattern)
+						}
+					} else if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+						inPathsBlock = false
+					}
+				}
+			}
+		}
+	}
+
+	return ClaudeRule{
+		FilePath:    normalizedPath,
+		ScopedPaths: scopedPaths,
+		Body:        body,
+	}
+}
+
+func loadClaudeRules() string {
+	var ruleBlocks []string
+	var totalBytes int
+	var fileCount int
+
+	_ = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "node_modules" || name == "sessions" || name == "vendor" || name == "target" || name == "dist" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		normalizedPath := filepath.ToSlash(path)
+		if strings.Contains(normalizedPath, ".claude/rules/") && strings.HasSuffix(strings.ToLower(path), ".md") {
+			data, err := os.ReadFile(path)
+			if err == nil && len(data) > 0 {
+				fileCount++
+				totalBytes += len(data)
+
+				rule := parseClaudeRule(path, data)
+
+				var sb strings.Builder
+				sb.WriteString(fmt.Sprintf("--- Rule Source: %s ---\n", rule.FilePath))
+				if len(rule.ScopedPaths) > 0 {
+					sb.WriteString(fmt.Sprintf("[PATH SCOPE DIRECTIVE: APPLY ONLY WHEN READING/EDITING PATHS MATCHING: %s]\n", strings.Join(rule.ScopedPaths, ", ")))
+				} else if idx := strings.Index(rule.FilePath, "/.claude/rules/"); idx != -1 {
+					baseDir := rule.FilePath[:idx]
+					sb.WriteString(fmt.Sprintf("[PATH SCOPE DIRECTIVE: APPLY ONLY WHEN WORKING WITHIN: %s/**]\n", baseDir))
+				} else {
+					sb.WriteString("[PATH SCOPE DIRECTIVE: Global Workspace]\n")
+				}
+				sb.WriteString(rule.Body)
+
+				ruleBlocks = append(ruleBlocks, sb.String())
+			}
+		}
+		return nil
+	})
+
+	if fileCount > 0 {
+		fmt.Printf("\033[35m[Context Loaded] Applied %d path-scoped Claude Code rule file(s) (%d bytes)\033[0m\n", fileCount, totalBytes)
+		return fmt.Sprintf("\n\n[PROJECT CLAUDE CODE RULES & PATH-SCOPED DIRECTIVES]:\n%s", strings.Join(ruleBlocks, "\n\n"))
+	}
+	return ""
+}
+
+func handleExternalDelegation(modelsCfg *config.ModelsConfig, security *agent.SecurityGuard, systemContext string, prompt string) {
+	fmt.Println("\n\033[35m🤝 Delegating Task to Claude Code via Agent Client Protocol (ACP)...\033[0m")
+
+	fullPrompt := fmt.Sprintf("%s\n\n[USER TASK]:\n%s", systemContext, prompt)
+	acpBinary := "claude-agent-acp"
+
+	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
+	if err != nil {
+		fmt.Printf("\033[31m❌ ACP Delegation failed: %v\033[0m\n", err)
+		return
+	}
+
+	fmt.Println("\033[32m✔ ACP Claude Code task execution completed successfully!\033[0m\n")
+}
+
+func handleInitCommand(
+	ctx context.Context,
+	llmClient types.LLMClient,
+	modelID string,
+	registry *tools.Registry,
+	security *agent.SecurityGuard,
+	ctxManager *gobotCtx.ContextManager,
+	messages *[]types.Message,
+	maxContextLength int,
+) {
+	fmt.Println("\n\033[35m🚀 Running /init Project Analysis & AGENT.md Generator...\033[0m")
+
+	var toolsCatalog strings.Builder
+	for _, tool := range registry.GetDefinitions() {
+		toolsCatalog.WriteString(fmt.Sprintf("- **%s**: %s\n", tool.Function.Name, tool.Function.Description))
+	}
+
+	var treeBuilder strings.Builder
+	_ = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "node_modules" || name == "sessions" ||
+				name == "vendor" || name == "target" || name == "dist" || name == "bin" {
+				return filepath.SkipDir
+			}
+		}
+		treeBuilder.WriteString(path + "\n")
+		return nil
+	})
+
+	initPrompt := fmt.Sprintf(`Analyze this workspace structure and registered agent tools to generate a production-grade AGENT.md file.
+
+[REGISTERED AGENT TOOLS & CAPABILITIES]:
+%s
+
+[WORKSPACE FILE TREE]:
+%s
+
+Generate an AGENT.md document containing:
+1. **Overview & Architecture**: Key components, entry points, and design patterns.
+2. **Build & Test Commands**: Standard execution, formatting, and test invocation steps.
+3. **Tooling & Capabilities**: A dedicated section explaining how the agent should leverage available tools (e.g. ast-grep for code queries, file editing tools, MCP integrations).
+4. **Development Conventions**: Project-specific rules and guidelines.`, toolsCatalog.String(), treeBuilder.String())
+
+	initMessages := []types.Message{
+		{Role: "system", Content: "You are an expert software architect initializing a developer agent instructions file (AGENT.md)."},
+		{Role: "user", Content: initPrompt},
+	}
+
+	reqPayload := types.ChatRequest{
+		Model:       modelID,
+		Messages:    initMessages,
+		Temperature: 0.2,
+	}
+
+	phrase := "Analyzing codebase & tool capabilities to generate AGENT.md"
+	stopSpinner := startSpinner(phrase, security.GetMode().Emoji(), initMessages, maxContextLength)
+
+	chatResp, err := llmClient.CallLLM(ctx, reqPayload)
+	stopSpinner()
+
+	if err != nil || len(chatResp.Choices) == 0 {
+		fmt.Printf("\033[31m❌ /init failed: %v\033[0m\n", err)
+		return
+	}
+
+	content := chatResp.Choices[0].Message.Content
+	err = os.WriteFile("AGENT.md", []byte(content), 0644)
+	if err != nil {
+		fmt.Printf("\033[31m❌ Failed to write AGENT.md: %v\033[0m\n", err)
+		return
+	}
+
+	fmt.Println("\033[32m✔ Successfully generated AGENT.md with Tool Capabilities section!\033[0m\n")
+}
+
+func handleBtwCommand(
+	ctx context.Context,
+	llmClient types.LLMClient,
+	modelID string,
+	security *agent.SecurityGuard,
+	history []types.Message,
+	fullSystemContent string,
+	query string,
+	maxContextLength int,
+) {
+	fmt.Printf("\n\033[35m💬 [Side Question / BTW Mode - Ephemeral Turn (Not added to history)]\033[0m\n")
+
+	btwMessages := make([]types.Message, len(history))
+	copy(btwMessages, history)
+
+	if len(btwMessages) == 0 {
+		btwMessages = append(btwMessages, types.Message{Role: "system", Content: fullSystemContent})
+	} else {
+		btwMessages[0] = types.Message{Role: "system", Content: fullSystemContent}
+	}
+
+	btwMessages = append(btwMessages, types.Message{
+		Role:    "user",
+		Content: fmt.Sprintf("[SIDE QUESTION / BTW]: %s\n\n(Note: Answer directly using current context. No tools are available for this question.)", query),
+	})
+
+	reqPayload := types.ChatRequest{
+		Model:       modelID,
+		Messages:    btwMessages,
+		Tools:       nil,
+		Temperature: 0.1,
+	}
+
+	phrase := getRandomPhrase()
+	stopSpinner := startSpinner(phrase, security.GetMode().Emoji(), btwMessages, maxContextLength)
+
+	chatResp, err := llmClient.CallLLM(ctx, reqPayload)
+	stopSpinner()
+
+	if err != nil || len(chatResp.Choices) == 0 {
+		fmt.Printf("\033[31m[API Endpoint Error]: %v\033[0m\n", err)
+		return
+	}
+
+	assistantMsg := chatResp.Choices[0].Message
+	if assistantMsg.Content != "" {
+		fmt.Printf("\n%s \033[36m(Side Note):\033[0m %s\n", security.GetMode().Emoji(), assistantMsg.Content)
+	}
+}
+
+func handleReviewCommand(
+	ctx context.Context,
+	llmClient types.LLMClient,
+	modelID string,
+	security *agent.SecurityGuard,
+	arg string,
+	maxContextLength int,
+) {
+	target := strings.TrimSpace(arg)
+	if target == "" {
+		target = "HEAD"
+	}
+
+	fmt.Printf("\n\033[35m🔍 Running Code Review for target: [%s]...\033[0m\n", target)
+
+	var diffOutput []byte
+	var err error
+
+	switch {
+	case target == "HEAD":
+		diffOutput, err = exec.CommandContext(ctx, "git", "diff", "HEAD").CombinedOutput()
+		if len(diffOutput) == 0 {
+			diffOutput, err = exec.CommandContext(ctx, "git", "diff").CombinedOutput()
+		}
+	case strings.HasPrefix(target, "HEAD~"):
+		diffOutput, err = exec.CommandContext(ctx, "git", "diff", target, "HEAD").CombinedOutput()
+	default:
+		diffOutput, err = exec.CommandContext(ctx, "git", "show", target, "--stat", "-p").CombinedOutput()
+	}
+
+	diffStr := strings.TrimSpace(string(diffOutput))
+	if err != nil || diffStr == "" {
+		fmt.Printf("\033[31m❌ Failed to retrieve git diff for target '%s': %v\033[0m\n", target, err)
+		return
+	}
+
+	if len(diffStr) > 12000 {
+		diffStr = diffStr[:12000] + "\n\n... [Diff truncated due to length] ..."
+	}
+
+	reviewPrompt := fmt.Sprintf(`You are a Principal Software Engineer conducting a thorough code review.
+
+Analyze the following Git diff for:
+1. **Bugs & Edge Cases**: Logical flaws, null references, concurrency/race conditions, or unhandled errors.
+2. **Security Vulnerabilities**: Injection risks, leaked credentials, or unsafe shell executions.
+3. **Performance & Clean Code**: Algorithmic inefficiencies, redundant logic, or anti-patterns.
+4. **Actionable Suggestions**: Concrete refactoring recommendations with code snippets where applicable.
+
+[GIT DIFF TO REVIEW]:
+%s`, diffStr)
+
+	reviewMessages := []types.Message{
+		{Role: "system", Content: "You are an expert Go code reviewer giving direct, actionable engineering feedback."},
+		{Role: "user", Content: reviewPrompt},
+	}
+
+	stopSpinner := startSpinner("Analyzing git diff & generating code review", security.GetMode().Emoji(), reviewMessages, maxContextLength)
+	resp, err := llmClient.CallLLM(ctx, types.ChatRequest{
+		Model:       modelID,
+		Messages:    reviewMessages,
+		Temperature: 0.1,
+	})
+	stopSpinner()
+
+	if err != nil || len(resp.Choices) == 0 {
+		fmt.Printf("\033[31m❌ Review generation failed: %v\033[0m\n", err)
+		return
+	}
+
+	fmt.Printf("\n\033[32m📝 Code Review Summary for [%s]:\033[0m\n\n%s\n\n", target, resp.Choices[0].Message.Content)
+}
+
+func handleClaudePlanCommand(modelsCfg *config.ModelsConfig, security *agent.SecurityGuard, systemContext string, featurePrompt string) {
+	fmt.Println("\n\033[35m🤝 Delegating High-Level Architecture Planning to Claude Code (Plan Mode)...\033[0m")
+
+	tasksDir := filepath.Join(".gobot", ".tasks")
+	_ = os.MkdirAll(tasksDir, 0755)
+
+	architectDirective := fmt.Sprintf(`
+[ARCHITECT / PLANNING DIRECTIVE - READ-ONLY PLAN MODE]:
+You are acting strictly as the Read-Only Lead Architect. Your ONLY responsibility is to analyze the codebase and output a structured step-by-step implementation plan.
+DO NOT write, edit, or modify any codebase source files yourself.
+
+Create isolated markdown specification files inside the '%s' directory following this exact naming scheme:
+- '%s/task_01_<short_name>.md'
+- '%s/task_02_<short_name>.md'
+
+Each task file MUST contain:
+1. **Goal**: Short summary of what needs to be built or refactored.
+2. **Target Files**: Explicit relative file paths to create or modify.
+3. **Step-by-Step Instructions**: Precise technical implementation steps.
+4. **Acceptance Criteria**: Verification steps, test commands, or expected outputs.`, tasksDir, tasksDir, tasksDir)
+
+	fullPrompt := fmt.Sprintf("%s\n\n%s\n\n[USER FEATURE REQUEST]:\n%s", systemContext, architectDirective, featurePrompt)
+	acpBinary := "claude-agent-acp"
+
+	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
+	if err != nil {
+		fmt.Printf("\033[31m❌ ACP Claude Planning delegation failed: %v\033[0m\n", err)
+		return
+	}
+
+	fmt.Printf("\033[32m✔ Claude Code planning completed! Task specification files generated in %s\033[0m\n", tasksDir)
+	fmt.Println("\033[36m💡 Run '/run-tasks' to execute these specifications with local subagents.\033[0m\n")
+}
+
+func handleRunTasksCommand(ctx context.Context, lctx *agent.LoopContext) {
+	if err := tasks.RunPendingTasks(ctx, lctx); err != nil {
+		fmt.Printf("\033[31m❌ Task queue execution error: %v\033[0m\n\n", err)
+	}
+}
