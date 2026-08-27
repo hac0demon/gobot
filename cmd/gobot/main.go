@@ -109,7 +109,7 @@ func main() {
 	ctxManager := gobotCtx.NewContextManager(*maxMsgs, maxContextLength, client, agent.GetBaseURL(), promptManager)
 
 	fmt.Println("==================================================")
-	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[0m\n", agent.GetBaseURL(), modelID)
+	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \u001B[1m%d\u001B[0m\n", agent.GetBaseURL(), modelID, maxContextLength)
 	fmt.Printf("🛠️  Active Tools: \033[1m%d Registered (%d MCP Tools)\033[0m\n", len(registry.GetDefinitions()), mcpCount)
 	fmt.Printf("💻 Skills:       %d Loaded | 📜 Session: \033[36m%s\033[0m (%d msgs)\n", len(discoveredSkills), sessionID, len(messages))
 	fmt.Println("--------------------------------------------------")

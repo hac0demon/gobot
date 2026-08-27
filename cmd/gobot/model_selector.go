@@ -142,17 +142,39 @@ func fetchApiV1Models(client *http.Client) ([]ApiV1ModelItem, error) {
 }
 
 func getActiveModelInfo(client *http.Client) (string, int, error) {
-	if models, err := fetchV1Models(client); err == nil {
-		return models[0].ID, models[0].ContextLen(), nil
+	var v1ModelID string
+
+	// 1. Check standard OpenAI /v1/models endpoint
+	if models, err := fetchV1Models(client); err == nil && len(models) > 0 {
+		v1ModelID = models[0].ID
+		if ctxLen := models[0].ContextLen(); ctxLen > 0 {
+			return v1ModelID, ctxLen, nil
+		}
 	}
 
-	if models, err := fetchApiV1Models(client); err == nil {
+	// 2. Query native LM Studio /api/v1/models endpoint if /v1 returned context_length == 0
+	if models, err := fetchApiV1Models(client); err == nil && len(models) > 0 {
 		for _, m := range models {
-			if len(m.LoadedInstances) > 0 {
-				return m.ModelID(), m.ContextLen(), nil
+			if len(m.LoadedInstances) > 0 && m.ContextLen() > 0 {
+				modelID := m.ModelID()
+				if v1ModelID != "" {
+					modelID = v1ModelID
+				}
+				return modelID, m.ContextLen(), nil
 			}
 		}
-		return models[0].ModelID(), models[0].ContextLen(), nil
+		if ctxLen := models[0].ContextLen(); ctxLen > 0 {
+			modelID := models[0].ModelID()
+			if v1ModelID != "" {
+				modelID = v1ModelID
+			}
+			return modelID, ctxLen, nil
+		}
+	}
+
+	// 3. Default fallback context length if model ID was discovered but context length is unannounced
+	if v1ModelID != "" {
+		return v1ModelID, 32768, nil
 	}
 
 	return "", 0, fmt.Errorf("no models currently loaded or available")
@@ -169,6 +191,9 @@ func handleModelCommand(client *http.Client, currentModelID *string, currentMaxC
 			selected := models[choice-1]
 			*currentModelID = selected.ID
 			*currentMaxContext = selected.ContextLen()
+			if *currentMaxContext <= 0 {
+				*currentMaxContext = 32768
+			}
 			ctxManager.SetMaxTokens(*currentMaxContext)
 			fmt.Printf("\033[32m✔ Active model updated to: %s (Max Context: %d tokens)\033[0m\n", *currentModelID, *currentMaxContext)
 		}
@@ -194,6 +219,9 @@ func handleModelCommand(client *http.Client, currentModelID *string, currentMaxC
 		selected := models[choice-1]
 		*currentModelID = selected.ModelID()
 		*currentMaxContext = selected.ContextLen()
+		if *currentMaxContext <= 0 {
+			*currentMaxContext = 32768
+		}
 		ctxManager.SetMaxTokens(*currentMaxContext)
 		fmt.Printf("\033[32m✔ Active model updated to: %s (Max Context: %d tokens)\033[0m\n", *currentModelID, *currentMaxContext)
 	}
