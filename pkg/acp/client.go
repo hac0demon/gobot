@@ -80,7 +80,6 @@ func (c *Client) listen() {
 			}
 			c.pendingMu.Unlock()
 		} else {
-			// Handle ACP streaming notifications (e.g. session/update)
 			var notif struct {
 				Method string          `json:"method"`
 				Params json.RawMessage `json:"params"`
@@ -138,16 +137,17 @@ func DelegateTask(ctx context.Context, binaryPath string, prompt string) error {
 	// 1. Initialize Handshake
 	cwd, _ := os.Getwd()
 	_, err = client.Call("initialize", map[string]interface{}{
-		"protocolVersion": "1.0",
+		"protocolVersion": 1,
 		"clientInfo":      map[string]string{"name": "GoBot", "version": "1.0"},
 	})
 	if err != nil {
 		return fmt.Errorf("ACP initialize failed: %w", err)
 	}
 
-	// 2. Create Session
+	// 2. Create Session (mcpServers is required by ACP spec)
 	newSessRes, err := client.Call("session/new", map[string]interface{}{
-		"cwd": cwd,
+		"cwd":        cwd,
+		"mcpServers": []interface{}{},
 	})
 	if err != nil {
 		return fmt.Errorf("ACP session/new failed: %w", err)
