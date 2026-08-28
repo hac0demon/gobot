@@ -78,7 +78,14 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 func (p *PlanExecuteLoop) generatePlan(ctx context.Context, lctx *LoopContext) (*ExecutionPlan, error) {
 	lastUserMsg := (*lctx.Messages)[len(*lctx.Messages)-1].Content
 
-	plannerPrompt := fmt.Sprintf(`[USER TASK]: %s
+	planDirective := ""
+	if lctx.PromptManager != nil {
+		if loaded, err := lctx.PromptManager.LoadPlanPrompt(); err == nil {
+			planDirective = loaded + "\n\n"
+		}
+	}
+
+	plannerPrompt := fmt.Sprintf(`%s[USER TASK]: %s
 
 Decompose this task into a concise, ordered list of concrete execution steps.
 Return ONLY a valid JSON object matching this schema:
@@ -88,7 +95,7 @@ Return ONLY a valid JSON object matching this schema:
     "Step 1 action",
     "Step 2 action"
   ]
-}`, lastUserMsg)
+}`, planDirective, lastUserMsg)
 
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
@@ -99,11 +106,8 @@ Return ONLY a valid JSON object matching this schema:
 	fmt.Printf("%s \033[36mGoBot Planner [%s] Generating Execution Plan...\033[0m\n", lctx.Security.GetMode().Emoji(), *lctx.ModelID)
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
-	if err != nil {
-		return nil, err
-	}
-	if len(chatResp.Choices) == 0 {
-		return nil, fmt.Errorf("failed to decode planner response")
+	if err != nil || len(chatResp.Choices) == 0 {
+		return nil, fmt.Errorf("planner failed or returned empty response: %v", err)
 	}
 
 	content := chatResp.Choices[0].Message.Content

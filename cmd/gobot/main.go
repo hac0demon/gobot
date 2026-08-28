@@ -189,7 +189,42 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				handleExternalDelegation(modelsCfg, security, fullSystemContent, taskPrompt)
+				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, taskPrompt)
+				fmt.Println()
+				continue
+			}
+
+			if cmd == "/claude-plan" {
+				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				if taskPrompt == "" {
+					fmt.Println("\033[33m💡 Usage: /claude-plan <feature or architectural prompt>\033[0m")
+					continue
+				}
+
+				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)
+				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
+				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
+
+				handleClaudePlanCommand(modelsCfg, security, promptManager, fullSystemContent, taskPrompt)
+				fmt.Println()
+				continue
+			}
+
+			if cmd == "/run-tasks" {
+				loopCtx := &agent.LoopContext{
+					HTTPClient:       client,
+					LLMClient:        llmClient,
+					ModelID:          &modelID,
+					Registry:         registry,
+					Security:         security,
+					CtxManager:       ctxManager,
+					PromptManager:    promptManager,
+					Messages:         &messages,
+					MaxContextLength: maxContextLength,
+					ModelsConfig:     modelsCfg,
+					SessionDir:       sessionDir,
+				}
+				handleRunTasksCommand(context.Background(), loopCtx)
 				fmt.Println()
 				continue
 			}
@@ -208,45 +243,10 @@ func main() {
 					llmClient,
 					modelID,
 					security,
+					promptManager,
 					arg,
 					maxContextLength,
 				)
-				fmt.Println()
-				continue
-			}
-
-			// Slash Command: High-Level Architecture Planning via Claude Code ACP
-			if cmd == "/claude-plan" {
-				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
-				if taskPrompt == "" {
-					fmt.Println("\033[33m💡 Usage: /claude-plan <feature or architectural prompt>\033[0m")
-					continue
-				}
-
-				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)
-				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
-				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
-
-				handleClaudePlanCommand(modelsCfg, security, fullSystemContent, taskPrompt)
-				fmt.Println()
-				continue
-			}
-
-			// Slash Command: Execute Pending Tasks in .gobot/.tasks/
-			if cmd == "/run-tasks" {
-				loopCtx := &agent.LoopContext{
-					HTTPClient:       client,
-					LLMClient:        llmClient,
-					ModelID:          &modelID,
-					Registry:         registry,
-					Security:         security,
-					CtxManager:       ctxManager,
-					Messages:         &messages,
-					MaxContextLength: maxContextLength,
-					ModelsConfig:     modelsCfg,
-					SessionDir:       sessionDir,
-				}
-				handleRunTasksCommand(context.Background(), loopCtx)
 				fmt.Println()
 				continue
 			}
@@ -337,7 +337,7 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(input)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				handleExternalDelegation(modelsCfg, security, fullSystemContent, input)
+				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, input)
 				fmt.Println()
 				continue
 

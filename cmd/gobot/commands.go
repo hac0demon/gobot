@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"gobot/pkg/tasks"
 	"io/fs"
 	"math/rand"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"gobot/pkg/agent"
 	"gobot/pkg/config"
 	gobotCtx "gobot/pkg/context"
+	"gobot/pkg/prompts"
+	"gobot/pkg/tasks"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
 )
@@ -162,10 +163,23 @@ func loadClaudeRules() string {
 	return ""
 }
 
-func handleExternalDelegation(modelsCfg *config.ModelsConfig, security *agent.SecurityGuard, systemContext string, prompt string) {
+func handleExternalDelegation(
+	modelsCfg *config.ModelsConfig,
+	security *agent.SecurityGuard,
+	promptManager *prompts.Manager,
+	systemContext string,
+	prompt string,
+) {
 	fmt.Println("\n\033[35m🤝 Delegating Task to Claude Code via Agent Client Protocol (ACP)...\033[0m")
 
-	fullPrompt := fmt.Sprintf("%s\n\n[USER TASK]:\n%s", systemContext, prompt)
+	claudeDirective := ""
+	if promptManager != nil {
+		if loaded, err := promptManager.LoadClaudePrompt(); err == nil {
+			claudeDirective = loaded + "\n\n"
+		}
+	}
+
+	fullPrompt := fmt.Sprintf("%s\n\n%s[USER TASK]:\n%s", systemContext, claudeDirective, prompt)
 	acpBinary := "claude-agent-acp"
 
 	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
@@ -175,6 +189,44 @@ func handleExternalDelegation(modelsCfg *config.ModelsConfig, security *agent.Se
 	}
 
 	fmt.Println("\033[32m✔ ACP Claude Code task execution completed successfully!\033[0m\n")
+}
+
+func handleClaudePlanCommand(
+	modelsCfg *config.ModelsConfig,
+	security *agent.SecurityGuard,
+	promptManager *prompts.Manager,
+	systemContext string,
+	featurePrompt string,
+) {
+	fmt.Println("\n\033[35m🤝 Delegating High-Level Architecture Planning to Claude Code (Plan Mode)...\033[0m")
+
+	tasksDir := filepath.Join(".gobot", ".tasks")
+	_ = os.MkdirAll(tasksDir, 0755)
+
+	claudePlanDirective := ""
+	if promptManager != nil {
+		if loaded, err := promptManager.LoadClaudePlanPrompt(); err == nil {
+			claudePlanDirective = loaded + "\n\n"
+		}
+	}
+
+	fullPrompt := fmt.Sprintf("%s\n\n%s[USER FEATURE REQUEST]:\n%s", systemContext, claudePlanDirective, featurePrompt)
+	acpBinary := "claude-agent-acp"
+
+	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
+	if err != nil {
+		fmt.Printf("\033[31m❌ ACP Claude Planning delegation failed: %v\033[0m\n", err)
+		return
+	}
+
+	fmt.Printf("\033[32m✔ Claude Code planning completed! Task specification files generated in %s\033[0m\n", tasksDir)
+	fmt.Println("\033[36m💡 Run '/run-tasks' to execute these specifications with local subagents.\033[0m\n")
+}
+
+func handleRunTasksCommand(ctx context.Context, lctx *agent.LoopContext) {
+	if err := tasks.RunPendingTasks(ctx, lctx); err != nil {
+		fmt.Printf("\033[31m❌ Task queue execution error: %v\033[0m\n\n", err)
+	}
 }
 
 func handleInitCommand(
@@ -311,6 +363,7 @@ func handleReviewCommand(
 	llmClient types.LLMClient,
 	modelID string,
 	security *agent.SecurityGuard,
+	promptManager *prompts.Manager,
 	arg string,
 	maxContextLength int,
 ) {
@@ -346,16 +399,14 @@ func handleReviewCommand(
 		diffStr = diffStr[:12000] + "\n\n... [Diff truncated due to length] ..."
 	}
 
-	reviewPrompt := fmt.Sprintf(`You are a Principal Software Engineer conducting a thorough code review.
+	reviewDirective := ""
+	if promptManager != nil {
+		if loaded, err := promptManager.LoadReviewPrompt(); err == nil {
+			reviewDirective = loaded + "\n\n"
+		}
+	}
 
-Analyze the following Git diff for:
-1. **Bugs & Edge Cases**: Logical flaws, null references, concurrency/race conditions, or unhandled errors.
-2. **Security Vulnerabilities**: Injection risks, leaked credentials, or unsafe shell executions.
-3. **Performance & Clean Code**: Algorithmic inefficiencies, redundant logic, or anti-patterns.
-4. **Actionable Suggestions**: Concrete refactoring recommendations with code snippets where applicable.
-
-[GIT DIFF TO REVIEW]:
-%s`, diffStr)
+	reviewPrompt := fmt.Sprintf("%s[GIT DIFF TO REVIEW]:\n%s", reviewDirective, diffStr)
 
 	reviewMessages := []types.Message{
 		{Role: "system", Content: "You are an expert Go code reviewer giving direct, actionable engineering feedback."},
@@ -376,44 +427,4 @@ Analyze the following Git diff for:
 	}
 
 	fmt.Printf("\n\033[32m📝 Code Review Summary for [%s]:\033[0m\n\n%s\n\n", target, resp.Choices[0].Message.Content)
-}
-
-func handleClaudePlanCommand(modelsCfg *config.ModelsConfig, security *agent.SecurityGuard, systemContext string, featurePrompt string) {
-	fmt.Println("\n\033[35m🤝 Delegating High-Level Architecture Planning to Claude Code (Plan Mode)...\033[0m")
-
-	tasksDir := filepath.Join(".gobot", ".tasks")
-	_ = os.MkdirAll(tasksDir, 0755)
-
-	architectDirective := fmt.Sprintf(`
-[ARCHITECT / PLANNING DIRECTIVE - READ-ONLY PLAN MODE]:
-You are acting strictly as the Read-Only Lead Architect. Your ONLY responsibility is to analyze the codebase and output a structured step-by-step implementation plan.
-DO NOT write, edit, or modify any codebase source files yourself.
-
-Create isolated markdown specification files inside the '%s' directory following this exact naming scheme:
-- '%s/task_01_<short_name>.md'
-- '%s/task_02_<short_name>.md'
-
-Each task file MUST contain:
-1. **Goal**: Short summary of what needs to be built or refactored.
-2. **Target Files**: Explicit relative file paths to create or modify.
-3. **Step-by-Step Instructions**: Precise technical implementation steps.
-4. **Acceptance Criteria**: Verification steps, test commands, or expected outputs.`, tasksDir, tasksDir, tasksDir)
-
-	fullPrompt := fmt.Sprintf("%s\n\n%s\n\n[USER FEATURE REQUEST]:\n%s", systemContext, architectDirective, featurePrompt)
-	acpBinary := "claude-agent-acp"
-
-	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
-	if err != nil {
-		fmt.Printf("\033[31m❌ ACP Claude Planning delegation failed: %v\033[0m\n", err)
-		return
-	}
-
-	fmt.Printf("\033[32m✔ Claude Code planning completed! Task specification files generated in %s\033[0m\n", tasksDir)
-	fmt.Println("\033[36m💡 Run '/run-tasks' to execute these specifications with local subagents.\033[0m\n")
-}
-
-func handleRunTasksCommand(ctx context.Context, lctx *agent.LoopContext) {
-	if err := tasks.RunPendingTasks(ctx, lctx); err != nil {
-		fmt.Printf("\033[31m❌ Task queue execution error: %v\033[0m\n\n", err)
-	}
 }

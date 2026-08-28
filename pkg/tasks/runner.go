@@ -82,6 +82,13 @@ func RunPendingTasks(ctx context.Context, lctx *agent.LoopContext) error {
 		return nil
 	}
 
+	taskDirective := ""
+	if lctx.PromptManager != nil {
+		if loaded, err := lctx.PromptManager.LoadTaskPrompt(); err == nil {
+			taskDirective = loaded + "\n\n"
+		}
+	}
+
 	fmt.Printf("\n\033[35m📋 Found %d pending task specification(s) in queue:\033[0m\n", len(pending))
 	for i, t := range pending {
 		fmt.Printf("  %d. %s\n", i+1, t.FileName)
@@ -91,7 +98,7 @@ func RunPendingTasks(ctx context.Context, lctx *agent.LoopContext) error {
 	for i, t := range pending {
 		fmt.Printf("\033[36m🚀 [Task Queue %d/%d] Executing: %s\033[0m\n", i+1, len(pending), t.FileName)
 
-		taskPrompt := fmt.Sprintf("[EXECUTING TASK SPECIFICATION FILE: %s]\n\n%s", t.FileName, t.Content)
+		taskPrompt := fmt.Sprintf("%s[EXECUTING TASK SPECIFICATION FILE: %s]\n\n%s", taskDirective, t.FileName, t.Content)
 		*lctx.Messages = append(*lctx.Messages, types.Message{
 			Role:    "user",
 			Content: taskPrompt,

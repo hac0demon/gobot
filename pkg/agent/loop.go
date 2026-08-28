@@ -6,6 +6,7 @@ import (
 
 	"gobot/pkg/config"
 	gobotCtx "gobot/pkg/context"
+	"gobot/pkg/prompts"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
 )
@@ -18,6 +19,7 @@ type LoopContext struct {
 	Registry         *tools.Registry
 	Security         *SecurityGuard
 	CtxManager       *gobotCtx.ContextManager
+	PromptManager    *prompts.Manager
 	Messages         *[]types.Message
 	MaxContextLength int
 	ModelsConfig     *config.ModelsConfig

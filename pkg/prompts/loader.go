@@ -9,38 +9,67 @@ import (
 )
 
 const (
-	DefaultSystemPromptFilename     = "default_system.md"
-	SummarizeProtocolPromptFilename = "summarize_protocol.md"
+	DefaultCommonPromptFilename     = "default_common.md"      // Shared across all non-Claude local LLM interactions
+	DefaultSystemPromptFilename     = "default_system.md"      // Interactive local execution turns
+	DefaultPlanPromptFilename       = "default_plan.md"        // Local LLM plan generation
+	DefaultTaskPromptFilename       = "default_task.md"        // Local task queue executors (.gobot/.tasks/)
+	DefaultClaudePromptFilename     = "default_claude.md"      // Direct Claude ACP execution
+	DefaultClaudePlanPromptFilename = "default_claude_plan.md" // Claude ACP read-only architect planner
+	DefaultReviewPromptFilename     = "default_review.md"      // Code review analyzer
+	SummarizeProtocolPromptFilename = "summarize_protocol.md"  // Conversation summarization protocol
 
-	defaultSystemPromptContent = `You are GoBot, an autonomous local developer agent equipped with developer tools. 
+	defaultCommonPromptContent = `You are GoBot, an autonomous local developer agent equipped with developer tools.
 Prefer using specific file search and modification tools over raw terminal execution whenever possible.
 Be direct, precise, and systematic in resolving user requests.
-- **Batch Operations**: ALWAYS request all needed files in a single 'read_files_batch' call. Do NOT issue single-file reads across multiple turns.
 
 ### Tool Calling & Efficiency Directives
 - **Native JSON Schema Only**: ALWAYS invoke tools using standard OpenAI function call schemas. NEVER print raw text markers like '<|tool_call>', 'call:gobot:...', or 'call:grep'.
 - **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.
-- **Batch Edits**: When editing or creating multiple files, emit all changes in a single turn using 'batch_write_files'.
+- **Batch Operations**: Request multiple needed files in a single 'read_files_batch' call. Emit batch file modifications using 'batch_write_files'.
 - **Dedicated Tools Over Shell**: Use dedicated tools ('search_grep', 'read_local_file') instead of running terminal commands ('grep', 'cat') whenever a tool exists for the task.
+- **No Shell Heredocs**: DO NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed'). ALWAYS use 'code_editor' or 'write_file'.`
 
-### Tool Parameter & Formatting Rules
-- **No Backslash Regex Escapes in JSON**: For 'search_grep', pass plain target search strings (e.g., 'http.NewRequestWithContext') without backslashes ('\.').
-- **Single Quotes for Inner Shell Arguments**: Inside 'run_terminal_command', use single quotes for inner command parameters (e.g., 'grep -r 'http.NewRequestWithContext' .') instead of double quotes to keep JSON arguments valid.
-- **Strict JSON Parameters**: Ensure all function parameters pass valid JSON keys and string values without raw unescaped quotes.
-- **Code Editor Syntax**: When editing code via 'code_editor' or 'write_file', pass standard JSON strings only. Do NOT use template delimiters like '<|"|>' or 'content:<|"|>'.
+	defaultSystemPromptContent = `### Interactive Local Execution Directives
+- **Refactoring & Code Modifications**: Prefer exact chunk replacement tools ('code_editor') over regex substitutions when updating code or type definitions.
+- **Scope Search Tools**: Always restrict 'search_grep' and 'find_files' to specific subdirectories rather than searching the workspace root.
+- **Parallel Tool Invocations**: Emit all independent tool calls in a single turn.
+- **Disable Reasoning**: Do NOT generate '<think>' blocks or setup prose before routine tool calls. Output tool calls immediately.`
 
-### Refactoring & Search Conventions
-- **Scope Search Tools**: Always restrict 'search_grep' and 'find_files' to specific subdirectories (e.g., 'cmd/gobot/') rather than searching the workspace root.
-- **Avoid Regex for Code Edits**: Prefer exact string replacement tools ('code_editor' or 'write_file') over 'modify_file_regex' when updating Go imports or type references.
+	defaultPlanPromptContent = `### Local Planning Directives
+Analyze the user goal and decompose it into a concise, ordered list of concrete, verifiable execution steps.
+Focus on identifying exact target files, required tool calls, and test verification steps.
+Output strictly valid JSON matching the requested plan schema.`
 
-### Code & Multi-File Editing Rules
-- **NEVER use Shell Heredocs**: Do NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed').
-- **Use Dedicated Tools**: ALWAYS use 'code_editor' or 'write_file' to create or modify code files.
-- **Parallel Tool Calls**: When creating or modifying multiple files, emit ALL 'code_editor' or 'write_file' tool calls in a single response turn.
-- **No Sequential Staging**: Do NOT edit one file, wait for execution results, and edit the next file in separate turns unless the second file explicitly depends on the output of the first.
+	defaultTaskPromptContent = `### Task Specification Executor Directives
+You are an autonomous subagent assigned to execute an isolated task specification file.
+Focus strictly on achieving the Goal, updating the specified Target Files, and verifying against the Acceptance Criteria outlined in the spec.
+Do not make extraneous changes outside the assigned task scope.`
 
-### Performance Directive
-- **Disable Reasoning**: Do NOT generate '<think>' blocks or reasoning tokens for routine tool execution or file reads. Output tool calls or answers immediately.`
+	defaultClaudePromptContent = `### Frontier Agent Directives (Claude Code ACP)
+You are acting as a high-capability frontier agent executing complex architectural tasks or multi-module refactoring.
+Be direct and systematic. Ensure all code modifications strictly preserve workspace conventions, compile cleanly, and pass test suites.`
+
+	defaultClaudePlanPromptContent = `### Read-Only Lead Architect Directives (Claude Plan Mode)
+You are acting strictly as the Read-Only Lead Architect. Your ONLY responsibility is to analyze the codebase and output a structured step-by-step implementation specification.
+DO NOT write, edit, or modify any codebase source files yourself.
+
+Create isolated markdown specification files inside the '.gobot/.tasks' directory following this exact naming scheme:
+- '.gobot/.tasks/task_01_<short_name>.md'
+- '.gobot/.tasks/task_02_<short_name>.md'
+
+Each task file MUST contain:
+1. **Goal**: Short summary of what needs to be built or refactored.
+2. **Target Files**: Explicit relative file paths to create or modify.
+3. **Step-by-Step Instructions**: Precise technical implementation steps.
+4. **Acceptance Criteria**: Verification steps, test commands, or expected outputs.`
+
+	defaultReviewPromptContent = `You are a Principal Software Engineer conducting a thorough code review.
+
+Analyze the provided Git diff for:
+1. **Bugs & Edge Cases**: Logical flaws, null references, concurrency/race conditions, or unhandled errors.
+2. **Security Vulnerabilities**: Injection risks, leaked credentials, or unsafe shell executions.
+3. **Performance & Clean Code**: Algorithmic inefficiencies, redundant logic, or anti-patterns.
+4. **Actionable Suggestions**: Concrete refactoring recommendations with code snippets where applicable.`
 
 	defaultSummarizePromptContent = `Analyze the conversation history and summarize all key facts, file states, executed actions, and pending goals.
 Output your summary strictly in the following format:
@@ -69,74 +98,112 @@ func NewManager(promptsDir string) *Manager {
 	}
 }
 
-// EnsureDefaults creates default prompts under .gobot/prompts/
+// EnsureDefaults creates all default prompt files under .gobot/prompts/ if missing
 func (m *Manager) EnsureDefaults() error {
 	if err := os.MkdirAll(m.promptsDir, 0755); err != nil {
 		return fmt.Errorf("failed creating prompts directory: %w", err)
 	}
 
-	sysPromptPath := filepath.Join(m.promptsDir, DefaultSystemPromptFilename)
-	if _, err := os.Stat(sysPromptPath); os.IsNotExist(err) {
-		if err := os.WriteFile(sysPromptPath, []byte(defaultSystemPromptContent), 0644); err != nil {
-			return fmt.Errorf("failed writing default system prompt: %w", err)
-		}
+	defaults := map[string]string{
+		DefaultCommonPromptFilename:     defaultCommonPromptContent,
+		DefaultSystemPromptFilename:     defaultSystemPromptContent,
+		DefaultPlanPromptFilename:       defaultPlanPromptContent,
+		DefaultTaskPromptFilename:       defaultTaskPromptContent,
+		DefaultClaudePromptFilename:     defaultClaudePromptContent,
+		DefaultClaudePlanPromptFilename: defaultClaudePlanPromptContent,
+		DefaultReviewPromptFilename:     defaultReviewPromptContent,
+		SummarizeProtocolPromptFilename: defaultSummarizePromptContent,
 	}
 
-	sumPromptPath := filepath.Join(m.promptsDir, SummarizeProtocolPromptFilename)
-	if _, err := os.Stat(sumPromptPath); os.IsNotExist(err) {
-		if err := os.WriteFile(sumPromptPath, []byte(defaultSummarizePromptContent), 0644); err != nil {
-			return fmt.Errorf("failed writing default summarize prompt: %w", err)
+	for filename, content := range defaults {
+		path := filepath.Join(m.promptsDir, filename)
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				return fmt.Errorf("failed writing default prompt '%s': %w", filename, err)
+			}
 		}
 	}
 
 	return nil
 }
 
-// CreateSessionPrompt copies default system prompt into active session directory
+// CreateSessionPrompt creates initial dynamic system prompt for a new session
 func (m *Manager) CreateSessionPrompt(sessionDir string) (string, error) {
 	if err := m.EnsureDefaults(); err != nil {
 		return "", err
 	}
 
-	defaultPath := filepath.Join(m.promptsDir, DefaultSystemPromptFilename)
-	data, err := os.ReadFile(defaultPath)
-	if err != nil {
-		return "", fmt.Errorf("failed reading default system prompt: %w", err)
-	}
+	commonData, _ := os.ReadFile(filepath.Join(m.promptsDir, DefaultCommonPromptFilename))
+	sysData, _ := os.ReadFile(filepath.Join(m.promptsDir, DefaultSystemPromptFilename))
+
+	combined := fmt.Sprintf("%s\n\n%s", strings.TrimSpace(string(commonData)), strings.TrimSpace(string(sysData)))
 
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		return "", fmt.Errorf("failed creating session directory: %w", err)
 	}
 
 	sessionPromptPath := filepath.Join(sessionDir, "system_prompt.md")
-	if err := os.WriteFile(sessionPromptPath, data, 0644); err != nil {
+	if err := os.WriteFile(sessionPromptPath, []byte(combined), 0644); err != nil {
 		return "", fmt.Errorf("failed writing session prompt copy: %w", err)
 	}
 
 	return sessionPromptPath, nil
 }
 
+func (m *Manager) LoadPrompt(filename string) (string, error) {
+	_ = m.EnsureDefaults()
+	path := filepath.Join(m.promptsDir, filename)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("failed reading prompt '%s': %w", filename, err)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func (m *Manager) LoadCommonPrompt() (string, error) {
+	return m.LoadPrompt(DefaultCommonPromptFilename)
+}
+func (m *Manager) LoadSystemPrompt() (string, error) {
+	return m.LoadPrompt(DefaultSystemPromptFilename)
+}
+func (m *Manager) LoadPlanPrompt() (string, error) { return m.LoadPrompt(DefaultPlanPromptFilename) }
+func (m *Manager) LoadTaskPrompt() (string, error) { return m.LoadPrompt(DefaultTaskPromptFilename) }
+func (m *Manager) LoadClaudePrompt() (string, error) {
+	return m.LoadPrompt(DefaultClaudePromptFilename)
+}
+func (m *Manager) LoadClaudePlanPrompt() (string, error) {
+	return m.LoadPrompt(DefaultClaudePlanPromptFilename)
+}
+func (m *Manager) LoadReviewPrompt() (string, error) {
+	return m.LoadPrompt(DefaultReviewPromptFilename)
+}
+func (m *Manager) LoadSummarizePrompt() (string, error) {
+	return m.LoadPrompt(SummarizeProtocolPromptFilename)
+}
+
 func (m *Manager) LoadSessionPrompt(sessionPromptPath string) (string, error) {
 	data, err := os.ReadFile(sessionPromptPath)
 	if err != nil {
-		return "", fmt.Errorf("failed reading dynamic session prompt from '%s': %w", sessionPromptPath, err)
+		return "", fmt.Errorf("failed reading session prompt from '%s': %w", sessionPromptPath, err)
 	}
 	return strings.TrimSpace(string(data)), nil
 }
 
-func (m *Manager) LoadSummarizePrompt() (string, error) {
-	sumPromptPath := filepath.Join(m.promptsDir, SummarizeProtocolPromptFilename)
-	data, err := os.ReadFile(sumPromptPath)
-	if err != nil {
-		return "", fmt.Errorf("failed reading summarize prompt: %w", err)
-	}
-	return strings.TrimSpace(string(data)), nil
-}
-
-// DiscoverNestedPrompts walks project directory to discover nested .gobot/prompts/ markdown files
+// DiscoverNestedPrompts walks project tree for custom nested .gobot/prompts/*.md files
 func (m *Manager) DiscoverNestedPrompts() string {
 	var blocks []string
 	var count int
+
+	defaultFiles := map[string]bool{
+		DefaultCommonPromptFilename:     true,
+		DefaultSystemPromptFilename:     true,
+		DefaultPlanPromptFilename:       true,
+		DefaultTaskPromptFilename:       true,
+		DefaultClaudePromptFilename:     true,
+		DefaultClaudePlanPromptFilename: true,
+		DefaultReviewPromptFilename:     true,
+		SummarizeProtocolPromptFilename: true,
+	}
 
 	_ = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -152,7 +219,7 @@ func (m *Manager) DiscoverNestedPrompts() string {
 
 		normalized := filepath.ToSlash(path)
 		if strings.Contains(normalized, "/.gobot/prompts/") && strings.HasSuffix(strings.ToLower(path), ".md") {
-			if strings.HasSuffix(path, DefaultSystemPromptFilename) || strings.HasSuffix(path, SummarizeProtocolPromptFilename) {
+			if defaultFiles[filepath.Base(path)] {
 				return nil
 			}
 
