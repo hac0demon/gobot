@@ -211,6 +211,17 @@ func main() {
 				continue
 			}
 
+			if cmd == "/plan" {
+				arg := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				shouldRun := handlePlanCommand(security, promptManager, arg)
+				if !shouldRun {
+					fmt.Println()
+					continue // Mode toggled only; skip triggering LLM execution turn
+				}
+				// Explicit task provided (e.g., "/plan refactor http client")
+				input = arg
+			}
+
 			if cmd == "/run-tasks" {
 				loopCtx := &agent.LoopContext{
 					HTTPClient:       client,

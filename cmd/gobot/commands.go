@@ -443,3 +443,21 @@ func handleReviewCommand(
 
 	fmt.Printf("\n\033[32m📝 Code Review Summary for [%s]:\033[0m\n\n%s\n\n", target, resp.Choices[0].Message.Content)
 }
+
+func handlePlanCommand(
+	security *agent.SecurityGuard,
+	promptManager *prompts.Manager,
+	arg string,
+) bool {
+	taskPrompt := strings.TrimSpace(arg)
+
+	// If no prompt is provided, toggle Plan Mode without triggering planner LLM calls
+	if taskPrompt == "" {
+		security.SetMode(agent.ModePlan)
+		fmt.Println("\033[36m🔍 Plan Mode Enabled (Read-Only). All mutative file edits require approval.\033[0m")
+		return false // Do not trigger LLM execution turn
+	}
+
+	security.SetMode(agent.ModePlan)
+	return true // Proceed with planner execution turn
+}
