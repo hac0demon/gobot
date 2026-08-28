@@ -47,7 +47,14 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		escalationThreshold = 2
 	}
 
-	if depth >= escalationThreshold && *lctx.ModelID == lctx.ModelsConfig.DefaultLocalModel {
+	lastUserPrompt := ExtractLastUserPrompt(*lctx.Messages)
+
+	// Escalate model tier if turn depth threshold is reached OR prompt length exceeds fast probe token limit
+	if (depth >= escalationThreshold || ShouldEscalateTier(lastUserPrompt, 1500)) &&
+		lctx.ModelsConfig != nil &&
+		lctx.ModelsConfig.ComplexLocalModel != "" &&
+		*lctx.ModelID == lctx.ModelsConfig.DefaultLocalModel {
+
 		*lctx.ModelID = lctx.ModelsConfig.ComplexLocalModel
 		lctx.HTTPClient.Timeout = 1200 * time.Second
 

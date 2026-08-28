@@ -638,3 +638,22 @@ func EstimateMessageTokens(messages []types.Message, tools interface{}) int {
 func CalculateDynamicMaxTokens(messages []types.Message, tools interface{}, maxContext int, desiredOutputTokens int) (int, error) {
 	return types.CalculateDynamicMaxTokens(messages, tools, maxContext, desiredOutputTokens)
 }
+
+// ExtractLastUserPrompt returns the content of the latest non-system user message
+func ExtractLastUserPrompt(messages []types.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" && !strings.HasPrefix(messages[i].Content, "[SYSTEM") {
+			return messages[i].Content
+		}
+	}
+	return ""
+}
+
+// ShouldEscalateTier evaluates whether a single user prompt exceeds the fast probe token limit
+func ShouldEscalateTier(currentTurnPrompt string, fastProbeThreshold int) bool {
+	if fastProbeThreshold <= 0 {
+		fastProbeThreshold = 1500 // default token threshold
+	}
+	turnTokens := types.EstimateMessageTokens([]types.Message{{Role: "user", Content: currentTurnPrompt}}, nil)
+	return turnTokens > fastProbeThreshold
+}

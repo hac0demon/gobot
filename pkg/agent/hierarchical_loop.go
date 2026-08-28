@@ -3,47 +3,59 @@ package agent
 import (
 	"context"
 	"fmt"
-	"gobot/pkg/types"
 	"time"
+
+	"gobot/pkg/types"
 )
 
-// HierarchicalLoop coordinates high-level planning with isolated ReAct worker sub-loops
 type HierarchicalLoop struct {
-	Planner *PlanExecuteLoop
-	Worker  *ReActLoop
+	Planner        *PlanExecuteLoop
+	Worker         *ReActLoop
+	FastProbeTurns int
 }
 
-func NewHierarchicalLoop(maxPlanSteps, workerDepth int) *HierarchicalLoop {
+func NewHierarchicalLoop(fastProbeTurns, plannerTurns int) *HierarchicalLoop {
+	if fastProbeTurns <= 0 {
+		fastProbeTurns = 4
+	}
+	if plannerTurns <= 0 {
+		plannerTurns = 6
+	}
 	return &HierarchicalLoop{
-		Planner: NewPlanExecuteLoop(maxPlanSteps),
-		Worker:  NewReActLoop(workerDepth),
+		Planner:        NewPlanExecuteLoop(plannerTurns),
+		Worker:         NewReActLoop(plannerTurns),
+		FastProbeTurns: fastProbeTurns,
 	}
 }
 
 func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
-	// 1. Fast Probe: Try completing simple tasks in 4 quick ReAct turns on default model
-	quickWorker := NewReActLoop(4)
-	if err := quickWorker.Run(ctx, lctx); err == nil {
-		lastMsg := (*lctx.Messages)[len(*lctx.Messages)-1]
-		if len(lastMsg.ToolCalls) == 0 {
-			return nil // Solved in 1-2 turns on default model
+	lastUserPrompt := ExtractLastUserPrompt(*lctx.Messages)
+
+	// 1. Fast Probe: Try simple completion ONLY if prompt size is within fast probe threshold (1500 tokens)
+	if !ShouldEscalateTier(lastUserPrompt, 1500) {
+		quickWorker := NewReActLoop(h.FastProbeTurns)
+		if err := quickWorker.Run(ctx, lctx); err == nil {
+			lastMsg := (*lctx.Messages)[len(*lctx.Messages)-1]
+			if len(lastMsg.ToolCalls) == 0 {
+				return nil // Solved in fast probe turns on default model
+			}
 		}
 	}
 
-	// 2. Explicit Tier Escalation: Switch to 31B reasoning model for Planning & Execution
-	if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" {
+	// 2. Explicit Tier Escalation: Switch to complex model for Planning & Execution
+	if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
 		*lctx.ModelID = lctx.ModelsConfig.ComplexLocalModel
 		lctx.HTTPClient.Timeout = 1200 * time.Second
 		fmt.Printf("\033[33m⚡ Task exceeds fast probe threshold. Escalating tier -> [%s]\033[0m\n", *lctx.ModelID)
 	}
 
-	// 3. Generate Multi-Step Plan using 31B Model
+	// 3. Generate Multi-Step Plan using Complex Model
 	plan, err := h.Planner.generatePlan(ctx, lctx)
 	if err != nil || len(plan.Steps) == 0 {
 		return fmt.Errorf("hierarchical planning failed: %w", err)
 	}
 
-	// 4. Delegate Micro-Tasks to Local ReAct Worker (running on 31B)
+	// 4. Delegate Micro-Tasks to Local ReAct Worker with dynamic replanning
 	for i := 0; i < len(plan.Steps); i++ {
 		stepDesc := plan.Steps[i]
 		fmt.Printf("\033[36m🎯 [Hierarchical Step %d/%d]: %s\033[0m\n", i+1, len(plan.Steps), stepDesc)
@@ -61,7 +73,7 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			newSteps, replanErr := h.Planner.replan(ctx, lctx, plan.Task, i, plan.Steps)
 			if replanErr == nil && len(newSteps) > 0 {
 				plan.Steps = append(plan.Steps[:i], newSteps...)
-				i--
+				i-- // Retry current step index with updated plan
 				continue
 			}
 			return fmt.Errorf("plan execution halted at step %d: %w", i+1, stepErr)
