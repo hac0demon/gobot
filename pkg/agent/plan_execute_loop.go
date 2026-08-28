@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gobot/pkg/acp"
 	"gobot/pkg/types"
 	"regexp"
 	"strings"
-
-	"gobot/pkg/acp"
 )
 
 type PlanExecuteLoop struct {
@@ -32,18 +31,33 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 	}
 
+	// 1. Attempt plan generation on current active model (preserves warm KV cache)
 	plan, err := p.generatePlan(ctx, lctx)
+
+	// 2. Escalate to 31B model ONLY if planning failed on default model
 	if err != nil || len(plan.Steps) == 0 {
-		fmt.Printf("\033[31m❌ Planning phase failed or returned 0 steps. Falling back to single turn.\033[0m\n")
-		return err
+		if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+			fmt.Printf("\033[33m⚡ Initial model planning failed. Escalating to [%s] for plan generation...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
+			SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
+
+			plan, err = p.generatePlan(ctx, lctx)
+		}
+
+		if err != nil || len(plan.Steps) == 0 {
+			fmt.Printf("\033[31m❌ Planning phase failed or returned 0 steps. Falling back to direct ReAct mode.\033[0m\n")
+			return fmt.Errorf("planning phase failed: %w", err)
+		}
 	}
+
+	p.persist(lctx)
 
 	fmt.Printf("\n\033[35m📋 Initial Plan Generated (%d steps):\033[0m\n", len(plan.Steps))
 	for i, step := range plan.Steps {
-		fmt.Printf("  %d. %s\n", i+1, step)
+		fmt.Printf("   %d. %s\n", i+1, step)
 	}
 	fmt.Println()
 
+	// 3. Sequential Step Execution
 	for i := 0; i < len(plan.Steps); i++ {
 		if i >= p.MaxDepth {
 			fmt.Println("\033[31m⚠️ Maximum plan depth reached. Delegating remaining tasks via ACP...\033[0m")
@@ -60,12 +74,21 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 
 		p.persist(lctx)
 
+		// 4. Re-plan on Failure with Lazy Tier Escalation
 		if !stepCompleted {
-			fmt.Printf("\033[33m⚠️ Step %d failed to complete. Re-evaluating remaining plan...\033[0m\n", i+1)
+			fmt.Printf("\033[33m⚠️ Step %d failed to complete. Triggering re-evaluation...\033[0m\n", i+1)
+
+			// Escalate model tier if default model failed step execution
+			if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+				fmt.Printf("\033[33m⚡ Escalating model to [%s] for dynamic replanning...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
+				SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
+			}
+
 			newSteps, replanErr := p.replan(ctx, lctx, plan.Task, i, plan.Steps)
 			if replanErr == nil && len(newSteps) > 0 {
 				plan.Steps = append(plan.Steps[:i], newSteps...)
 				fmt.Printf("\033[32m🔄 Plan updated! Remaining steps: %d\033[0m\n", len(plan.Steps)-i)
+				p.persist(lctx)
 			}
 		}
 	}
