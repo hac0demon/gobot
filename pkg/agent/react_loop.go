@@ -55,16 +55,11 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		lctx.ModelsConfig.ComplexLocalModel != "" &&
 		*lctx.ModelID == lctx.ModelsConfig.DefaultLocalModel {
 
-		*lctx.ModelID = lctx.ModelsConfig.ComplexLocalModel
+		SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
 		lctx.HTTPClient.Timeout = 1200 * time.Second
 
-		fmt.Printf("\033[33m🔄 [Threshold Exceeded at depth %d] Escalating model tier -> [%s]\033[0m\n", depth, *lctx.ModelID)
-		*lctx.Messages = append(*lctx.Messages, types.Message{
-			Role:    "user",
-			Content: "[SYSTEM REFLECTION DIRECTIVE]: Step back, re-evaluate previous errors, and execute a refined strategy.",
-		})
+		fmt.Printf("\033[33m🔄 [Threshold Exceeded] Escalated model to [%s] (Max Context: %d tokens)\033[0m\n", *lctx.ModelID, lctx.MaxContextLength)
 	}
-
 	if depth >= r.MaxDepth {
 		if r.MaxDepth <= 4 {
 			return fmt.Errorf("fast probe depth limit reached (%d/%d)", depth, r.MaxDepth)

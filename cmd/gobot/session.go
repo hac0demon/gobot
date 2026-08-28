@@ -122,6 +122,7 @@ func selectAndResumeSession(stdinReader *bufio.Reader, baseSessionsDir string) (
 		if _, err := fmt.Sscanf(trimmed, "%d", &idx); err == nil && idx >= 1 && idx <= len(sessions) {
 			selected := sessions[idx-1]
 			fmt.Printf("\033[32m✔ Resuming Session [%s]: \"%s\"\033[0m\n\n", selected.ID, selected.FirstUserMsg)
+			renderSessionPreview(selected.Messages)
 			return selected.ID, selected.Dir, selected.Messages
 		}
 
@@ -129,4 +130,43 @@ func selectAndResumeSession(stdinReader *bufio.Reader, baseSessionsDir string) (
 	}
 
 	return "", "", nil
+}
+
+func renderSessionPreview(messages []types.Message) {
+	if len(messages) == 0 {
+		return
+	}
+
+	fmt.Println("\n\033[34m📜 --- Resumed Session Transcript Preview --- \033[0m")
+
+	startIdx := len(messages) - 6
+	if startIdx < 0 {
+		startIdx = 0
+	}
+
+	for i := startIdx; i < len(messages); i++ {
+		msg := messages[i]
+		if msg.Role == "system" {
+			continue
+		}
+
+		content := strings.TrimSpace(msg.Content)
+		if len(content) > 180 {
+			content = content[:180] + "..."
+		}
+
+		switch msg.Role {
+		case "user":
+			fmt.Printf("\033[36m⚡ User:\033[0m %s\n", content)
+		case "assistant":
+			if len(msg.ToolCalls) > 0 {
+				fmt.Printf("\033[35m🤖 Assistant:\033[0m [Executed %d Tool Call(s)]\n", len(msg.ToolCalls))
+			} else {
+				fmt.Printf("\033[35m🤖 Assistant:\033[0m %s\n", content)
+			}
+		case "tool":
+			fmt.Printf("\033[90m🛠️ Tool Output:\033[0m %s\n", content)
+		}
+	}
+	fmt.Println("\033[34m-------------------------------------------\033[0m\n")
 }

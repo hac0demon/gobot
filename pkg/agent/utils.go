@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"gobot/pkg/types"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,68 @@ var (
 	prewarmedModels = make(map[string]bool)
 	prewarmMutex    sync.Mutex
 )
+
+type V1ModelItem struct {
+	ID            string `json:"id"`
+	Object        string `json:"object"`
+	Created       int64  `json:"created"`
+	OwnedBy       string `json:"owned_by"`
+	ContextLength int64  `json:"context_length,omitempty"`
+	ContextSize   int64  `json:"context_size,omitempty"`
+}
+
+type V1ModelsResponse struct {
+	Object string        `json:"object"`
+	Data   []V1ModelItem `json:"data"`
+}
+
+type ApiV1Quantization struct {
+	Name string `json:"name"`
+}
+
+type ApiV1InstanceConfig struct {
+	ContextLength int `json:"context_length"`
+}
+
+type ApiV1LoadedInstance struct {
+	ID     string              `json:"id"`
+	Config ApiV1InstanceConfig `json:"config"`
+}
+
+type ApiV1ModelItem struct {
+	Type             string                `json:"type"`
+	Key              string                `json:"key"`
+	DisplayName      string                `json:"display_name"`
+	Quantization     ApiV1Quantization     `json:"quantization"`
+	MaxContextLength int                   `json:"max_context_length"`
+	SelectedVariant  string                `json:"selected_variant"`
+	LoadedInstances  []ApiV1LoadedInstance `json:"loaded_instances"`
+}
+
+type ApiV1ModelsResponse struct {
+	Models []ApiV1ModelItem `json:"models"`
+}
+
+func (m V1ModelItem) ContextLen() int {
+	if m.ContextSize > 0 {
+		return int(m.ContextSize)
+	}
+	return int(m.ContextLength)
+}
+
+func (m ApiV1ModelItem) ModelID() string {
+	if m.Key != "" {
+		return m.Key
+	}
+	return m.SelectedVariant
+}
+
+func (m ApiV1ModelItem) ContextLen() int {
+	if len(m.LoadedInstances) > 0 && m.LoadedInstances[0].Config.ContextLength > 0 {
+		return m.LoadedInstances[0].Config.ContextLength
+	}
+	return m.MaxContextLength
+}
 
 // DefaultLLMClient implements types.LLMClient over standard HTTP
 type DefaultLLMClient struct {
@@ -656,4 +719,65 @@ func ShouldEscalateTier(currentTurnPrompt string, fastProbeThreshold int) bool {
 	}
 	turnTokens := types.EstimateMessageTokens([]types.Message{{Role: "user", Content: currentTurnPrompt}}, nil)
 	return turnTokens > fastProbeThreshold
+}
+
+// GetModelContextLength inspects LM Studio endpoints to retrieve the context size for a given model ID
+func GetModelContextLength(client *http.Client, baseURL string, targetModelID string) int {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if baseURL == "" {
+		baseURL = GetBaseURL()
+	}
+
+	// 1. Query standard /v1/models
+	if fullURL, err := url.JoinPath(baseURL, "models"); err == nil {
+		if resp, err := client.Get(fullURL); err == nil {
+			defer resp.Body.Close()
+			var res V1ModelsResponse
+			if json.NewDecoder(resp.Body).Decode(&res) == nil {
+				for _, m := range res.Data {
+					if m.ID == targetModelID {
+						if ctxLen := m.ContextLen(); ctxLen > 0 {
+							return ctxLen
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Query LM Studio native /api/v1/models
+	rootURL := strings.TrimSuffix(baseURL, "/v1")
+	endpoint := strings.TrimSuffix(rootURL, "/") + "/api/v1/models"
+	if resp, err := client.Get(endpoint); err == nil {
+		defer resp.Body.Close()
+		var res ApiV1ModelsResponse
+		if json.NewDecoder(resp.Body).Decode(&res) == nil {
+			for _, m := range res.Models {
+				mID := m.Key
+				if mID == "" {
+					mID = m.SelectedVariant
+				}
+				if mID == targetModelID {
+					if ctxLen := m.ContextLen(); ctxLen > 0 {
+						return ctxLen
+					}
+				}
+			}
+		}
+	}
+
+	return 32768 // Fallback default context length
+}
+
+// SwitchModel updates model ID and synchronizes context limits in LoopContext and ContextManager
+func SwitchModel(lctx *LoopContext, newModelID string) {
+	*lctx.ModelID = newModelID
+	ctxLen := GetModelContextLength(lctx.HTTPClient, GetBaseURL(), newModelID)
+	lctx.MaxContextLength = ctxLen
+
+	if lctx.CtxManager != nil {
+		lctx.CtxManager.SetMaxTokens(ctxLen)
+	}
 }

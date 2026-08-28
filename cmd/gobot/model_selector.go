@@ -13,69 +13,7 @@ import (
 	gobotCtx "gobot/pkg/context"
 )
 
-type V1ModelItem struct {
-	ID            string `json:"id"`
-	Object        string `json:"object"`
-	Created       int64  `json:"created"`
-	OwnedBy       string `json:"owned_by"`
-	ContextLength int64  `json:"context_length,omitempty"`
-	ContextSize   int64  `json:"context_size,omitempty"`
-}
-
-type V1ModelsResponse struct {
-	Object string        `json:"object"`
-	Data   []V1ModelItem `json:"data"`
-}
-
-type ApiV1Quantization struct {
-	Name string `json:"name"`
-}
-
-type ApiV1InstanceConfig struct {
-	ContextLength int `json:"context_length"`
-}
-
-type ApiV1LoadedInstance struct {
-	ID     string              `json:"id"`
-	Config ApiV1InstanceConfig `json:"config"`
-}
-
-type ApiV1ModelItem struct {
-	Type             string                `json:"type"`
-	Key              string                `json:"key"`
-	DisplayName      string                `json:"display_name"`
-	Quantization     ApiV1Quantization     `json:"quantization"`
-	MaxContextLength int                   `json:"max_context_length"`
-	SelectedVariant  string                `json:"selected_variant"`
-	LoadedInstances  []ApiV1LoadedInstance `json:"loaded_instances"`
-}
-
-type ApiV1ModelsResponse struct {
-	Models []ApiV1ModelItem `json:"models"`
-}
-
-func (m V1ModelItem) ContextLen() int {
-	if m.ContextSize > 0 {
-		return int(m.ContextSize)
-	}
-	return int(m.ContextLength)
-}
-
-func (m ApiV1ModelItem) ModelID() string {
-	if m.Key != "" {
-		return m.Key
-	}
-	return m.SelectedVariant
-}
-
-func (m ApiV1ModelItem) ContextLen() int {
-	if len(m.LoadedInstances) > 0 && m.LoadedInstances[0].Config.ContextLength > 0 {
-		return m.LoadedInstances[0].Config.ContextLength
-	}
-	return m.MaxContextLength
-}
-
-func fetchV1Models(client *http.Client) ([]V1ModelItem, error) {
+func fetchV1Models(client *http.Client) ([]agent.V1ModelItem, error) {
 	fullURL, err := url.JoinPath(agent.GetBaseURL(), "models")
 	if err != nil {
 		return nil, err
@@ -91,12 +29,12 @@ func fetchV1Models(client *http.Client) ([]V1ModelItem, error) {
 		return nil, fmt.Errorf("status code %d", resp.StatusCode)
 	}
 
-	var res V1ModelsResponse
+	var res agent.V1ModelsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return nil, err
 	}
 
-	var models []V1ModelItem
+	var models []agent.V1ModelItem
 	for _, m := range res.Data {
 		if m.Object == "model" || m.Object == "" {
 			models = append(models, m)
@@ -109,7 +47,7 @@ func fetchV1Models(client *http.Client) ([]V1ModelItem, error) {
 	return models, nil
 }
 
-func fetchApiV1Models(client *http.Client) ([]ApiV1ModelItem, error) {
+func fetchApiV1Models(client *http.Client) ([]agent.ApiV1ModelItem, error) {
 	rootURL := strings.TrimSuffix(agent.GetBaseURL(), "/v1")
 	endpoint := strings.TrimSuffix(rootURL, "/") + "/api/v1/models"
 
@@ -123,12 +61,12 @@ func fetchApiV1Models(client *http.Client) ([]ApiV1ModelItem, error) {
 		return nil, fmt.Errorf("status code %d", resp.StatusCode)
 	}
 
-	var res ApiV1ModelsResponse
+	var res agent.ApiV1ModelsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return nil, err
 	}
 
-	var models []ApiV1ModelItem
+	var models []agent.ApiV1ModelItem
 	for _, m := range res.Models {
 		if m.Type == "llm" {
 			models = append(models, m)
