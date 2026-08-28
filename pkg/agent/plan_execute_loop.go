@@ -97,10 +97,18 @@ Return ONLY a valid JSON object matching this schema:
   ]
 }`, planDirective, lastUserMsg)
 
+	planMessages := []types.Message{{Role: "user", Content: plannerPrompt}}
+
+	maxTokens, err := CalculateDynamicMaxTokens(planMessages, nil, lctx.MaxContextLength, 2048)
+	if err != nil {
+		return nil, fmt.Errorf("planning context allocation error: %w", err)
+	}
+
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    []types.Message{{Role: "user", Content: plannerPrompt}},
+		Messages:    planMessages,
 		Temperature: 0.1,
+		MaxTokens:   maxTokens,
 	}
 
 	fmt.Printf("%s \033[36mGoBot Planner [%s] Generating Execution Plan...\033[0m\n", lctx.Security.GetMode().Emoji(), *lctx.ModelID)
@@ -135,11 +143,22 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 	stepDirective := fmt.Sprintf("[ACTIVE PLAN STEP %d/%d]: %s\nExecute only the tools required to complete this step.", stepNum, totalSteps, stepDesc)
 	*lctx.Messages = append(*lctx.Messages, types.Message{Role: "user", Content: stepDirective})
 
+	var toolsDef interface{}
+	if lctx.Registry != nil {
+		toolsDef = lctx.Registry.GetDefinitions()
+	}
+
+	maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
+	if err != nil {
+		return false, fmt.Errorf("context allocation error: %w", err)
+	}
+
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
 		Messages:    *lctx.Messages,
-		Tools:       lctx.Registry.GetDefinitions(),
+		Tools:       toolsDef,
 		Temperature: 0.1,
+		MaxTokens:   maxTokens,
 	}
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
@@ -188,10 +207,18 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
   "steps": ["Revised step 1", "Revised step 2"]
 }`, originalTask, steps[:currentIdx], steps[currentIdx])
 
+	replanMessages := []types.Message{{Role: "user", Content: replanPrompt}}
+
+	maxTokens, err := CalculateDynamicMaxTokens(replanMessages, nil, lctx.MaxContextLength, 2048)
+	if err != nil {
+		return nil, fmt.Errorf("replan context allocation error: %w", err)
+	}
+
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    []types.Message{{Role: "user", Content: replanPrompt}},
+		Messages:    replanMessages,
 		Temperature: 0.1,
+		MaxTokens:   maxTokens,
 	}
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)

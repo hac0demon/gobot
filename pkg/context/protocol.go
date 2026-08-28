@@ -22,6 +22,7 @@ func (s *Summarizer) GenerateProtocol(
 	ctx context.Context,
 	client types.LLMClient,
 	modelID string,
+	maxContextLength int,
 	messages []types.Message,
 ) ([]types.Message, error) {
 	summarizePrompt, err := s.promptLoader.LoadSummarizePrompt()
@@ -36,9 +37,15 @@ func (s *Summarizer) GenerateProtocol(
 		Content: summarizePrompt,
 	})
 
+	maxTokens, err := types.CalculateDynamicMaxTokens(summaryReqMessages, nil, maxContextLength, 2048)
+	if err != nil {
+		return nil, fmt.Errorf("summarization context allocation error: %w", err)
+	}
+
 	req := types.ChatRequest{
-		Model:    modelID,
-		Messages: summaryReqMessages,
+		Model:     modelID,
+		Messages:  summaryReqMessages,
+		MaxTokens: maxTokens,
 	}
 
 	resp, err := client.CallLLM(ctx, req)

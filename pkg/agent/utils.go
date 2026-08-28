@@ -629,48 +629,12 @@ func fallbackTruncateMessages(lctx *LoopContext) {
 	*lctx.Messages = append([]types.Message{systemMsg}, recent...)
 }
 
+// EstimateMessageTokens delegates to types.EstimateMessageTokens to avoid import cycles
 func EstimateMessageTokens(messages []types.Message, tools interface{}) int {
-	totalChars := 0
-	for _, msg := range messages {
-		totalChars += len(msg.Content) + len(msg.Role) + len(msg.Name)
-		for _, tc := range msg.ToolCalls {
-			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
-		}
-	}
-
-	if tools != nil {
-		if toolsBytes, err := json.Marshal(tools); err == nil {
-			totalChars += len(toolsBytes)
-		}
-	}
-
-	return int(float64(totalChars) / 3.5)
+	return types.EstimateMessageTokens(messages, tools)
 }
 
-func CalculateDynamicMaxTokens(lctx *LoopContext) int {
-	maxContext := lctx.MaxContextLength
-	if maxContext <= 0 {
-		maxContext = 32768
-	}
-
-	var toolsDef interface{}
-	if lctx.Registry != nil {
-		toolsDef = lctx.Registry.GetDefinitions()
-	}
-
-	promptTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
-
-	safetyBuffer := 500
-	availableTokens := maxContext - promptTokens - safetyBuffer
-
-	const maxOutputCeiling = 16384
-	if availableTokens > maxOutputCeiling {
-		return maxOutputCeiling
-	}
-
-	if availableTokens < 512 {
-		return 512
-	}
-
-	return availableTokens
+// CalculateDynamicMaxTokens delegates to types.CalculateDynamicMaxTokens to avoid import cycles
+func CalculateDynamicMaxTokens(messages []types.Message, tools interface{}, maxContext int, desiredOutputTokens int) (int, error) {
+	return types.CalculateDynamicMaxTokens(messages, tools, maxContext, desiredOutputTokens)
 }

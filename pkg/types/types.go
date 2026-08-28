@@ -1,6 +1,10 @@
 package types
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
 
 // --- OpenAI API Data Structures ---
 
@@ -46,7 +50,49 @@ type ChatResponse struct {
 	Choices []ChatChoice `json:"choices"`
 }
 
-// LLMClient abstracts communication with LLM providers
 type LLMClient interface {
 	CallLLM(ctx context.Context, req ChatRequest) (*ChatResponse, error)
+}
+
+// EstimateMessageTokens provides a token estimate for messages and tools (~3.5 chars per token)
+func EstimateMessageTokens(messages []Message, tools interface{}) int {
+	totalChars := 0
+	for _, msg := range messages {
+		totalChars += len(msg.Content) + len(msg.Role) + len(msg.Name)
+		for _, tc := range msg.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+
+	if tools != nil {
+		if toolsBytes, err := json.Marshal(tools); err == nil {
+			totalChars += len(toolsBytes)
+		}
+	}
+
+	return int(float64(totalChars) / 3.5)
+}
+
+// CalculateDynamicMaxTokens implements safe prompt token budgeting and clamps MaxTokens
+func CalculateDynamicMaxTokens(messages []Message, tools interface{}, maxContext int, desiredOutputTokens int) (int, error) {
+	if maxContext <= 0 {
+		maxContext = 32768
+	}
+	if desiredOutputTokens <= 0 {
+		desiredOutputTokens = 4096
+	}
+
+	promptTokens := EstimateMessageTokens(messages, tools)
+	availableOutputSpace := maxContext - promptTokens
+
+	if availableOutputSpace <= 0 {
+		return 0, fmt.Errorf("prompt length (%d tokens) exceeds maximum model context size (%d tokens)", promptTokens, maxContext)
+	}
+
+	safeguardedMaxTokens := desiredOutputTokens
+	if availableOutputSpace < safeguardedMaxTokens {
+		safeguardedMaxTokens = availableOutputSpace
+	}
+
+	return safeguardedMaxTokens, nil
 }

@@ -68,5 +68,5 @@ func (cm *ContextManager) Summarize(
 	if cm.summarizer == nil {
 		return nil, fmt.Errorf("summarizer is not configured in ContextManager")
 	}
-	return cm.summarizer.GenerateProtocol(ctx, client, modelID, messages)
+	return cm.summarizer.GenerateProtocol(ctx, client, modelID, cm.maxTokens, messages)
 }

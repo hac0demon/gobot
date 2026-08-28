@@ -281,10 +281,18 @@ Generate an AGENT.md document containing:
 		{Role: "user", Content: initPrompt},
 	}
 
+	// Calculate max output tokens safely (desired output: 4096 tokens, no tool definitions)
+	maxTokens, err := agent.CalculateDynamicMaxTokens(initMessages, nil, maxContextLength, 4096)
+	if err != nil {
+		fmt.Printf("\033[31m❌ Context limit error: %v\033[0m\n", err)
+		return
+	}
+
 	reqPayload := types.ChatRequest{
 		Model:       modelID,
 		Messages:    initMessages,
 		Temperature: 0.2,
+		MaxTokens:   maxTokens,
 	}
 
 	phrase := "Analyzing codebase & tool capabilities to generate AGENT.md"
@@ -334,11 +342,18 @@ func handleBtwCommand(
 		Content: fmt.Sprintf("[SIDE QUESTION / BTW]: %s\n\n(Note: Answer directly using current context. No tools are available for this question.)", query),
 	})
 
+	maxTokens, err := agent.CalculateDynamicMaxTokens(btwMessages, nil, maxContextLength, 2048)
+	if err != nil {
+		fmt.Printf("\033[31m❌ Context limit error: %v\033[0m\n", err)
+		return
+	}
+
 	reqPayload := types.ChatRequest{
 		Model:       modelID,
 		Messages:    btwMessages,
 		Tools:       nil,
 		Temperature: 0.1,
+		MaxTokens:   maxTokens,
 	}
 
 	phrase := getRandomPhrase()

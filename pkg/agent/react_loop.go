@@ -76,12 +76,22 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 
 	PruneContextIfNecessary(lctx)
 
+	var toolsDef interface{}
+	if lctx.Registry != nil {
+		toolsDef = lctx.Registry.GetDefinitions()
+	}
+
+	maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
+	if err != nil {
+		return fmt.Errorf("context allocation error: %w", err)
+	}
+
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
 		Messages:    *lctx.Messages,
 		Tools:       lctx.Registry.GetDefinitions(),
 		Temperature: 0.1,
-		MaxTokens:   CalculateDynamicMaxTokens(lctx),
+		MaxTokens:   maxTokens,
 	}
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
