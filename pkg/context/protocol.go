@@ -17,7 +17,6 @@ func NewSummarizer(promptLoader *prompts.Manager) *Summarizer {
 	}
 }
 
-// GenerateProtocol requests a structured summary of the conversation history from the LLM.
 func (s *Summarizer) GenerateProtocol(
 	ctx context.Context,
 	client types.LLMClient,
@@ -30,9 +29,38 @@ func (s *Summarizer) GenerateProtocol(
 		return nil, fmt.Errorf("failed loading summarize prompt: %w", err)
 	}
 
-	summaryReqMessages := make([]types.Message, 0, len(messages)+1)
-	summaryReqMessages = append(summaryReqMessages, messages...)
-	summaryReqMessages = append(summaryReqMessages, types.Message{
+	if maxContextLength <= 0 {
+		maxContextLength = 8192
+	}
+
+	// 1. Calculate available prompt budget for summarization (reserve 2048 for output)
+	targetPromptBudget := maxContextLength - 2048
+	if targetPromptBudget < 1024 {
+		targetPromptBudget = 1024
+	}
+
+	// 2. Pre-trim history if raw context exceeds summarizer context window
+	trimmedHistory := make([]types.Message, 0, len(messages))
+	if len(messages) > 0 {
+		trimmedHistory = append(trimmedHistory, messages[0]) // Always keep system prompt
+	}
+
+	// Append recent messages that fit within targetPromptBudget
+	var tail []types.Message
+	currTokens := types.EstimateMessageTokens(trimmedHistory, nil)
+
+	for i := len(messages) - 1; i >= 1; i-- {
+		msgTokens := types.EstimateMessageTokens([]types.Message{messages[i]}, nil)
+		if currTokens+msgTokens > targetPromptBudget {
+			break
+		}
+		tail = append([]types.Message{messages[i]}, tail...)
+		currTokens += msgTokens
+	}
+	trimmedHistory = append(trimmedHistory, tail...)
+
+	// 3. Assemble final summarization request
+	summaryReqMessages := append(trimmedHistory, types.Message{
 		Role:    "user",
 		Content: summarizePrompt,
 	})
