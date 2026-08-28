@@ -23,11 +23,32 @@ import (
 )
 
 func main() {
+	// 1. Declare standard CLI flags
 	enableRouter := flag.Bool("enable-router", false, "Enable dynamic LLM router classification (default: false)")
 	timeoutSec := flag.Int("timeout", 360, "Timeout in seconds for API communications")
 	maxMsgs := flag.Int("max-messages", 64, "Maximum conversation turns before trimming")
 	resumeFlag := flag.Bool("resume", false, "Interactive menu to select and resume a previous session")
+
+	// 2. Discover available MCP servers and register dynamic --mcp-<name> flags BEFORE flag.Parse()
+	mcpManager := mcp.NewManager()
+	mcpFlags := make(map[string]*bool)
+	serverNames := mcpManager.GetAvailableServerNames()
+
+	for _, name := range serverNames {
+		flagName := "mcp-" + name
+		mcpFlags[name] = flag.Bool(flagName, false, fmt.Sprintf("Enable %s MCP connector", name))
+	}
+
+	// 3. Parse all flags in a single pass
 	flag.Parse()
+
+	// 4. Collect enabled MCP servers
+	enabledMCPs := make(map[string]bool)
+	for name, flagPtr := range mcpFlags {
+		if *flagPtr {
+			enabledMCPs[name] = true
+		}
+	}
 
 	modelsCfg, err := config.LoadModelsConfig()
 	if err != nil {
@@ -64,25 +85,6 @@ func main() {
 		_ = os.MkdirAll(sessionDir, 0755)
 	}
 
-	mcpManager := mcp.NewManager()
-
-	mcpFlags := make(map[string]*bool)
-	serverNames := mcpManager.GetAvailableServerNames()
-
-	for _, name := range serverNames {
-		flagName := "mcp-" + name
-		mcpFlags[name] = flag.Bool(flagName, false, fmt.Sprintf("Enable %s MCP connector", name))
-	}
-
-	flag.Parse()
-
-	enabledMCPs := make(map[string]bool)
-	for name, flagPtr := range mcpFlags {
-		if *flagPtr {
-			enabledMCPs[name] = true
-		}
-	}
-
 	expStore, _ := experience.NewStore("")
 	expInjector := experience.NewInjector(expStore)
 
@@ -107,7 +109,6 @@ func main() {
 	sessionPromptPath, _ := promptManager.CreateSessionPrompt(sessionDir)
 
 	ctxManager := gobotCtx.NewContextManager(*maxMsgs, maxContextLength, client, agent.GetBaseURL(), promptManager)
-
 	fmt.Println("==================================================")
 	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \u001B[1m%d\u001B[0m\n", agent.GetBaseURL(), modelID, maxContextLength)
 	fmt.Printf("🛠️  Active Tools: \033[1m%d Registered (%d MCP Tools)\033[0m\n", len(registry.GetDefinitions()), mcpCount)
