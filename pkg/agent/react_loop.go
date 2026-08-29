@@ -22,6 +22,31 @@ func NewReActLoop(maxDepth int) *ReActLoop {
 	return &ReActLoop{MaxDepth: maxDepth}
 }
 
+// Helper to generate a unique key for a tool call
+func toolCallSignature(tc types.ToolCall) string {
+	return fmt.Sprintf("%s:%s", tc.Function.Name, tc.Function.Arguments)
+}
+
+func isDuplicateToolCall(messages []types.Message, sig string) bool {
+	if len(messages) == 0 {
+		return false
+	}
+	lastMsg := messages[len(messages)-1]
+	if lastMsg.Role == "tool" {
+		// Check last 2 tool responses in context history
+		for i := len(messages) - 1; i >= 0 && i >= len(messages)-4; i-- {
+			if messages[i].Role == "assistant" {
+				for _, tc := range messages[i].ToolCalls {
+					if toolCallSignature(tc) == sig {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	r.lastToolSig = ""
 	r.repeatCount = 0
@@ -141,13 +166,31 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		resultsChan := make(chan toolResult, len(assistantMsg.ToolCalls))
 		var wg sync.WaitGroup
 
-		for _, toolCall := range assistantMsg.ToolCalls {
-			wg.Add(1)
-			go func(tc types.ToolCall) {
-				defer wg.Done()
-				res := ExecuteToolCall(ctx, lctx, tc)
-				resultsChan <- toolResult{id: tc.ID, content: res}
-			}(toolCall)
+		for _, tc := range assistantMsg.ToolCalls {
+			sig := toolCallSignature(tc)
+
+			// Check if identical tool call occurred in the immediately preceding message
+			if isDuplicateToolCall(*lctx.Messages, sig) {
+				duplicateErr := fmt.Sprintf(
+					"SYSTEM ERROR: Duplicate call to '%s' with identical arguments detected. "+
+						"This operation previously failed or produced no new information. "+
+						"DO NOT repeat this tool call. Use directory listing or pattern search (e.g., '*command*') to discover the correct parameters.",
+					tc.Function.Name,
+				)
+				*lctx.Messages = append(*lctx.Messages, types.Message{
+					Role:       "tool",
+					Content:    duplicateErr,
+					ToolCallID: tc.ID,
+				})
+				continue
+			}
+
+			toolResult := ExecuteToolCall(ctx, lctx, tc)
+			*lctx.Messages = append(*lctx.Messages, types.Message{
+				Role:       "tool",
+				Content:    toolResult,
+				ToolCallID: tc.ID,
+			})
 		}
 
 		wg.Wait()

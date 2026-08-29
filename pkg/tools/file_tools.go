@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -34,17 +35,49 @@ func (t *ReadLocalFileTool) Definition() ToolDefinition {
 
 func (t *ReadLocalFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	var args struct {
-		Filepath string `json:"filepath"`
+		Path string `json:"path"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 
-	data, err := os.ReadFile(args.Filepath)
+	cleanPath := filepath.Clean(args.Path)
+	data, err := os.ReadFile(cleanPath)
 	if err != nil {
-		return fmt.Sprintf("Could not read file: %v", err), nil
+		if os.IsNotExist(err) {
+			dir := filepath.Dir(cleanPath)
+			targetName := strings.ToLower(filepath.Base(cleanPath))
+
+			// Scan directory for similar file names
+			var suggestions []string
+			if entries, readErr := os.ReadDir(dir); readErr == nil {
+				for _, entry := range entries {
+					name := entry.Name()
+					lowerName := strings.ToLower(name)
+					// Match substring or common typo length
+					if strings.Contains(lowerName, "command") || strings.Contains(lowerName, targetName[:min(3, len(targetName))]) {
+						suggestions = append(suggestions, filepath.Join(dir, name))
+					}
+				}
+			}
+
+			if len(suggestions) > 0 {
+				return fmt.Sprintf("Error: File '%s' not found. Did you mean one of these?\n - %s",
+					cleanPath, strings.Join(suggestions, "\n - ")), nil
+			}
+			return fmt.Sprintf("Error: File '%s' does not exist.", cleanPath), nil
+		}
+		return "", err
 	}
+
 	return string(data), nil
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // --- Modify File Regex Tool ---
