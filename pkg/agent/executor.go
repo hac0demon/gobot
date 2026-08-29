@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gobot/pkg/events"
 	"gobot/pkg/types"
 )
 
@@ -25,11 +26,27 @@ func ExecuteToolCall(ctx context.Context, lctx *LoopContext, toolCall types.Tool
 		return fmt.Sprintf("Error: Execution of tool '%s' was blocked by security policy.", toolName)
 	}
 
-	result, err := lctx.Registry.Execute(ctx, toolName, json.RawMessage(rawArgs))
+	if lctx.Emitter != nil {
+		lctx.Emitter.Emit(events.EventToolCall, map[string]any{
+			"tool_id":   toolCall.ID,
+			"tool_name": toolCall.Function.Name,
+			"arguments": toolCall.Function.Arguments,
+		})
+	}
+
+	toolResult, err := lctx.Registry.Execute(ctx, toolName, json.RawMessage(rawArgs))
+	if lctx.Emitter != nil {
+		lctx.Emitter.Emit(events.EventToolResult, map[string]any{
+			"tool_id":   toolCall.ID,
+			"tool_name": toolCall.Function.Name,
+			"result":    toolResult,
+			"error":     err != nil,
+		})
+	}
 	if err != nil {
 		fmt.Printf("\033[31m❌ Tool Error [%s]: %v\033[0m\n", toolName, err)
 		return fmt.Sprintf("Tool '%s' execution failed with error: %v", toolName, err)
 	}
 
-	return result
+	return toolResult
 }

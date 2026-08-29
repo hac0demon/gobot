@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -93,6 +94,16 @@ func TruncateString(str string, maxLen int) string {
 	return cleaned
 }
 
+// ExtractBaseExecutable extracts the primary binary or base command token for whitelisting
+func ExtractBaseExecutable(detail string) string {
+	trimmed := strings.TrimSpace(detail)
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return detail
+	}
+	return filepath.Base(fields[0])
+}
+
 // IsReadOnlyGitCommand detects read-only git operations (e.g. status, log, diff, show, branch, blame).
 func IsReadOnlyGitCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
@@ -132,6 +143,37 @@ func IsReadOnlyGitCommand(cmd string) bool {
 	return false
 }
 
+// IsSafeReadCommand detects read-only terminal commands (ls, cat, grep, pwd, etc.)
+func IsSafeReadCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+
+	// Reject commands using output redirection
+	if strings.Contains(trimmed, ">") || strings.Contains(trimmed, ">>") {
+		return false
+	}
+
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return false
+	}
+
+	baseCmd := filepath.Base(fields[0])
+	safeCmds := map[string]bool{
+		"ls": true, "cat": true, "head": true, "tail": true, "pwd": true,
+		"grep": true, "find": true, "wc": true, "which": true, "echo": true,
+		"file": true, "stat": true, "du": true, "df": true,
+	}
+
+	if safeCmds[baseCmd] {
+		return true
+	}
+
+	return IsReadOnlyGitCommand(trimmed)
+}
+
 func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
 	normalized := strings.ToLower(strings.TrimSpace(cmd))
 	replacer := strings.NewReplacer(";", " ", "&&", " ", "||", " ", "|", " ")
@@ -162,17 +204,21 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 		}
 	}
 
-	// 1. ALWAYS AUTO-APPROVE READ-ONLY GIT COMMANDS IN AUTO, ACCEPT EDITS, & PLAN MODES
-	if (toolName == "run_terminal_command" || toolName == "shell_exec" || (strings.HasPrefix(toolName, "git_") && toolName != "git_commit")) && IsReadOnlyGitCommand(detail) {
+	// 1. ALWAYS AUTO-APPROVE READ-ONLY COMMANDS IN AUTO, ACCEPT EDITS, & PLAN MODES
+	if (toolName == "run_terminal_command" || toolName == "shell_exec" || (strings.HasPrefix(toolName, "git_") && toolName != "git_commit")) && IsSafeReadCommand(detail) {
 		if s.mode == ModeAuto || s.mode == ModeAcceptEdits || s.mode == ModePlan {
-			fmt.Printf("\033[33m%s Auto-authorizing read-only Git command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
+			fmt.Printf("\033[33m%s Auto-authorizing read-only command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
 			return true, ""
 		}
 	}
 
-	// 2. Check Whitelist Caches
+	// 2. Check Whitelist Caches (by exact detail string, base executable, or tool name)
 	cacheKey := fmt.Sprintf("%s:%s", toolName, detail)
-	if s.sessionAllowed[cacheKey] || s.projectAllowed[cacheKey] || s.sessionAllowed[toolName] || s.projectAllowed[toolName] {
+	baseKey := fmt.Sprintf("%s:%s", toolName, ExtractBaseExecutable(detail))
+
+	if s.sessionAllowed[cacheKey] || s.projectAllowed[cacheKey] ||
+		s.sessionAllowed[baseKey] || s.projectAllowed[baseKey] ||
+		s.sessionAllowed[toolName] || s.projectAllowed[toolName] {
 		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (Whitelisted)\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
 		return true, ""
 	}
@@ -230,9 +276,11 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 
 	if input == "" || input == "1" {
 		s.sessionAllowed[cacheKey] = true
+		s.sessionAllowed[baseKey] = true
 		return true, ""
 	} else if input == "2" {
 		s.projectAllowed[cacheKey] = true
+		s.projectAllowed[baseKey] = true
 		return true, ""
 	} else if input == "3" {
 		return true, ""

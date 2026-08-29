@@ -137,7 +137,7 @@ func DelegateTask(ctx context.Context, binaryPath string, prompt string) error {
 	// 1. Initialize Handshake
 	cwd, _ := os.Getwd()
 	_, err = client.Call("initialize", map[string]interface{}{
-		"protocolVersion": 1,
+		"protocolVersion": 1.0, //should be just 1 to work
 		"clientInfo":      map[string]string{"name": "GoBot", "version": "1.0"},
 	})
 	if err != nil {

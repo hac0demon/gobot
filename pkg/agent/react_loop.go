@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gobot/pkg/acp"
+	"gobot/pkg/events"
 )
 
 type ReActLoop struct {
@@ -58,8 +59,29 @@ func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 	}
 
-	err := r.step(ctx, lctx, 0)
+	if lctx.Emitter != nil {
+		lctx.Emitter.Emit(events.EventTurnStart, map[string]any{
+			"depth":    r.MaxDepth,
+			"model":    *lctx.ModelID,
+			"messages": len(*lctx.Messages),
+		})
+	}
 
+	err := r.step(ctx, lctx, 0)
+	if err != nil {
+		if lctx.Emitter != nil {
+			lctx.Emitter.Emit(events.EventError, map[string]string{
+				"error": err.Error(),
+			})
+		}
+		return err
+	}
+
+	if lctx.Emitter != nil {
+		lctx.Emitter.Emit(events.EventTurnComplete, map[string]string{
+			"status": "success",
+		})
+	}
 	r.persist(lctx)
 	fmt.Println()
 
@@ -172,13 +194,14 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 			// Check if identical tool call occurred in the immediately preceding message
 			if isDuplicateToolCall(*lctx.Messages, sig) {
 				duplicateErr := fmt.Sprintf(
-					"SYSTEM ERROR: Duplicate call to '%s' with identical arguments detected. "+
+					"SYSTEM ERROR: Duplicate call to '%s' with parameters '%s' blocked. "+
 						"This operation previously failed or produced no new information. "+
 						"DO NOT repeat this tool call. Use directory listing or pattern search (e.g., '*command*') to discover the correct parameters.",
-					tc.Function.Name,
+					tc.Function.Name, tc.Function.Arguments,
 				)
 				*lctx.Messages = append(*lctx.Messages, types.Message{
 					Role:       "tool",
+					Name:       tc.Function.Name, // Explicitly set function name
 					Content:    duplicateErr,
 					ToolCallID: tc.ID,
 				})

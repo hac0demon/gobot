@@ -49,6 +49,11 @@ func (t *FindFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 		args.Path = "."
 	}
 
+	pattern := strings.TrimSpace(args.Pattern)
+	if pattern == "" {
+		return "Error: pattern argument cannot be empty.", nil
+	}
+
 	binary := ""
 	if _, err := exec.LookPath("fd"); err == nil {
 		binary = "fd"
@@ -57,7 +62,7 @@ func (t *FindFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 	}
 
 	if binary != "" {
-		cmd := exec.CommandContext(ctx, binary, args.Pattern, args.Path)
+		cmd := exec.CommandContext(ctx, binary, pattern, args.Path)
 		out, err := cmd.Output()
 		if err == nil && len(out) > 0 {
 			return strings.TrimSpace(string(out)), nil
@@ -65,23 +70,108 @@ func (t *FindFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 	}
 
 	var matches []string
-	re, _ := regexp.Compile(args.Pattern)
-	filepath.WalkDir(args.Path, func(p string, d os.DirEntry, err error) error {
+	re, _ := regexp.Compile(pattern)
+	_ = filepath.WalkDir(args.Path, func(p string, d os.DirEntry, err error) error {
 		if err != nil || len(matches) >= 100 {
 			return nil
 		}
-		if !d.IsDir() {
-			if strings.Contains(d.Name(), args.Pattern) || (re != nil && re.MatchString(d.Name())) {
-				matches = append(matches, p)
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" {
+				return filepath.SkipDir
 			}
+			return nil
+		}
+		if strings.Contains(d.Name(), pattern) || (re != nil && re.MatchString(d.Name())) {
+			matches = append(matches, p)
 		}
 		return nil
 	})
 
-	if len(matches) == 0 {
-		return "No files found.", nil
+	if len(matches) > 0 {
+		return strings.Join(matches, "\n"), nil
 	}
-	return strings.Join(matches, "\n"), nil
+
+	// --- FUZZY FALLBACK (Levenshtein Distance) ---
+	var fuzzyMatches []string
+	lowerPattern := strings.ToLower(pattern)
+	maxDist := maxInt(2, len(pattern)/4)
+
+	_ = filepath.WalkDir(args.Path, func(p string, d os.DirEntry, err error) error {
+		if err != nil || len(fuzzyMatches) >= 20 {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		lowerName := strings.ToLower(d.Name())
+		dist := levenshteinDistance(lowerName, lowerPattern)
+		if dist <= maxDist {
+			fuzzyMatches = append(fuzzyMatches, p)
+		}
+		return nil
+	})
+
+	if len(fuzzyMatches) > 0 {
+		return fmt.Sprintf("No exact matches found for '%s'. Close matching files found in workspace:\n%s",
+			pattern, strings.Join(fuzzyMatches, "\n")), nil
+	}
+
+	return "No files found.", nil
+}
+
+func levenshteinDistance(s1, s2 string) int {
+	r1, r2 := []rune(s1), []rune(s2)
+	l1, l2 := len(r1), len(r2)
+	if l1 == 0 {
+		return l2
+	}
+	if l2 == 0 {
+		return l1
+	}
+
+	column := make([]int, l1+1)
+	for i := 0; i <= l1; i++ {
+		column[i] = i
+	}
+
+	for j := 1; j <= l2; j++ {
+		column[0] = j
+		lastDiagonal := j - 1
+		for i := 1; i <= l1; i++ {
+			oldColumn := column[i]
+			cost := 0
+			if r1[i-1] != r2[j-1] {
+				cost = 1
+			}
+			column[i] = minInt(column[i]+1, column[i-1]+1, lastDiagonal+cost)
+			lastDiagonal = oldColumn
+		}
+	}
+	return column[l1]
+}
+
+func minInt(a, b, c int) int {
+	if a < b {
+		if a < c {
+			return a
+		}
+		return c
+	}
+	if b < c {
+		return b
+	}
+	return c
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // --- Search Grep Tool ---

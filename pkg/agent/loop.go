@@ -6,6 +6,7 @@ import (
 
 	"gobot/pkg/config"
 	gobotCtx "gobot/pkg/context"
+	"gobot/pkg/events"
 	"gobot/pkg/prompts"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
@@ -23,7 +24,8 @@ type LoopContext struct {
 	Messages         *[]types.Message
 	MaxContextLength int
 	ModelsConfig     *config.ModelsConfig
-	SessionDir       string // Path to active .sessions/<id> directory
+	SessionDir       string          // Path to active .sessions/<id> directory
+	Emitter          *events.Emitter // Stream-JSON event emitter for headless mode
 }
 
 // AgentLoop defines the execution strategy for model-tool interactions

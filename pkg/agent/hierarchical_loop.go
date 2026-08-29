@@ -16,10 +16,10 @@ type HierarchicalLoop struct {
 
 func NewHierarchicalLoop(fastProbeTurns, plannerTurns int) *HierarchicalLoop {
 	if fastProbeTurns <= 0 {
-		fastProbeTurns = 4
+		fastProbeTurns = 6
 	}
 	if plannerTurns <= 0 {
-		plannerTurns = 6
+		plannerTurns = 9
 	}
 	return &HierarchicalLoop{
 		Planner:        NewPlanExecuteLoop(plannerTurns),
@@ -31,8 +31,8 @@ func NewHierarchicalLoop(fastProbeTurns, plannerTurns int) *HierarchicalLoop {
 func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	lastUserPrompt := ExtractLastUserPrompt(*lctx.Messages)
 
-	// 1. Fast Probe: Try simple completion ONLY if prompt size is within fast probe threshold (1500 tokens)
-	if !ShouldEscalateTier(lastUserPrompt, 1500) {
+	// 1. Fast Probe: Try simple completion ONLY if prompt size is within fast probe threshold (6000 tokens)
+	if !ShouldEscalateTier(lastUserPrompt, 6000) {
 		quickWorker := NewReActLoop(h.FastProbeTurns)
 		if err := quickWorker.Run(ctx, lctx); err == nil {
 			lastMsg := (*lctx.Messages)[len(*lctx.Messages)-1]

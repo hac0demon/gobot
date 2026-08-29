@@ -33,29 +33,88 @@ func (t *ReadLocalFileTool) Definition() ToolDefinition {
 	}
 }
 
-func (t *ReadLocalFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-	var args struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return "", fmt.Errorf("invalid arguments: %w", err)
+// ParseToolArgs robustly unmarshals JSON maps, array-wrapped maps, or string arrays
+func ParseToolArgs(argsJSON string) map[string]interface{} {
+	result := make(map[string]interface{})
+	trimmed := strings.TrimSpace(argsJSON)
+	if trimmed == "" {
+		return result
 	}
 
-	cleanPath := filepath.Clean(args.Path)
+	// 1. Direct Map: {"path": "commandline.md"}
+	if err := json.Unmarshal([]byte(trimmed), &result); err == nil {
+		return result
+	}
+
+	// 2. Array Wrapped: [{"path": "commandline.md"}] or ["commandline.md"]
+	var arr []interface{}
+	if err := json.Unmarshal([]byte(trimmed), &arr); err == nil && len(arr) > 0 {
+		if firstMap, ok := arr[0].(map[string]interface{}); ok {
+			return firstMap
+		}
+		if firstStr, ok := arr[0].(string); ok {
+			result["path"] = firstStr
+			result["file"] = firstStr
+			result["pattern"] = firstStr
+			return result
+		}
+	}
+
+	// 3. Raw String: "commandline.md"
+	raw := strings.Trim(trimmed, "\"'\n\r\t ")
+	result["path"] = raw
+	result["file"] = raw
+	result["pattern"] = raw
+	return result
+}
+
+// extractPathFromMap resolves common file-path key aliases case-insensitively
+func extractPathFromMap(m map[string]interface{}) string {
+	for k, v := range m {
+		normKey := strings.ToLower(strings.ReplaceAll(k, "_", ""))
+		if val, ok := v.(string); ok && val != "" {
+			switch normKey {
+			case "path", "file", "filepath", "filename", "target", "namepattern":
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+func (t *ReadLocalFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+	// 1. Parse payload into flexible argument map using ParseToolArgs
+	argsMap := ParseToolArgs(string(rawArgs))
+	path := extractPathFromMap(argsMap)
+
+	path = strings.TrimSpace(path)
+	if path == "" || path == "." {
+		return "Error: No valid file path provided. Specify a valid path in arguments (e.g., {\"path\": \"file.txt\"}).", nil
+	}
+
+	cleanPath := filepath.Clean(path)
 	data, err := os.ReadFile(cleanPath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || strings.Contains(err.Error(), "no such file") {
 			dir := filepath.Dir(cleanPath)
-			targetName := strings.ToLower(filepath.Base(cleanPath))
+			if dir == "" {
+				dir = "."
+			}
+			targetBase := strings.ToLower(filepath.Base(cleanPath))
 
-			// Scan directory for similar file names
+			// Scan directory for close matches/typos
 			var suggestions []string
 			if entries, readErr := os.ReadDir(dir); readErr == nil {
 				for _, entry := range entries {
+					if entry.IsDir() {
+						continue
+					}
 					name := entry.Name()
 					lowerName := strings.ToLower(name)
-					// Match substring or common typo length
-					if strings.Contains(lowerName, "command") || strings.Contains(lowerName, targetName[:min(3, len(targetName))]) {
+
+					// Fuzzy match substring overlap (e.g., commandllne.md vs commandline.md)
+					if strings.Contains(lowerName, "command") || strings.Contains(targetBase, "command") ||
+						(len(targetBase) >= 4 && strings.Contains(lowerName, targetBase[:4])) {
 						suggestions = append(suggestions, filepath.Join(dir, name))
 					}
 				}
@@ -67,17 +126,10 @@ func (t *ReadLocalFileTool) Execute(ctx context.Context, rawArgs json.RawMessage
 			}
 			return fmt.Sprintf("Error: File '%s' does not exist.", cleanPath), nil
 		}
-		return "", err
+		return fmt.Sprintf("Error reading file '%s': %v", cleanPath, err), nil
 	}
 
 	return string(data), nil
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // --- Modify File Regex Tool ---

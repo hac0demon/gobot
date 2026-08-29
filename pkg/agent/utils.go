@@ -65,6 +65,36 @@ type ApiV1ModelsResponse struct {
 	Models []ApiV1ModelItem `json:"models"`
 }
 
+// Outbound structures satisfy local LLM Jinja2 templates (such as Gemma 4)
+// that require tool_calls[].function.arguments to be a JSON Object (mapping)
+// rather than a serialized JSON string.
+type OutboundFunctionCall struct {
+	Name      string `json:"name"`
+	Arguments any    `json:"arguments"` // Deserialized map[string]any
+}
+
+type OutboundToolCall struct {
+	ID       string               `json:"id"`
+	Type     string               `json:"type"`
+	Function OutboundFunctionCall `json:"function"`
+}
+
+type OutboundMessage struct {
+	Role       string             `json:"role"`
+	Name       string             `json:"name,omitempty"` // Preserves function name
+	Content    string             `json:"content"`
+	ToolCallID string             `json:"tool_call_id,omitempty"`
+	ToolCalls  []OutboundToolCall `json:"tool_calls,omitempty"`
+}
+
+type OutboundChatRequest struct {
+	Model       string            `json:"model"`
+	Messages    []OutboundMessage `json:"messages"`
+	MaxTokens   int               `json:"max_tokens,omitempty"`
+	Temperature float64           `json:"temperature,omitempty"`
+	Tools       any               `json:"tools,omitempty"`
+}
+
 func (m V1ModelItem) ContextLen() int {
 	if m.ContextSize > 0 {
 		return int(m.ContextSize)
@@ -105,8 +135,59 @@ func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient 
 	}
 }
 
+// PreparePayloadForGemmaTemplate converts tool call arguments into JSON objects
+// and populates assistant text content to prevent blank model turns in local engines.
+func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
+	outboundMsgs := make([]OutboundMessage, len(req.Messages))
+
+	for i, msg := range req.Messages {
+		outMsg := OutboundMessage{
+			Role:       msg.Role,
+			Name:       msg.Name,
+			Content:    msg.Content,
+			ToolCallID: msg.ToolCallID,
+		}
+
+		if len(msg.ToolCalls) > 0 {
+			outMsg.ToolCalls = make([]OutboundToolCall, len(msg.ToolCalls))
+			for j, tc := range msg.ToolCalls {
+				var parsedArgs map[string]any
+				if err := json.Unmarshal([]byte(tc.Function.Arguments), &parsedArgs); err != nil {
+					parsedArgs = map[string]any{}
+				}
+
+				toolType := tc.Type
+				if toolType == "" {
+					toolType = "function"
+				}
+
+				outMsg.ToolCalls[j] = OutboundToolCall{
+					ID:   tc.ID,
+					Type: toolType,
+					Function: OutboundFunctionCall{
+						Name:      tc.Function.Name,
+						Arguments: parsedArgs,
+					},
+				}
+			}
+		}
+		outboundMsgs[i] = outboundMsgs[i]
+		outboundMsgs[i] = outMsg
+	}
+
+	return OutboundChatRequest{
+		Model:       req.Model,
+		Messages:    outboundMsgs,
+		MaxTokens:   req.MaxTokens,
+		Temperature: req.Temperature,
+		Tools:       req.Tools,
+	}
+}
+
 func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (*types.ChatResponse, error) {
-	jsonData, err := json.Marshal(req)
+	outboundReq := PreparePayloadForGemmaTemplate(req)
+
+	jsonData, err := json.Marshal(outboundReq)
 	if err != nil {
 		return nil, err
 	}

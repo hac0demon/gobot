@@ -25,14 +25,26 @@ Be direct, precise, and systematic in resolving user requests.
 ### Tool Calling & Efficiency Directives
 - **Native JSON Schema Only**: ALWAYS invoke tools using standard OpenAI function call schemas. NEVER print raw text markers like '<|tool_call>', 'call:gobot:...', or 'call:grep'.
 - **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.
-- **Batch Operations**: Request multiple needed files in a single 'read_files_batch' call. Emit batch file modifications using 'batch_write_files'.
+- **Batch Operations**: ALWAYS request all needed files in a single 'read_files_batch' call. Emit all batch file modifications in a single turn using 'batch_write_files'.
 - **Dedicated Tools Over Shell**: Use dedicated tools ('search_grep', 'read_local_file') instead of running terminal commands ('grep', 'cat') whenever a tool exists for the task.
-- **No Shell Heredocs**: DO NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed'). ALWAYS use 'code_editor' or 'write_file'.`
+- **No Shell Heredocs**: DO NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed'). ALWAYS use 'code_editor' or 'write_file'.
+- **NEVER use 'run_terminal_command' with shell utilities like 'cat', 'ls', or 'find' when native tools can accomplish the task.
+- **If a file path is not found, check directory contents using 'file_system' or 'find_files' to discover typos before giving up.`
 
-	defaultSystemPromptContent = `### Interactive Local Execution Directives
-- **Refactoring & Code Modifications**: Prefer exact chunk replacement tools ('code_editor') over regex substitutions when updating code or type definitions.
+	defaultSystemPromptContent = `### Tool Parameter & Formatting Rules
+- **No Backslash Regex Escapes in JSON**: For 'search_grep', pass plain target search strings without backslashes ('\.').
+- **Single Quotes for Inner Shell Arguments**: Inside 'run_terminal_command', use single quotes for inner command parameters.
+- **Strict JSON Parameters**: Ensure all function parameters pass valid JSON keys and string values without unescaped quotes.
+
+### Refactoring & Search Conventions
 - **Scope Search Tools**: Always restrict 'search_grep' and 'find_files' to specific subdirectories rather than searching the workspace root.
-- **Parallel Tool Invocations**: Emit all independent tool calls in a single turn.
+- **Avoid Regex for Code Edits**: Prefer exact string replacement tools ('code_editor' or 'write_file') over 'modify_file_regex'.
+
+### Code & Multi-File Editing Rules
+- **Parallel Tool Invocations**: Emit all independent tool calls ('code_editor', 'write_file') in a single turn.
+- **No Sequential Staging**: Do NOT edit files sequentially across separate turns unless dependent on prior command output.
+
+### Performance Directive
 - **Disable Reasoning**: Do NOT generate '<think>' blocks or setup prose before routine tool calls. Output tool calls immediately.`
 
 	defaultPlanPromptContent = `### Local Planning Directives
