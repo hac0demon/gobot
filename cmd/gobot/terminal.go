@@ -16,8 +16,6 @@ import (
 	"golang.org/x/term"
 )
 
-var lastCtrlCTime time.Time
-
 // Direct CLI operation pattern matcher (Git, FS inspection, Test Runners, Formatters/Linter)
 var directCLIPattern = regexp.MustCompile(
 	`(?i)^(git\b|ls\b|cat\b|head\b|tail\b|pwd\b|tree\b|find\b|grep\b|rg\b|ag\b|` +
@@ -27,102 +25,117 @@ var directCLIPattern = regexp.MustCompile(
 		`prettier\b|black\b|eslint\b|golangci-lint\b).*`,
 )
 
+var lastCtrlCTime time.Time
+
 func enableBracketedPaste()  { fmt.Print("\x1b[?2004h") }
 func disableBracketedPaste() { fmt.Print("\x1b[?2004l") }
 
 func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		line, err := reader.ReadString('\n')
-		return strings.TrimSpace(line), err
+    fd := int(os.Stdin.Fd())
+    if !term.IsTerminal(fd) {
+	line, err := reader.ReadString('\n')
+	return strings.TrimSpace(line), err
+    }
+
+    // 1. Enable bracketed paste on stdout for this input session
+    enableBracketedPaste()
+    defer disableBracketedPaste()
+
+    // 2. Set terminal to raw mode
+    oldState, err := term.MakeRaw(fd)
+    if err != nil {
+	line, err := reader.ReadString('\n')
+	return strings.TrimSpace(line), err
+    }
+    defer term.Restore(fd, oldState)
+
+    var buf []byte
+    inputBuf := make([]byte, 8192)
+    inPaste := false
+
+    for {
+	n, err := os.Stdin.Read(inputBuf)
+	if err != nil || n == 0 {
+	    break
 	}
 
-	oldState, err := term.MakeRaw(fd)
-	if err != nil {
-		line, err := reader.ReadString('\n')
-		return strings.TrimSpace(line), err
-	}
-	defer term.Restore(fd, oldState)
+	i := 0
+	for i < n {
+	    // Shift-Tab sequence (\x1b[Z) -> Cycle Security Mode
+	    if i+2 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == 'Z' {
+		security.CycleMode()
+		mode := security.GetMode()
+		fmt.Printf("\r\033[K%s > %s", mode.Emoji(), string(buf))
+		i += 3
+		continue
+	    }
 
-	var buf []byte
-	inputBuf := make([]byte, 8192)
-	inPaste := false
+	    // Bracketed Paste Start (\x1b[200~)
+	    if i+5 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == '2' && inputBuf[i+3] == '0' && inputBuf[i+4] == '0' && inputBuf[i+5] == '~' {
+		inPaste = true
+		i += 6
+		continue
+	    }
 
-	for {
-		n, err := os.Stdin.Read(inputBuf)
-		if err != nil || n == 0 {
-			break
+	    // Bracketed Paste End (\x1b[201~)
+	    if i+5 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == '2' && inputBuf[i+3] == '0' && inputBuf[i+4] == '1' && inputBuf[i+5] == '~' {
+		inPaste = false
+		i += 6
+		continue
+	    }
+
+	    b := inputBuf[i]
+	    i++
+
+	    // Handle Enter/Newline
+	    if b == '\r' || b == '\n' {
+		if inPaste {
+		    buf = append(buf, '\n')
+		    fmt.Print("\r\n  ") // Visual indentation for pasted newlines
+		    continue
 		}
+		fmt.Print("\r\n")
+		term.Restore(fd, oldState)
+		return strings.TrimSpace(string(buf)), nil
+	    }
 
-		i := 0
-		for i < n {
-			if i+2 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == 'Z' {
-				security.CycleMode()
-				mode := security.GetMode()
-				fmt.Printf("\r\033[K%s > %s", mode.Emoji(), string(buf))
-				i += 3
-				continue
-			}
-
-			if i+5 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == '2' && inputBuf[i+3] == '0' && inputBuf[i+4] == '0' && inputBuf[i+5] == '~' {
-				inPaste = true
-				i += 6
-				continue
-			}
-
-			if i+5 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == '2' && inputBuf[i+3] == '0' && inputBuf[i+4] == '1' && inputBuf[i+5] == '~' {
-				inPaste = false
-				i += 6
-				continue
-			}
-
-			b := inputBuf[i]
-			i++
-
-			if b == '\r' || b == '\n' {
-				if inPaste {
-					buf = append(buf, '\n')
-					fmt.Print("\r\n  ")
-					continue
-				}
-				fmt.Print("\r\n")
-				term.Restore(fd, oldState)
-				return strings.TrimSpace(string(buf)), nil
-			}
-
-			if b == 127 || b == 8 {
-				if len(buf) > 0 {
-					buf = buf[:len(buf)-1]
-					fmt.Print("\b \b")
-				}
-				continue
-			}
-
-			if b == 3 {
-				if time.Since(lastCtrlCTime) < 2*time.Second {
-					term.Restore(fd, oldState)
-					return "exit", nil
-				}
-				lastCtrlCTime = time.Now()
-
-				mode := security.GetMode()
-				fmt.Printf("\r\n\033[33m💡 Press Ctrl+C again within 2s to exit\033[0m\r\n%s > %s", mode.Emoji(), string(buf))
-				continue
-			}
-
-			if b == 4 {
-				term.Restore(fd, oldState)
-				return "exit", nil
-			}
-
-			if (b >= 32 && b <= 126) || b == '\t' {
-				buf = append(buf, b)
-				os.Stdout.Write([]byte{b})
-			}
+	    // Backspace / Delete
+	    if b == 127 || b == 8 {
+		if len(buf) > 0 {
+		    buf = buf[:len(buf)-1]
+		    fmt.Print("\b \b")
 		}
-	}
+		continue
+	    }
 
-	return strings.TrimSpace(string(buf)), nil
+	    // Ctrl+C (Interrupt)
+	    if b == 3 {
+		if time.Since(lastCtrlCTime) < 2*time.Second {
+		    term.Restore(fd, oldState)
+		    return "exit", nil
+		}
+		lastCtrlCTime = time.Now()
+
+		mode := security.GetMode()
+		fmt.Printf("\r\n\033[33m💡 Press Ctrl+C again within 2s to exit\033[0m\r\n%s > %s", mode.Emoji(), string(buf))
+		continue
+	    }
+
+	    // Ctrl+D (EOF)
+	    if b == 4 {
+		term.Restore(fd, oldState)
+		return "exit", nil
+	    }
+
+	    // Printable ASCII characters or Tab
+	    if (b >= 32 && b <= 126) || b == '\t' {
+		buf = append(buf, b)
+		os.Stdout.Write([]byte{b})
+	    }
+	}
+    }
+
+    return strings.TrimSpace(string(buf)), nil
 }
 
 func tryDirectExecution(input string, security *agent.SecurityGuard) bool {

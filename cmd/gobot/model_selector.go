@@ -79,43 +79,68 @@ func fetchApiV1Models(client *http.Client) ([]agent.ApiV1ModelItem, error) {
 	return models, nil
 }
 
-func getActiveModelInfo(client *http.Client) (string, int, error) {
-	var v1ModelID string
+// getActiveModelInfo queries the server and matches against modelsCfg.DefaultLocalModel
+func getActiveModelInfo(client *http.Client, defaultModelID string) (string, int, error) {
+	baseURL := agent.GetBaseURL()
 
-	// 1. Check standard OpenAI /v1/models endpoint
-	if models, err := fetchV1Models(client); err == nil && len(models) > 0 {
-		v1ModelID = models[0].ID
-		if ctxLen := models[0].ContextLen(); ctxLen > 0 {
-			return v1ModelID, ctxLen, nil
-		}
-	}
-
-	// 2. Query native LM Studio /api/v1/models endpoint if /v1 returned context_length == 0
-	if models, err := fetchApiV1Models(client); err == nil && len(models) > 0 {
-		for _, m := range models {
-			if len(m.LoadedInstances) > 0 && m.ContextLen() > 0 {
-				modelID := m.ModelID()
-				if v1ModelID != "" {
-					modelID = v1ModelID
+	// 1. Check native LM Studio endpoint (/api/v1/models) for explicit loaded instances
+	rootURL := strings.TrimSuffix(baseURL, "/v1")
+	endpoint := strings.TrimSuffix(rootURL, "/") + "/api/v1/models"
+	if resp, err := client.Get(endpoint); err == nil {
+		defer resp.Body.Close()
+		var res agent.ApiV1ModelsResponse
+		if json.NewDecoder(resp.Body).Decode(&res) == nil {
+			for _, m := range res.Models {
+				// Prioritize explicitly loaded instances
+				if len(m.LoadedInstances) > 0 {
+					mID := m.Key
+					if mID == "" {
+						mID = m.SelectedVariant
+					}
+					ctxLen := m.LoadedInstances[0].Config.ContextLength
+					if ctxLen <= 0 {
+						ctxLen = m.MaxContextLength
+					}
+					return mID, ctxLen, nil
 				}
-				return modelID, m.ContextLen(), nil
 			}
-		}
-		if ctxLen := models[0].ContextLen(); ctxLen > 0 {
-			modelID := models[0].ModelID()
-			if v1ModelID != "" {
-				modelID = v1ModelID
-			}
-			return modelID, ctxLen, nil
 		}
 	}
 
-	// 3. Default fallback context length if model ID was discovered but context length is unannounced
-	if v1ModelID != "" {
-		return v1ModelID, 32768, nil
+	// 2. Check OpenAI-compatible endpoint (/v1/models) used by MLX servers
+	if fullURL, err := url.JoinPath(baseURL, "models"); err == nil {
+		if resp, err := client.Get(fullURL); err == nil {
+			defer resp.Body.Close()
+			var res agent.V1ModelsResponse
+			if json.NewDecoder(resp.Body).Decode(&res) == nil && len(res.Data) > 0 {
+				// Priority A: Try to match configured DefaultLocalModel in the server's list
+				for _, m := range res.Data {
+					if m.ID == defaultModelID {
+						ctxLen := m.ContextLen()
+						if ctxLen <= 0 {
+							ctxLen = 32768
+						}
+						return m.ID, ctxLen, nil
+					}
+				}
+
+				// Priority B: Fallback to the first model entry if defaultModelID isn't found
+				firstModel := res.Data[0]
+				ctxLen := firstModel.ContextLen()
+				if ctxLen <= 0 {
+					ctxLen = 32768
+				}
+				return firstModel.ID, ctxLen, nil
+			}
+		}
 	}
 
-	return "", 0, fmt.Errorf("no models currently loaded or available")
+	// 3. Fallback if server returns no model metadata
+	if defaultModelID != "" {
+		return defaultModelID, 32768, nil
+	}
+
+	return "", 0, fmt.Errorf("could not detect active or available models from %s", baseURL)
 }
 
 func handleModelCommand(client *http.Client, currentModelID *string, currentMaxContext *int, ctxManager *gobotCtx.ContextManager) {

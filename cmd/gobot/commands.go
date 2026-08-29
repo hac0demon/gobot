@@ -29,7 +29,7 @@ var instructionFiles = []string{
 }
 
 var thinkingPhrases = []string{
-	"Thinking", "Bip-Boping", "Prestidigitating", "Brewing", "Cooking", "Slithering",
+	"Thinking", "Bip-Boping", "Prestidigitating", "Brewing", "Cooking", "Slithering", "Symbioting",
 	"Cogitating", "Reticulating Splines", "Deliberating", "Crunching Bytes", "Regurgitating",
 	"Pontificating", "Noodling", "Conjuring", "Synthesizing", "Mulling It Over", "Simmering",
 }
@@ -41,7 +41,7 @@ type ClaudeRule struct {
 }
 
 func getRandomPhrase() string {
-	return thinkingPhrases[rand.Intn(len(thinkingPhrases))]
+	return thinkingPhrases[rand.Intn(len(thinkingPhrases))] + "…"
 }
 
 func loadProjectInstructions() string {

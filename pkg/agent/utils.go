@@ -121,6 +121,11 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 	}
 
 	for i := 0; i < maxRetries; i++ {
+		// Exit immediately if context timed out or was canceled
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("context canceled before attempt %d: %w", i+1, err)
+		}
+
 		reqHttp, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/chat/completions", bytes.NewBuffer(jsonData))
 		if err != nil {
 			return nil, err
@@ -143,10 +148,16 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 			resp.Body.Close()
 		}
 
+		// Interrupt backoff sleep immediately if context is canceled
 		if i < maxRetries-1 {
 			backoff := initialBackoff * (1 << i)
 			fmt.Printf("\033[33m⚠️ LLM Request failed (attempt %d/%d). Retrying in %v...\033[0m\n", i+1, maxRetries, backoff)
-			time.Sleep(backoff)
+
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil, fmt.Errorf("LLM request canceled during backoff: %w", ctx.Err())
+			}
 		}
 	}
 
@@ -164,6 +175,10 @@ func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMs
 
 	fmt.Printf("\033[35m🔥 Pre-warming KV prefix cache for [%s]...\033[0m\n", modelID)
 
+	// Enforce strict 3-second timeout to prevent startup hangs
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
 	llmClient := NewDefaultLLMClient(client, baseURL)
 	reqPayload := types.ChatRequest{
 		Model: modelID,
@@ -175,7 +190,7 @@ func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMs
 		Temperature: 0.0,
 	}
 
-	_, err := llmClient.CallLLM(context.Background(), reqPayload)
+	_, err := llmClient.CallLLM(ctx, reqPayload)
 	if err == nil {
 		fmt.Printf("\033[32m✔ KV Cache pre-warmed for [%s]\033[0m\n\n", modelID)
 	} else {

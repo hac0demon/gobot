@@ -58,10 +58,23 @@ func main() {
 	client := &http.Client{Timeout: time.Duration(*timeoutSec) * time.Second}
 	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
 
-	modelID, maxContextLength, err := getActiveModelInfo(client)
+	defaultModel := ""
+	if modelsCfg != nil {
+		defaultModel = modelsCfg.DefaultLocalModel
+	}
+
+	modelID, maxContextLength, err := getActiveModelInfo(client, defaultModel)
 	if err != nil {
-		fmt.Printf("\033[31mError connecting to LM Studio: %v\033[0m\n", err)
+		fmt.Printf("\033[31mError connecting to LLM server: %v\033[0m\n", err)
 		os.Exit(1)
+	}
+
+	// Overwrite initial modelID if router is OFF to bypass small routing models (e.g. e2b)
+	if !*enableRouter && modelsCfg != nil && modelsCfg.DefaultLocalModel != "" {
+		modelID = modelsCfg.DefaultLocalModel
+		if ctxLen := agent.GetModelContextLength(client, agent.GetBaseURL(), modelID); ctxLen > 0 {
+			maxContextLength = ctxLen
+		}
 	}
 
 	enableBracketedPaste()
@@ -110,7 +123,7 @@ func main() {
 
 	ctxManager := gobotCtx.NewContextManager(*maxMsgs, maxContextLength, client, agent.GetBaseURL(), promptManager)
 	fmt.Println("==================================================")
-	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \u001B[1m%d\u001B[0m\n", agent.GetBaseURL(), modelID, maxContextLength)
+	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \033[1m%d\033[0m\n", agent.GetBaseURL(), modelID, maxContextLength)
 	fmt.Printf("🛠️  Active Tools: \033[1m%d Registered (%d MCP Tools)\033[0m\n", len(registry.GetDefinitions()), mcpCount)
 	fmt.Printf("💻 Skills:       %d Loaded | 📜 Session: \033[36m%s\033[0m (%d msgs)\n", len(discoveredSkills), sessionID, len(messages))
 	fmt.Println("--------------------------------------------------")
@@ -124,8 +137,23 @@ func main() {
 	nestedPromptsContext := promptManager.DiscoverNestedPrompts()
 	skillsContext := skillsLoader.BuildSkillsContext(discoveredSkills)
 
+	// Ensure system message is initialized early
+	if len(messages) == 0 {
+		dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
+		if err != nil {
+			dynamicSystemPrompt = "You are an autonomous local developer agent."
+		}
+		fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext
+		messages = append(messages, types.Message{Role: "system", Content: fullSystemContent})
+	}
+
+	// Pre-warm model synchronously so cold load completes BEFORE prompt input
+	if *enableRouter && modelsCfg != nil && modelsCfg.RoutingModel != "" {
+		agent.EnsureModelPrewarmed(client, agent.GetBaseURL(), modelsCfg.RoutingModel, messages[0])
+	}
+	agent.EnsureModelPrewarmed(client, agent.GetBaseURL(), modelID, messages[0])
+
 	for {
-		// Switch to PlanExecuteLoop dynamically when in ModePlan
 		var activeLoop agent.AgentLoop
 		if security.GetMode() == agent.ModePlan {
 			activeLoop = agent.NewPlanExecuteLoop(10)
@@ -138,14 +166,6 @@ func main() {
 		input, err := readInput(stdinReader, security)
 		if err != nil {
 			fmt.Println("\nSession terminated. Goodbye!")
-			break
-		}
-
-		if input == "" {
-			continue
-		}
-		if strings.ToLower(input) == "exit" || strings.ToLower(input) == "quit" {
-			fmt.Println("Session terminated. Goodbye!")
 			break
 		}
 
@@ -216,9 +236,8 @@ func main() {
 				shouldRun := handlePlanCommand(security, promptManager, arg)
 				if !shouldRun {
 					fmt.Println()
-					continue // Mode toggled only; skip triggering LLM execution turn
+					continue
 				}
-				// Explicit task provided (e.g., "/plan refactor http client")
 				input = arg
 			}
 
@@ -323,7 +342,7 @@ func main() {
 			continue
 		}
 
-		targetModelID := modelsCfg.DefaultLocalModel
+		targetModelID := modelID
 
 		if *enableRouter {
 			var routeDecision RouteDecision
@@ -364,19 +383,6 @@ func main() {
 				fmt.Printf("\033[35m🎯 [Router Decision] -> Default Local Model [%s] | Reason: %s\033[0m\n", targetModelID, routeReason)
 			}
 		}
-
-		if len(messages) == 0 {
-			dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
-			if err != nil {
-				dynamicSystemPrompt = "You are an autonomous local developer agent."
-			}
-			fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext
-			systemMsg := types.Message{Role: "system", Content: fullSystemContent}
-
-			messages = append(messages, systemMsg)
-		}
-
-		agent.EnsureModelPrewarmed(client, agent.GetBaseURL(), targetModelID, messages[0])
 
 		var userTurnContent strings.Builder
 		userTurnContent.WriteString(input)
