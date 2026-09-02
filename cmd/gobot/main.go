@@ -27,6 +27,7 @@ func main() {
 	enableRouter := flag.Bool("enable-router", false, "Enable dynamic LLM router classification (default: false)")
 	timeoutSec := flag.Int("timeout", 360, "Timeout in seconds for API communications")
 	maxMsgs := flag.Int("max-messages", 64, "Maximum conversation turns before trimming")
+	disableEscalationFlag := flag.Bool("no-escalation", false, "Disable automatic model tier escalation")
 	resumeFlag := flag.Bool("resume", false, "Interactive menu to select and resume a previous session")
 
 	// 2. Discover available MCP servers and register dynamic --mcp-<name> flags BEFORE flag.Parse()
@@ -169,6 +170,8 @@ func main() {
 			break
 		}
 
+		disableEscalationState := *disableEscalationFlag
+
 		// --- SLASH COMMAND DISPATCHER ---
 		if strings.HasPrefix(input, "/") {
 			parts := strings.Fields(input)
@@ -196,6 +199,25 @@ func main() {
 				}
 				handleModelCommand(client, &modelID, &maxContextLength, ctxManager)
 				fmt.Println()
+				continue
+			}
+
+			if cmd == "/no-escalation" || cmd == "/escalation" {
+				if len(parts) > 1 {
+					switch strings.ToLower(parts[1]) {
+					case "on", "true", "enable":
+						disableEscalationState = false
+					case "off", "false", "disable":
+						disableEscalationState = true
+					}
+				} else {
+					disableEscalationState = !disableEscalationState
+				}
+				status := "DISABLED"
+				if !disableEscalationState {
+					status = "ENABLED"
+				}
+				fmt.Printf("\033[32m✔ Model Tier Escalation is now %s\033[0m\n\n", status)
 				continue
 			}
 
@@ -243,17 +265,18 @@ func main() {
 
 			if cmd == "/run-tasks" {
 				loopCtx := &agent.LoopContext{
-					HTTPClient:       client,
-					LLMClient:        llmClient,
-					ModelID:          &modelID,
-					Registry:         registry,
-					Security:         security,
-					CtxManager:       ctxManager,
-					PromptManager:    promptManager,
-					Messages:         &messages,
-					MaxContextLength: maxContextLength,
-					ModelsConfig:     modelsCfg,
-					SessionDir:       sessionDir,
+					HTTPClient:        client,
+					LLMClient:         llmClient,
+					ModelID:           &modelID,
+					Registry:          registry,
+					Security:          security,
+					CtxManager:        ctxManager,
+					PromptManager:     promptManager,
+					Messages:          &messages,
+					MaxContextLength:  maxContextLength,
+					ModelsConfig:      modelsCfg,
+					SessionDir:        sessionDir,
+					DisableEscalation: disableEscalationState,
 				}
 				handleRunTasksCommand(context.Background(), loopCtx)
 				fmt.Println()
@@ -318,16 +341,17 @@ func main() {
 				messages = append(messages, types.Message{Role: "user", Content: skillPrompt})
 
 				loopCtx := &agent.LoopContext{
-					HTTPClient:       client,
-					LLMClient:        llmClient,
-					ModelID:          &modelID,
-					Registry:         registry,
-					Security:         security,
-					CtxManager:       ctxManager,
-					Messages:         &messages,
-					MaxContextLength: maxContextLength,
-					ModelsConfig:     modelsCfg,
-					SessionDir:       sessionDir,
+					HTTPClient:        client,
+					LLMClient:         llmClient,
+					ModelID:           &modelID,
+					Registry:          registry,
+					Security:          security,
+					CtxManager:        ctxManager,
+					Messages:          &messages,
+					MaxContextLength:  maxContextLength,
+					ModelsConfig:      modelsCfg,
+					SessionDir:        sessionDir,
+					DisableEscalation: disableEscalationState,
 				}
 
 				if err := activeLoop.Run(context.Background(), loopCtx); err != nil {
@@ -398,16 +422,17 @@ func main() {
 		})
 
 		loopCtx := &agent.LoopContext{
-			HTTPClient:       client,
-			LLMClient:        llmClient,
-			ModelID:          &targetModelID,
-			Registry:         registry,
-			Security:         security,
-			CtxManager:       ctxManager,
-			Messages:         &messages,
-			MaxContextLength: maxContextLength,
-			ModelsConfig:     modelsCfg,
-			SessionDir:       sessionDir,
+			HTTPClient:        client,
+			LLMClient:         llmClient,
+			ModelID:           &targetModelID,
+			Registry:          registry,
+			Security:          security,
+			CtxManager:        ctxManager,
+			Messages:          &messages,
+			MaxContextLength:  maxContextLength,
+			ModelsConfig:      modelsCfg,
+			SessionDir:        sessionDir,
+			DisableEscalation: disableEscalationState,
 		}
 
 		if err := activeLoop.Run(context.Background(), loopCtx); err != nil {

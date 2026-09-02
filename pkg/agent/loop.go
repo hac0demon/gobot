@@ -14,18 +14,19 @@ import (
 
 // LoopContext holds all dependencies required for an agent execution turn
 type LoopContext struct {
-	HTTPClient       *http.Client
-	LLMClient        types.LLMClient
-	ModelID          *string
-	Registry         *tools.Registry
-	Security         *SecurityGuard
-	CtxManager       *gobotCtx.ContextManager
-	PromptManager    *prompts.Manager
-	Messages         *[]types.Message
-	MaxContextLength int
-	ModelsConfig     *config.ModelsConfig
-	SessionDir       string          // Path to active .sessions/<id> directory
-	Emitter          *events.Emitter // Stream-JSON event emitter for headless mode
+	HTTPClient        *http.Client
+	LLMClient         types.LLMClient
+	ModelID           *string
+	Registry          *tools.Registry
+	Security          *SecurityGuard
+	CtxManager        *gobotCtx.ContextManager
+	PromptManager     *prompts.Manager
+	Messages          *[]types.Message
+	MaxContextLength  int
+	ModelsConfig      *config.ModelsConfig
+	SessionDir        string          // Path to active .sessions/<id> directory
+	Emitter           *events.Emitter // Stream-JSON event emitter for headless mode
+	DisableEscalation bool
 }
 
 // AgentLoop defines the execution strategy for model-tool interactions

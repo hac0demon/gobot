@@ -36,7 +36,7 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 
 	// 2. Escalate to 31B model ONLY if planning failed on default model
 	if err != nil || len(plan.Steps) == 0 {
-		if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+		if !lctx.DisableEscalation && lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
 			fmt.Printf("\033[33m⚡ Initial model planning failed. Escalating to [%s] for plan generation...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
 			SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
 
@@ -79,7 +79,7 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			fmt.Printf("\033[33m⚠️ Step %d failed to complete. Triggering re-evaluation...\033[0m\n", i+1)
 
 			// Escalate model tier if default model failed step execution
-			if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+			if !lctx.DisableEscalation && lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
 				fmt.Printf("\033[33m⚡ Escalating model to [%s] for dynamic replanning...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
 				SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
 			}

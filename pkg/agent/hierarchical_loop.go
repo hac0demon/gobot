@@ -43,7 +43,11 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	}
 
 	// 2. Explicit Tier Escalation: Switch to complex model for Planning & Execution
-	if lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+	if !lctx.DisableEscalation &&
+		lctx.ModelsConfig != nil &&
+		lctx.ModelsConfig.ComplexLocalModel != "" &&
+		*lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+
 		SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
 		lctx.HTTPClient.Timeout = 1200 * time.Second
 		fmt.Printf("\033[33m⚡ Task exceeds fast probe threshold. Escalating tier -> [%s]\033[0m\n", *lctx.ModelID)
