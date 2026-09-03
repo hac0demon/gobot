@@ -192,6 +192,10 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 		return false, fmt.Errorf("failed to decode response")
 	}
 
+	// 1. Calculate prompt context tokens directly using EstimateMessageTokens
+	usedTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
+
 	assistantMsg := chatResp.Choices[0].Message
 	assistantMsg.Content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(assistantMsg.Content, ""))
 
@@ -200,7 +204,8 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 	}
 
 	if assistantMsg.Content != "" {
-		fmt.Printf("\n%s \033[1mGoBot Executor:\033[0m %s\n", lctx.Security.GetMode().Emoji(), assistantMsg.Content)
+		fmt.Printf("\n%s \033[1mGoBot Executor:\033[%s]\033[0m %s: %s\n",
+			lctx.Security.GetMode().Emoji(), *lctx.ModelID, usageTag, assistantMsg.Content)
 	}
 
 	*lctx.Messages = append(*lctx.Messages, assistantMsg)

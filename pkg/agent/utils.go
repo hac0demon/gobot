@@ -232,12 +232,13 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 		// Interrupt backoff sleep immediately if context is canceled
 		if i < maxRetries-1 {
 			backoff := initialBackoff * (1 << i)
-			fmt.Printf("\033[33m⚠️ LLM Request failed (attempt %d/%d). Retrying in %v...\033[0m\n", i+1, maxRetries, backoff)
+			fmt.Printf("\033[33m[%s] ⚠️ LLM Request failed (attempt %d/%d). Retrying in %v...\033[0m\n",
+				time.Now().Format("15:04:05"), i+1, maxRetries, backoff)
 
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
-				return nil, fmt.Errorf("LLM request canceled during backoff: %w", ctx.Err())
+				return nil, fmt.Errorf("[%s] LLM request canceled during backoff: %w", time.Now().Format("15:04:05"), ctx.Err())
 			}
 		}
 	}
@@ -791,6 +792,14 @@ func fallbackTruncateMessages(lctx *LoopContext) {
 // EstimateMessageTokens delegates to types.EstimateMessageTokens to avoid import cycles
 func EstimateMessageTokens(messages []types.Message, tools interface{}) int {
 	return types.EstimateMessageTokens(messages, tools)
+}
+
+func formatContextUsage(usedTokens, maxTokens int) string {
+	if maxTokens <= 0 {
+		return fmt.Sprintf("\033[90m[%d tokens]\033[0m", usedTokens)
+	}
+	pct := float64(usedTokens) / float64(maxTokens) * 100.0
+	return fmt.Sprintf("\033[90m[%d/%d tokens | %.1f%%]\033[0m", usedTokens, maxTokens, pct)
 }
 
 // CalculateDynamicMaxTokens delegates to types.CalculateDynamicMaxTokens to avoid import cycles

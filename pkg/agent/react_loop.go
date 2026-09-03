@@ -149,6 +149,10 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		return err
 	}
 
+	// 1. Calculate prompt context tokens directly using EstimateMessageTokens
+	usedTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
+
 	assistantMsg := chatResp.Choices[0].Message
 	assistantMsg.Content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(assistantMsg.Content, ""))
 
@@ -156,8 +160,13 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		ParseFallbackToolCalls(&assistantMsg)
 	}
 
+	// 2. Output turn header with context usage stats
 	if assistantMsg.Content != "" {
-		fmt.Printf("\n%s \033[1mGoBot [%s]:\033[0m %s\n", lctx.Security.GetMode().Emoji(), *lctx.ModelID, assistantMsg.Content)
+		fmt.Printf("\n%s \033[1mGoBot [%s]\033[0m %s: %s\n",
+			lctx.Security.GetMode().Emoji(), *lctx.ModelID, usageTag, assistantMsg.Content)
+	} else if len(assistantMsg.ToolCalls) > 0 {
+		fmt.Printf("\n%s \033[1mGoBot [%s]\033[0m %s\n",
+			lctx.Security.GetMode().Emoji(), *lctx.ModelID, usageTag)
 	}
 
 	*lctx.Messages = append(*lctx.Messages, assistantMsg)

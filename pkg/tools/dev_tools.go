@@ -1,11 +1,13 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -122,42 +124,150 @@ func (t *BatchWriteFilesTool) Definition() ToolDefinition {
 			Name:        t.Name(),
 			Description: "Create or overwrite multiple files in a single turn.",
 			Parameters: json.RawMessage(`{
-		"type": "object",
-		"properties": {
-		    "files": {
-			"type": "array",
-			"items": {
-			    "type": "object",
-			    "properties": {
-				"filepath": {"type": "string"},
-				"content": {"type": "string"}
-			    },
-			    "required": ["filepath", "content"]
-			}
-		    }
-		},
-		"required": ["files"]
-	    }`),
+				"type": "object",
+				"properties": {
+					"files": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"filepath": {"type": "string"},
+								"content": {"type": "string"}
+							},
+							"required": ["filepath", "content"]
+						}
+					}
+				},
+				"required": ["files"]
+			}`),
 		},
 	}
 }
 
-func (t *BatchWriteFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-	var args struct {
+// SanitizeJSONRawArgs cleans Gemma pseudo-tokens, unquoted keys, raw newlines, and unescaped quotes inside code content
+func SanitizeJSONRawArgs(input string) string {
+	// 1. Replace Gemma 4 token markers
+	s := strings.ReplaceAll(input, `<|"|>`, `"`)
+
+	// 2. Ensure unquoted JSON keys are quoted (e.g. filepath:, content:, files:)
+	keyRegex := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
+	s = keyRegex.ReplaceAllString(s, `$1"$2":`)
+
+	var buf bytes.Buffer
+	buf.Grow(len(s))
+
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+
+		if inString {
+			if escaped {
+				escaped = false
+				buf.WriteByte(b)
+			} else if b == '\\' {
+				escaped = true
+				buf.WriteByte(b)
+			} else if b == '"' {
+				// Look ahead to verify if quote structurally closes the string or is internal unescaped code
+				isClosing := false
+				for j := i + 1; j < len(s); j++ {
+					next := s[j]
+					if next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+						continue
+					}
+					if next == ',' || next == '}' || next == ']' || next == ':' {
+						isClosing = true
+					}
+					break
+				}
+
+				if isClosing {
+					inString = false
+					buf.WriteByte(b)
+				} else {
+					buf.WriteString(`\"`)
+				}
+			} else if b == '\n' {
+				buf.WriteString(`\n`)
+			} else if b == '\r' {
+				buf.WriteString(`\r`)
+			} else if b == '\t' {
+				buf.WriteString(`\t`)
+			} else {
+				buf.WriteByte(b)
+			}
+		} else {
+			if b == '"' {
+				inString = true
+			}
+			buf.WriteByte(b)
+		}
+	}
+
+	return buf.String()
+}
+
+// ParseBatchWriteArgs extracts files flexibly across wrapper, array, and single-object payloads
+func ParseBatchWriteArgs(rawArgs json.RawMessage) ([]FilePayload, error) {
+	sanitized := []byte(SanitizeJSONRawArgs(string(rawArgs)))
+
+	// 1. Standard: {"files": [{"filepath": "...", "content": "..."}]}
+	var wrapper struct {
 		Files []FilePayload `json:"files"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return "", err
+	if err := json.Unmarshal(sanitized, &wrapper); err == nil && len(wrapper.Files) > 0 {
+		return wrapper.Files, nil
+	}
+
+	// 2. Array-wrapped object: [{"files": [...]}]
+	var arrWrapper []struct {
+		Files []FilePayload `json:"files"`
+	}
+	if err := json.Unmarshal(sanitized, &arrWrapper); err == nil && len(arrWrapper) > 0 && len(arrWrapper[0].Files) > 0 {
+		return arrWrapper[0].Files, nil
+	}
+
+	// 3. Direct array: [{"filepath": "...", "content": "..."}]
+	var directArr []FilePayload
+	if err := json.Unmarshal(sanitized, &directArr); err == nil && len(directArr) > 0 {
+		return directArr, nil
+	}
+
+	// 4. Single payload: {"filepath": "...", "content": "..."}
+	var single FilePayload
+	if err := json.Unmarshal(sanitized, &single); err == nil && (single.Filepath != "") {
+		return []FilePayload{single}, nil
+	}
+
+	return nil, fmt.Errorf("invalid or unparseable batch_write_files JSON payload")
+}
+
+func (t *BatchWriteFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+	files, err := ParseBatchWriteArgs(rawArgs)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse batch_write_files args: %w", err)
 	}
 
 	var results []string
-	for _, f := range args.Files {
-		_ = os.MkdirAll(filepath.Dir(f.Filepath), 0755)
-		if err := os.WriteFile(f.Filepath, []byte(f.Content), 0644); err != nil {
-			results = append(results, fmt.Sprintf("❌ %s: %v", f.Filepath, err))
+	for _, f := range files {
+		targetPath := f.Filepath
+		if targetPath == "" {
+			continue
+		}
+
+		_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
+		if err := os.WriteFile(targetPath, []byte(f.Content), 0644); err != nil {
+			results = append(results, fmt.Sprintf("❌ %s: %v", targetPath, err))
 		} else {
-			results = append(results, fmt.Sprintf("✔ %s (%d bytes)", f.Filepath, len(f.Content)))
+			results = append(results, fmt.Sprintf("✔ %s (%d bytes)", targetPath, len(f.Content)))
 		}
 	}
+
+	if len(results) == 0 {
+		return "Error: No valid file entries provided.", nil
+	}
+
 	return strings.Join(results, "\n"), nil
 }
