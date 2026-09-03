@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,15 +62,62 @@ type SecurityGuard struct {
 	mode           OperatingMode
 	sessionAllowed map[string]bool
 	projectAllowed map[string]bool
+	whitelistFile  string
 }
 
 func NewSecurityGuard() *SecurityGuard {
 	mode := ModeAuto
 
-	return &SecurityGuard{
+	// Resolve .gobot/whitelist.json path
+	cwd, _ := os.Getwd()
+	gobotDir := filepath.Join(cwd, ".gobot")
+	whitelistPath := filepath.Join(gobotDir, "whitelist.json")
+
+	guard := &SecurityGuard{
 		mode:           mode,
 		sessionAllowed: make(map[string]bool),
 		projectAllowed: make(map[string]bool),
+		whitelistFile:  whitelistPath,
+	}
+
+	guard.loadProjectWhitelist()
+	return guard
+}
+
+// loadProjectWhitelist reads project-level authorizations from .gobot/whitelist.json
+func (s *SecurityGuard) loadProjectWhitelist() {
+	if _, err := os.Stat(s.whitelistFile); os.IsNotExist(err) {
+		return // No whitelist file exists yet
+	}
+
+	data, err := os.ReadFile(s.whitelistFile)
+	if err != nil {
+		fmt.Printf("\033[33m⚠️ Could not read project whitelist: %v\033[0m\n", err)
+		return
+	}
+
+	var loaded map[string]bool
+	if err := json.Unmarshal(data, &loaded); err == nil && loaded != nil {
+		s.projectAllowed = loaded
+	}
+}
+
+// saveProjectWhitelist saves project-level authorizations to .gobot/whitelist.json
+func (s *SecurityGuard) saveProjectWhitelist() {
+	dir := filepath.Dir(s.whitelistFile)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		fmt.Printf("\033[33m⚠️ Could not create .gobot directory: %v\033[0m\n", err)
+		return
+	}
+
+	data, err := json.MarshalIndent(s.projectAllowed, "", "  ")
+	if err != nil {
+		fmt.Printf("\033[33m⚠️ Could not serialize project whitelist: %v\033[0m\n", err)
+		return
+	}
+
+	if err := os.WriteFile(s.whitelistFile, data, 0644); err != nil {
+		fmt.Printf("\033[33m⚠️ Could not write project whitelist: %v\033[0m\n", err)
 	}
 }
 
@@ -279,6 +327,7 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	} else if input == "2" {
 		s.projectAllowed[cacheKey] = true
 		s.projectAllowed[baseKey] = true
+		s.saveProjectWhitelist() // Persist to disk immediately
 		return true, ""
 	} else if input == "3" {
 		return true, ""
