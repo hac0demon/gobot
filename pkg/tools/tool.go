@@ -25,3 +25,16 @@ type Tool interface {
 	Execute(ctx context.Context, rawArgs json.RawMessage) (string, error)
 	IsDangerous() bool
 }
+
+// MultiTool interface allows one struct to register multiple LLM tool definitions
+type MultiTool interface {
+	Definitions() []ToolDefinition
+	IsDangerous(toolName string) bool
+	ExecuteTool(ctx context.Context, toolName string, rawArgs json.RawMessage) (string, error)
+}
+
+type ToolEntry struct {
+	Definition  ToolDefinition
+	IsDangerous bool
+	Execute     func(ctx context.Context, name string, rawArgs json.RawMessage) (string, error)
+}

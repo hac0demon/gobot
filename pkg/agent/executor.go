@@ -16,12 +16,12 @@ func ExecuteToolCall(ctx context.Context, lctx *LoopContext, toolCall types.Tool
 
 	fmt.Printf("\033[36m⚡ Executing Tool: %s\033[0m\n", toolName)
 
-	tool, registered := lctx.Registry.Get(toolName)
-	if !registered {
+	tool := lctx.Registry.Get(toolName)
+	if tool == nil {
 		return fmt.Sprintf("Error: Tool '%s' is not registered.", toolName)
 	}
 
-	if allowed, err := lctx.Security.AuthorizeExecution(toolName, tool.IsDangerous(), detail); !allowed {
+	if allowed, err := lctx.Security.AuthorizeExecution(toolName, tool.IsDangerous, detail); !allowed {
 		fmt.Printf("\033[31m⛔ Security Guard Blocked Tool [%s]: %v\033[0m\n", toolName, err)
 		return fmt.Sprintf("Error: Execution of tool '%s' was blocked by security policy.", toolName)
 	}

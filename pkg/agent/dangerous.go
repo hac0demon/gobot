@@ -197,22 +197,26 @@ func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
 func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, detail string) (bool, string) {
 	truncatedDetail := TruncateString(detail, 140)
 
-	// Static safeguard checks for terminal execution
+	needsPrompt := false
+	var safeguardReason string
+
+	// 1. Static safeguard validation for terminal execution
 	if toolName == "run_terminal_command" || toolName == "shell_exec" {
 		if isSafe, reason := s.ValidateCommand(detail); !isSafe {
-			return false, fmt.Sprintf("Safeguard Blocked: %s", reason)
+			safeguardReason = reason
+			needsPrompt = true // Force user intervention instead of hard-blocking
 		}
 	}
 
-	// 1. ALWAYS AUTO-APPROVE READ-ONLY COMMANDS IN AUTO, ACCEPT EDITS, & PLAN MODES
-	if (toolName == "run_terminal_command" || toolName == "shell_exec" || (strings.HasPrefix(toolName, "git_") && toolName != "git_commit")) && IsSafeReadCommand(detail) {
+	// 2. ALWAYS AUTO-APPROVE READ-ONLY COMMANDS (if no safeguard triggered)
+	if !needsPrompt && (toolName == "run_terminal_command" || toolName == "shell_exec" || (strings.HasPrefix(toolName, "git_") && toolName != "git_commit")) && IsSafeReadCommand(detail) {
 		if s.mode == ModeAuto || s.mode == ModeAcceptEdits || s.mode == ModePlan {
 			fmt.Printf("\033[33m%s Auto-authorizing read-only command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
 			return true, ""
 		}
 	}
 
-	// 2. Check Whitelist Caches (by exact detail string, base executable, or tool name)
+	// 3. Check Whitelist Caches (Bypass prompt if previously allowed by user)
 	cacheKey := fmt.Sprintf("%s:%s", toolName, detail)
 	baseKey := fmt.Sprintf("%s:%s", toolName, ExtractBaseExecutable(detail))
 
@@ -223,31 +227,22 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 		return true, ""
 	}
 
-	needsPrompt := false
-
+	// 4. Mode-based prompt routing
 	switch s.mode {
 	case ModeAuto:
 		if isDangerous || toolName == "run_terminal_command" || toolName == "shell_exec" {
 			needsPrompt = true
-		} else {
-			fmt.Printf("\033[33m%s Auto-authorizing execution of '%s' [%s]\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
-			return true, ""
 		}
 
 	case ModeAcceptEdits:
 		if toolName == "run_terminal_command" || toolName == "shell_exec" {
 			needsPrompt = true
-		} else {
-			fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s]\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
-			return true, ""
 		}
 
 	case ModePlan:
 		if isDangerous || toolName == "modify_file_regex" || toolName == "code_editor" || toolName == "shell_exec" {
 			fmt.Printf("\033[31m🔍 [PLAN MODE] Mutative tool '%s' blocked in Read-Only mode.\033[0m\n", toolName)
-			needsPrompt = true
-		} else {
-			return true, ""
+			return false, "Blocked in Read-Only (PLAN) mode."
 		}
 
 	case ModeManual:
@@ -258,11 +253,14 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 		return true, ""
 	}
 
-	// Interactive 4-Option Prompt
+	// 5. Interactive 4-Option Prompt with Safeguard Notice
 	fmt.Printf("\n\033[31m⚠️  PERMISSION REQUESTED [%s]\033[0m\n", s.mode.String())
 	fmt.Printf("   Tool:   \033[1m%s\033[0m\n", toolName)
 	if detail != "" {
 		fmt.Printf("   Detail: \033[36m%s\033[0m\n", truncatedDetail)
+	}
+	if safeguardReason != "" {
+		fmt.Printf("   \033[33mNotice: %s\033[0m\n", safeguardReason)
 	}
 	fmt.Println("   1. Allow in this session (default)")
 	fmt.Println("   2. Allow for this project (remember)")

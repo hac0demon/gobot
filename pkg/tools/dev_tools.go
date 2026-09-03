@@ -117,29 +117,52 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 func (t *BatchWriteFilesTool) Name() string      { return "batch_write_files" }
 func (t *BatchWriteFilesTool) IsDangerous() bool { return true }
 
-func (t *BatchWriteFilesTool) Definition() ToolDefinition {
-	return ToolDefinition{
-		Type: "function",
-		Function: FunctionDef{
-			Name:        t.Name(),
-			Description: "Create or overwrite multiple files in a single turn.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"files": {
-						"type": "array",
-						"items": {
-							"type": "object",
-							"properties": {
-								"filepath": {"type": "string"},
-								"content": {"type": "string"}
-							},
-							"required": ["filepath", "content"]
+type FileWriteTools struct{}
+
+func (f *FileWriteTools) IsDangerous(toolName string) bool {
+	return true // Both write operations require authorization
+}
+
+func (f *FileWriteTools) Definitions() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Type: "function",
+			Function: FunctionDef{
+				Name:        "write_file",
+				Description: "Write or overwrite a single file.",
+				Parameters: json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"path": {"type": "string"},
+						"content": {"type": "string"}
+					},
+					"required": ["path", "content"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: FunctionDef{
+				Name:        "batch_write_files",
+				Description: "Create or overwrite multiple files in a single turn.",
+				Parameters: json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"files": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"filepath": {"type": "string"},
+									"content": {"type": "string"}
+								},
+								"required": ["filepath", "content"]
+							}
 						}
-					}
-				},
-				"required": ["files"]
-			}`),
+					},
+					"required": ["files"]
+				}`),
+			},
 		},
 	}
 }
@@ -209,57 +232,161 @@ func SanitizeJSONRawArgs(input string) string {
 	return buf.String()
 }
 
-// ParseBatchWriteArgs extracts files flexibly across wrapper, array, and single-object payloads
-func ParseBatchWriteArgs(rawArgs json.RawMessage) ([]FilePayload, error) {
-	sanitized := []byte(SanitizeJSONRawArgs(string(rawArgs)))
+// UnmarshalJSON normalizes key aliases ("path" -> "filepath", "text" -> "content")
+func (f *FilePayload) UnmarshalJSON(data []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for k, v := range raw {
+		str, ok := v.(string)
+		if !ok {
+			continue
+		}
+		norm := strings.ToLower(strings.ReplaceAll(k, "_", ""))
+		switch norm {
+		case "filepath", "path", "filename", "file", "target":
+			f.Filepath = str
+		case "content", "text", "body", "code":
+			f.Content = str
+		}
+	}
+	return nil
+}
 
-	// 1. Standard: {"files": [{"filepath": "...", "content": "..."}]}
+func extractSingleFilePayload(raw string) (*FilePayload, []string) {
+	var trace []string
+	cleaned := strings.ReplaceAll(raw, `<|"|>`, `"`)
+	cleaned = strings.TrimSpace(cleaned)
+
+	trace = append(trace, fmt.Sprintf("Cleaned raw payload length: %d chars", len(cleaned)))
+
+	// 1. Locate filepath / path property anywhere in the payload
+	pathRegex := regexp.MustCompile(`(?i)"?(?:filepath|path|filename|target)"?\s*[:=]\s*["']?([^"'\r\n,}]+)["']?`)
+	pathMatches := pathRegex.FindStringSubmatchIndex(cleaned)
+
+	if len(pathMatches) < 4 {
+		trace = append(trace, "❌ Path regex failed: could not locate filepath/path key pattern")
+		return nil, trace
+	}
+
+	pathStart := pathMatches[0]
+	pathEnd := pathMatches[1]
+	pathVal := strings.TrimSpace(cleaned[pathMatches[2]:pathMatches[3]])
+	pathVal = strings.Trim(pathVal, `"'`)
+
+	if pathVal == "" {
+		trace = append(trace, "❌ Path extraction failed: matched path key but value was empty")
+		return nil, trace
+	}
+
+	trace = append(trace, fmt.Sprintf("✔ Extracted path: %q (bounds: %d..%d)", pathVal, pathStart, pathEnd))
+
+	// 2. Extract script content relative to path location
+	var content string
+	contentKeyRegex := regexp.MustCompile(`(?i)"?(?:content|body|code|text)"?\s*[:=]\s*"?`)
+	contentKeyMatches := contentKeyRegex.FindStringIndex(cleaned)
+
+	if contentKeyMatches != nil {
+		contentStart := contentKeyMatches[1]
+		if contentStart < pathStart {
+			content = cleaned[contentStart:pathStart]
+		} else {
+			content = cleaned[pathEnd:]
+		}
+	} else {
+		// Keyless content layout: entire prefix before path parameter is script content
+		if pathStart > 0 {
+			content = cleaned[:pathStart]
+		} else {
+			content = cleaned[pathEnd:]
+		}
+	}
+
+	// 3. Strip outer JSON structural brackets/commas
+	content = strings.TrimSpace(content)
+	content = regexp.MustCompile(`(?s)^[\{\["'\s:,]+`).ReplaceAllString(content, "")
+	content = regexp.MustCompile(`(?s)[\}\]"'\s,]+$`).ReplaceAllString(content, "")
+
+	// 4. Restore standard escape sequences
+	content = strings.ReplaceAll(content, `\n`, "\n")
+	content = strings.ReplaceAll(content, `\t`, "\t")
+	content = strings.ReplaceAll(content, `\r`, "\r")
+	content = strings.ReplaceAll(content, `\"`, `"`)
+	content = strings.ReplaceAll(content, `\\`, `\`)
+
+	trace = append(trace, fmt.Sprintf("✔ Processed content payload (%d chars)", len(content)))
+
+	return &FilePayload{
+		Filepath: pathVal,
+		Content:  content,
+	}, trace
+}
+
+func ParseBatchWriteArgs(rawArgs json.RawMessage) ([]FilePayload, error) {
+	rawStr := string(rawArgs)
+	var diagnostics []string
+
+	// 1. Standard Unmarshal Attempts
 	var wrapper struct {
 		Files []FilePayload `json:"files"`
 	}
-	if err := json.Unmarshal(sanitized, &wrapper); err == nil && len(wrapper.Files) > 0 {
+	if err := json.Unmarshal(rawArgs, &wrapper); err == nil && len(wrapper.Files) > 0 {
 		return wrapper.Files, nil
 	}
 
-	// 2. Array-wrapped object: [{"files": [...]}]
-	var arrWrapper []struct {
-		Files []FilePayload `json:"files"`
-	}
-	if err := json.Unmarshal(sanitized, &arrWrapper); err == nil && len(arrWrapper) > 0 && len(arrWrapper[0].Files) > 0 {
-		return arrWrapper[0].Files, nil
-	}
-
-	// 3. Direct array: [{"filepath": "...", "content": "..."}]
-	var directArr []FilePayload
-	if err := json.Unmarshal(sanitized, &directArr); err == nil && len(directArr) > 0 {
-		return directArr, nil
-	}
-
-	// 4. Single payload: {"filepath": "...", "content": "..."}
 	var single FilePayload
-	if err := json.Unmarshal(sanitized, &single); err == nil && (single.Filepath != "") {
+	if err := json.Unmarshal(rawArgs, &single); err == nil && single.Filepath != "" && strings.TrimSpace(single.Content) != "" {
 		return []FilePayload{single}, nil
 	}
 
-	return nil, fmt.Errorf("invalid or unparseable batch_write_files JSON payload")
-}
-
-func (t *BatchWriteFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-	files, err := ParseBatchWriteArgs(rawArgs)
-	if err != nil {
-		return "", fmt.Errorf("failed to parse batch_write_files args: %w", err)
+	// 2. Fallback Structural Extraction with Debug Trace
+	payload, traceLogs := extractSingleFilePayload(rawStr)
+	if payload != nil && payload.Filepath != "" && strings.TrimSpace(payload.Content) != "" {
+		return []FilePayload{*payload}, nil
 	}
 
+	diagnostics = append(diagnostics, "Fallback extractor trace:")
+	for _, log := range traceLogs {
+		diagnostics = append(diagnostics, "  └─ "+log)
+	}
+
+	payloadSnippet := rawStr
+	if len(payloadSnippet) > 250 {
+		payloadSnippet = payloadSnippet[:250] + "... [TRUNCATED]"
+	}
+
+	return nil, fmt.Errorf(
+		"JSON parsing failed across all strategies\n"+
+			"  ┌─ Payload Snippet: %s\n"+
+			"  └─ Diagnostic Failures:\n     • %s",
+		payloadSnippet,
+		strings.Join(diagnostics, "\n     • "),
+	)
+}
+
+func execute(ctx context.Context, files []FilePayload) (string, error) {
+
 	var results []string
+	var hasError bool
+
 	for _, f := range files {
 		targetPath := f.Filepath
 		if targetPath == "" {
 			continue
 		}
 
+		// Reject empty content payloads to prevent 0-byte file creation
+		if strings.TrimSpace(f.Content) == "" {
+			results = append(results, fmt.Sprintf("❌ %s: Error - 'content' argument is empty or missing. You must provide the full file contents in the 'content' field.", targetPath))
+			hasError = true
+			continue
+		}
+
 		_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
 		if err := os.WriteFile(targetPath, []byte(f.Content), 0644); err != nil {
 			results = append(results, fmt.Sprintf("❌ %s: %v", targetPath, err))
+			hasError = true
 		} else {
 			results = append(results, fmt.Sprintf("✔ %s (%d bytes)", targetPath, len(f.Content)))
 		}
@@ -269,5 +396,24 @@ func (t *BatchWriteFilesTool) Execute(ctx context.Context, rawArgs json.RawMessa
 		return "Error: No valid file entries provided.", nil
 	}
 
+	// If content was missing, inform the agent so it retries with complete arguments
+	if hasError {
+		return fmt.Sprintf("Tool Execution Warning:\n%s\n\nPlease re-run batch_write_files with non-empty content.", strings.Join(results, "\n")), nil
+	}
+
 	return strings.Join(results, "\n"), nil
+}
+
+func (f *FileWriteTools) ExecuteTool(ctx context.Context, toolName string, rawArgs json.RawMessage) (string, error) {
+	switch toolName {
+	case "write_file", "batch_write_files":
+		files, err := ParseBatchWriteArgs(rawArgs)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse %s arguments: %w", toolName, err)
+		}
+		return execute(ctx, files) // Fixed: Changed 'Execute' to 'executeWriteFiles'
+
+	default:
+		return "", fmt.Errorf("unknown tool name: %s", toolName)
+	}
 }

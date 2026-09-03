@@ -288,25 +288,34 @@ func GetToolCallSignature(toolCalls []types.ToolCall) string {
 	return strings.Join(sigs, "|")
 }
 
+// RepairToolCallArguments performs lightweight token cleanup without slicing or truncating content
 func RepairToolCallArguments(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "{}" {
 		return "{}"
 	}
 
+	// 1. Remove Gemma pseudo-tokens and tool tags
 	raw = strings.ReplaceAll(raw, `<|"|>,content:<|"|>`, `","content":"`)
 	raw = strings.ReplaceAll(raw, `<|"|>`, `"`)
 	raw = regexp.MustCompile(`<\|?tool_call\|?>`).ReplaceAllString(raw, "")
 	raw = strings.TrimSpace(raw)
 
-	unquotedKeyRe := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
-	raw = unquotedKeyRe.ReplaceAllString(raw, `$1"$2":`)
-
+	// Quick check: Return immediately if valid JSON
 	var testObj map[string]interface{}
 	if json.Unmarshal([]byte(raw), &testObj) == nil {
 		return raw
 	}
 
+	// 2. Quote unquoted JSON keys (e.g., path: -> "path":)
+	unquotedKeyRe := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
+	raw = unquotedKeyRe.ReplaceAllString(raw, `$1"$2":`)
+
+	if json.Unmarshal([]byte(raw), &testObj) == nil {
+		return raw
+	}
+
+	// 3. Fix invalid single backslashes
 	var sbEscapes strings.Builder
 	runes := []rune(raw)
 	n := len(runes)
@@ -324,61 +333,9 @@ func RepairToolCallArguments(raw string) string {
 			sbEscapes.WriteRune(runes[i])
 		}
 	}
-	raw = sbEscapes.String()
 
-	if json.Unmarshal([]byte(raw), &testObj) == nil {
-		return raw
-	}
-
-	keyHeaderRe := regexp.MustCompile(`(?:^\{|\,)\s*"([a-zA-Z0-9_]+)"\s*:\s*"`)
-	indices := keyHeaderRe.FindAllStringIndex(raw, -1)
-
-	if len(indices) > 0 {
-		var sb strings.Builder
-		sb.WriteString("{")
-
-		for i := 0; i < len(indices); i++ {
-			match := keyHeaderRe.FindStringSubmatch(raw[indices[i][0]:indices[i][1]])
-			keyName := match[1]
-
-			valStart := indices[i][1]
-			var valEnd int
-
-			if i+1 < len(indices) {
-				valEnd = indices[i+1][0]
-				valSegment := raw[valStart:valEnd]
-				valSegment = strings.TrimSuffix(strings.TrimSpace(valSegment), ",")
-				valSegment = strings.TrimSuffix(strings.TrimSpace(valSegment), `"`)
-
-				sb.WriteString(fmt.Sprintf(`"%s":"`, keyName))
-				valClean := strings.ReplaceAll(valSegment, `\"`, `"`)
-				valFixed := strings.ReplaceAll(valClean, `"`, `\"`)
-				sb.WriteString(valFixed)
-				sb.WriteString(`",`)
-			} else {
-				valEnd = strings.LastIndex(raw, "}")
-				if valEnd == -1 || valEnd <= valStart {
-					valEnd = len(raw)
-				}
-				valSegment := raw[valStart:valEnd]
-				valSegment = strings.TrimSuffix(strings.TrimSpace(valSegment), `"`)
-
-				sb.WriteString(fmt.Sprintf(`"%s":"`, keyName))
-				valClean := strings.ReplaceAll(valSegment, `\"`, `"`)
-				valFixed := strings.ReplaceAll(valClean, `"`, `\"`)
-				sb.WriteString(valFixed)
-				sb.WriteString(`"`)
-			}
-		}
-		sb.WriteString("}")
-
-		repaired := sb.String()
-		if json.Unmarshal([]byte(repaired), &testObj) == nil {
-			return repaired
-		}
-	}
-
-	return raw
+	// Return raw string intact so downstream parsers receive the complete tail (path key)
+	return sbEscapes.String()
 }
 
 func ParseFallbackToolCalls(msg *types.Message) {
@@ -523,10 +480,23 @@ func ParseFallbackToolCalls(msg *types.Message) {
 		return
 	}
 
-	re := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?([\w:-]+)\s*\{(.*?)\}(?:<\|tool_call\|?>)?`)
+	// Updated greedy regex capturing through internal function braces up to the trailing tag or final brace
+	re := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?([\w:-]+)\s*(\{.*)(?:<\|tool_call\|?>|$)`)
 	matches := re.FindStringSubmatch(msg.Content)
 	if len(matches) >= 3 {
 		toolName := matches[1]
+		rawJsonArgs := matches[2]
+
+		// Strip trailing tool call marker if present
+		if idx := strings.Index(rawJsonArgs, "<|tool_call|>"); idx != -1 {
+			rawJsonArgs = rawJsonArgs[:idx]
+		}
+
+		// Locate last brace to preserve full payload bounded by external JSON JSON object braces
+		rawJsonArgs = strings.TrimSpace(rawJsonArgs)
+		if lastBrace := strings.LastIndex(rawJsonArgs, "}"); lastBrace != -1 {
+			rawJsonArgs = rawJsonArgs[:lastBrace+1]
+		}
 
 		if idx := strings.Index(toolName, ":"); idx != -1 {
 			toolName = toolName[idx+1:]
@@ -551,7 +521,7 @@ func ParseFallbackToolCalls(msg *types.Message) {
 			toolName = "code_editor"
 		}
 
-		rawJsonArgs := strings.ReplaceAll(matches[2], `<|"|>`, `"`)
+		rawJsonArgs = strings.ReplaceAll(rawJsonArgs, `<|"|>`, `"`)
 		if !strings.HasPrefix(rawJsonArgs, "{") {
 			rawJsonArgs = "{" + rawJsonArgs + "}"
 		}

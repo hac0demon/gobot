@@ -5,7 +5,7 @@ func RegisterDefaultTools(r *Registry) {
 	r.Register(&RunTerminalCommandTool{})
 	r.Register(&ReadLocalFileTool{})
 	r.Register(&ReadFilesBatchTool{})
-	r.Register(&BatchWriteFilesTool{})
+	r.RegisterMulti(&FileWriteTools{})
 	r.Register(&FindFilesTool{})
 	r.Register(&SearchGrepTool{})
 	r.Register(&ASTSearchTool{})

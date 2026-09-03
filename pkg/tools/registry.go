@@ -7,36 +7,69 @@ import (
 )
 
 type Registry struct {
-	tools map[string]Tool
+	entries     map[string]ToolEntry
+	definitions []ToolDefinition
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		tools: make(map[string]Tool),
+		entries: make(map[string]ToolEntry),
 	}
 }
 
+// Register adds a standard single-definition tool
 func (r *Registry) Register(t Tool) {
-	r.tools[t.Name()] = t
+	def := t.Definition()
+	name := def.Function.Name
+	if name == "" {
+		name = t.Name()
+	}
+
+	entry := ToolEntry{
+		Definition:  def,
+		IsDangerous: t.IsDangerous(),
+		Execute: func(ctx context.Context, _ string, rawArgs json.RawMessage) (string, error) {
+			return t.Execute(ctx, rawArgs)
+		},
+	}
+
+	r.entries[name] = entry
+	r.definitions = append(r.definitions, def)
 }
 
-func (r *Registry) Get(name string) (Tool, bool) {
-	t, ok := r.tools[name]
-	return t, ok
+// RegisterMulti registers all definitions exported by a MultiTool implementation
+func (r *Registry) RegisterMulti(mt MultiTool) {
+	for _, def := range mt.Definitions() {
+		name := def.Function.Name
+		entry := ToolEntry{
+			Definition:  def,
+			IsDangerous: mt.IsDangerous(name),
+			Execute: func(ctx context.Context, toolName string, rawArgs json.RawMessage) (string, error) {
+				return mt.ExecuteTool(ctx, toolName, rawArgs)
+			},
+		}
+
+		r.entries[name] = entry
+		r.definitions = append(r.definitions, def)
+	}
+}
+
+func (r *Registry) Get(name string) *ToolEntry {
+	if entry, ok := r.entries[name]; ok {
+		return &entry
+	}
+	return nil
 }
 
 func (r *Registry) GetDefinitions() []ToolDefinition {
-	defs := make([]ToolDefinition, 0, len(r.tools))
-	for _, t := range r.tools {
-		defs = append(defs, t.Definition())
-	}
-	return defs
+	return r.definitions
 }
 
 func (r *Registry) Execute(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
-	t, ok := r.Get(name)
-	if !ok {
+	t := r.Get(name)
+	if t == nil {
 		return "", fmt.Errorf("tool '%s' is not registered", name)
 	}
-	return t.Execute(ctx, rawArgs)
+	// Pass 'name' as the second argument to match func(ctx, name, rawArgs)
+	return t.Execute(ctx, name, rawArgs)
 }

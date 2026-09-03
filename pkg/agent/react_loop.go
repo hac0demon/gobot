@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"gobot/pkg/types"
 	"regexp"
@@ -160,6 +161,32 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		ParseFallbackToolCalls(&assistantMsg)
 	}
 
+	// --- NEW: MLX / LM STUDIO TRUNCATION RECOVERY ---
+	// If MLX split the payload at an internal Bash brace '}', it dumps the missing tail into Content
+	if len(assistantMsg.ToolCalls) > 0 && assistantMsg.Content != "" {
+		for i := range assistantMsg.ToolCalls {
+			tc := &assistantMsg.ToolCalls[i]
+			var testObj map[string]any
+
+			// If JSON is broken, it was sliced early by the MLX server
+			if err := json.Unmarshal([]byte(tc.Function.Arguments), &testObj); err != nil {
+				tail := assistantMsg.Content
+
+				// Strip lingering channel/thought tags MLX leaked into the tail
+				tail = strings.ReplaceAll(tail, "<|channel>thought", "")
+				tail = strings.ReplaceAll(tail, "<channel|>", "")
+
+				// Stitch the payload back together
+				tc.Function.Arguments += tail
+
+				// Clear content to stop terminal spam
+				assistantMsg.Content = ""
+				break
+			}
+		}
+	}
+	// ------------------------------------------------
+
 	// 2. Output turn header with context usage stats
 	if assistantMsg.Content != "" {
 		fmt.Printf("\n%s \033[1mGoBot [%s]\033[0m %s: %s\n",
@@ -201,7 +228,6 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		for _, tc := range assistantMsg.ToolCalls {
 			sig := toolCallSignature(tc)
 
-			// Check if identical tool call occurred in the immediately preceding message
 			if isDuplicateToolCall(*lctx.Messages, sig) {
 				duplicateErr := fmt.Sprintf(
 					"SYSTEM ERROR: Duplicate call to '%s' with parameters '%s' blocked. "+
@@ -211,7 +237,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 				)
 				*lctx.Messages = append(*lctx.Messages, types.Message{
 					Role:       "tool",
-					Name:       tc.Function.Name, // Explicitly set function name
+					Name:       tc.Function.Name,
 					Content:    duplicateErr,
 					ToolCallID: tc.ID,
 				})
