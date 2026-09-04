@@ -42,9 +42,13 @@ func (t *FindFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 		Pattern string `json:"pattern"`
 		Path    string `json:"path"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return "", fmt.Errorf("invalid arguments: %w", err)
+	// Sanitize raw arguments to fix unescaped newlines and quotes before unmarshaling
+	sanitized := []byte(SanitizeJSONRawArgs(string(rawArgs)))
+
+	if err := json.Unmarshal(sanitized, &args); err != nil {
+		return "", fmt.Errorf("failed to parse find_files arguments: %w", err)
 	}
+
 	if args.Path == "" {
 		args.Path = "."
 	}

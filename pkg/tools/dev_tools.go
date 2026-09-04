@@ -58,15 +58,19 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 		StartLine   int    `json:"start_line"`
 		EndLine     int    `json:"end_line"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return "", err
+
+	// Sanitize raw arguments to fix unescaped newlines and quotes before unmarshaling
+	sanitized := []byte(SanitizeJSONRawArgs(string(rawArgs)))
+
+	if err := json.Unmarshal(sanitized, &args); err != nil {
+		return "", fmt.Errorf("failed to parse code_editor arguments: %w", err)
 	}
 
 	switch strings.ToLower(args.Action) {
 	case "read":
 		data, err := os.ReadFile(args.Filepath)
 		if err != nil {
-			return fmt.Sprintf("Error reading file: %v", err), nil
+			return "", fmt.Errorf("error reading file: %w", err)
 		}
 		lines := strings.Split(string(data), "\n")
 		if args.StartLine > 0 || args.EndLine > 0 {
@@ -79,7 +83,7 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 				end = len(lines)
 			}
 			if start >= len(lines) {
-				return "Start line exceeds file length.", nil
+				return "", fmt.Errorf("start line %d exceeds file length of %d lines", args.StartLine, len(lines))
 			}
 			return strings.Join(lines[start:end], "\n"), nil
 		}
@@ -87,30 +91,38 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 
 	case "write":
 		if err := os.WriteFile(args.Filepath, []byte(args.Content), 0644); err != nil {
-			return fmt.Sprintf("Error writing file: %v", err), nil
+			return "", fmt.Errorf("error writing file: %w", err)
 		}
+		fmt.Printf("\033[32m✔ [code_editor] Overwrote '%s' (%d bytes)\033[0m\n", args.Filepath, len(args.Content))
 		return fmt.Sprintf("Successfully wrote %d bytes to '%s'.", len(args.Content), args.Filepath), nil
 
 	case "replace_chunk":
 		if args.TargetChunk == "" {
-			return "Error: 'target_chunk' parameter is required for replace_chunk action.", nil
+			return "", fmt.Errorf("'target_chunk' parameter is required for replace_chunk action")
 		}
 		data, err := os.ReadFile(args.Filepath)
 		if err != nil {
-			return fmt.Sprintf("Error reading file: %v", err), nil
+			return "", fmt.Errorf("error reading file: %w", err)
 		}
-		fileStr := string(data)
-		if !strings.Contains(fileStr, args.TargetChunk) {
-			return "Error: Specified 'target_chunk' was not found in file.", nil
+
+		// Normalize line endings to prevent OS-level mismatch failures
+		fileStr := strings.ReplaceAll(string(data), "\r\n", "\n")
+		targetChunk := strings.ReplaceAll(args.TargetChunk, "\r\n", "\n")
+
+		if !strings.Contains(fileStr, targetChunk) {
+			return "", fmt.Errorf("specified 'target_chunk' was not found in '%s'. Ensure indentation, line breaks, and spacing match exactly", args.Filepath)
 		}
-		updated := strings.Replace(fileStr, args.TargetChunk, args.Content, 1)
+
+		updated := strings.Replace(fileStr, targetChunk, args.Content, 1)
 		if err := os.WriteFile(args.Filepath, []byte(updated), 0644); err != nil {
-			return fmt.Sprintf("Error updating file: %v", err), nil
+			return "", fmt.Errorf("error updating file: %w", err)
 		}
+
+		fmt.Printf("\033[32m✔ [code_editor] Replaced chunk in '%s'\033[0m\n", args.Filepath)
 		return fmt.Sprintf("Successfully replaced target chunk inside '%s'.", args.Filepath), nil
 
 	default:
-		return fmt.Sprintf("Unknown code_editor action '%s'.", args.Action), nil
+		return "", fmt.Errorf("unknown code_editor action '%s'", args.Action)
 	}
 }
 
