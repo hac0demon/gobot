@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"gobot/pkg/types"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -155,7 +154,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 
 	assistantMsg := chatResp.Choices[0].Message
-	assistantMsg.Content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(assistantMsg.Content, ""))
+	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
 
 	if len(assistantMsg.ToolCalls) == 0 && strings.Contains(assistantMsg.Content, "<|tool_call|>") {
 		ParseFallbackToolCalls(&assistantMsg)

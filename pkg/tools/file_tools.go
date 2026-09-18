@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gobot/pkg/rules"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,7 +12,15 @@ import (
 )
 
 // --- Read File Tool ---
-type ReadLocalFileTool struct{}
+type ReadLocalFileTool struct {
+	RuleReg *rules.Registry
+}
+
+func NewReadLocalFileTool(ruleReg *rules.Registry) *ReadLocalFileTool {
+	return &ReadLocalFileTool{
+		RuleReg: ruleReg,
+	}
+}
 
 func (t *ReadLocalFileTool) Name() string      { return "read_local_file" }
 func (t *ReadLocalFileTool) IsDangerous() bool { return false }
@@ -112,7 +121,6 @@ func (t *ReadLocalFileTool) Execute(ctx context.Context, rawArgs json.RawMessage
 					name := entry.Name()
 					lowerName := strings.ToLower(name)
 
-					// Fuzzy match substring overlap (e.g., commandllne.md vs commandline.md)
 					if strings.Contains(lowerName, "command") || strings.Contains(targetBase, "command") ||
 						(len(targetBase) >= 4 && strings.Contains(lowerName, targetBase[:4])) {
 						suggestions = append(suggestions, filepath.Join(dir, name))
@@ -129,7 +137,16 @@ func (t *ReadLocalFileTool) Execute(ctx context.Context, rawArgs json.RawMessage
 		return fmt.Sprintf("Error reading file '%s': %v", cleanPath, err), nil
 	}
 
-	return string(data), nil
+	fileContent := string(data)
+
+	// 2. Inject On-Demand (JIT) Path-Scoped Rules if present
+	if t.RuleReg != nil {
+		if matchedRules := t.RuleReg.GetMatchingRules(cleanPath); matchedRules != "" {
+			fileContent += matchedRules
+		}
+	}
+
+	return fileContent, nil
 }
 
 // --- Modify File Regex Tool ---

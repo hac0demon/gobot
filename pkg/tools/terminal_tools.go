@@ -45,7 +45,13 @@ func (t *RunTerminalCommandTool) Execute(ctx context.Context, rawArgs json.RawMe
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 
-	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	timeout := 60 * time.Second
+	cmdLower := strings.ToLower(args.Command)
+	if strings.Contains(cmdLower, "bazel") || strings.Contains(cmdLower, "go build") || strings.Contains(cmdLower, "make") || strings.Contains(cmdLower, "npm") {
+		timeout = 300 * time.Second
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)

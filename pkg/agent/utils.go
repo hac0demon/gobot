@@ -220,6 +220,10 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 			if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
 				return nil, fmt.Errorf("failed to decode response: %v", err)
 			}
+			// Clean control tokens on all incoming choices
+			for i := range chatResp.Choices {
+				chatResp.Choices[i].Message.Content = CleanModelResponseContent(chatResp.Choices[i].Message.Content)
+			}
 			return &chatResp, nil
 		}
 
@@ -855,4 +859,16 @@ func SwitchModel(lctx *LoopContext, newModelID string) {
 	if lctx.CtxManager != nil {
 		lctx.CtxManager.SetMaxTokens(ctxLen)
 	}
+}
+
+// CleanModelResponseContent scrubs Gemma 4 / Qwen control tokens from assistant messages
+func CleanModelResponseContent(content string) string {
+	if content == "" {
+		return ""
+	}
+	content = regexp.MustCompile(`(?s)<\|?channel\|?>?thought`).ReplaceAllString(content, "")
+	content = regexp.MustCompile(`(?s)<\|?channel\|?>`).ReplaceAllString(content, "")
+	content = regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, "")
+	content = regexp.MustCompile(`(?m)^\s*thought\s*\n?`).ReplaceAllString(content, "")
+	return strings.TrimSpace(content)
 }

@@ -17,6 +17,7 @@ import (
 	"gobot/pkg/experience"
 	"gobot/pkg/mcp"
 	"gobot/pkg/prompts"
+	"gobot/pkg/rules"
 	"gobot/pkg/skills"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
@@ -111,6 +112,9 @@ func main() {
 	tools.RegisterGitTools(registry)
 	registry.Register(experience.NewTool(expStore))
 
+	ruleRegistry := rules.NewRegistry()
+	registry.Register(&tools.ReadLocalFileTool{RuleReg: ruleRegistry})
+
 	mcpCount := mcpManager.LoadAndRegisterConnectors(registry, enabledMCPs)
 	if mcpCount > 0 {
 		fmt.Printf("\033[32m✔ Loaded %d external MCP tools\033[0m\n", mcpCount)
@@ -138,14 +142,18 @@ func main() {
 	nestedPromptsContext := promptManager.DiscoverNestedPrompts()
 	skillsContext := skillsLoader.BuildSkillsContext(discoveredSkills)
 
-	// Ensure system message is initialized early
+	dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
+	if err != nil {
+		dynamicSystemPrompt = "You are an autonomous local developer agent."
+	}
+	fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext
+
+	// Ensure system message is initialized or refreshed with current environment rules
 	if len(messages) == 0 {
-		dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
-		if err != nil {
-			dynamicSystemPrompt = "You are an autonomous local developer agent."
-		}
-		fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext
 		messages = append(messages, types.Message{Role: "system", Content: fullSystemContent})
+	} else {
+		// Update system prompt for resumed session without losing user/assistant turn history
+		messages[0] = types.Message{Role: "system", Content: fullSystemContent}
 	}
 
 	// Pre-warm model synchronously so cold load completes BEFORE prompt input

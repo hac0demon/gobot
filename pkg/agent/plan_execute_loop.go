@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"gobot/pkg/acp"
 	"gobot/pkg/types"
-	"regexp"
 	"strings"
 )
 
@@ -120,7 +119,10 @@ Return ONLY a valid JSON object matching this schema:
   ]
 }`, planDirective, lastUserMsg)
 
-	planMessages := []types.Message{{Role: "user", Content: plannerPrompt}}
+	// Preserve entire session history so planner sees prior turns and context
+	planMessages := make([]types.Message, len(*lctx.Messages))
+	copy(planMessages, *lctx.Messages)
+	planMessages[len(planMessages)-1] = types.Message{Role: "user", Content: plannerPrompt}
 
 	maxTokens, err := CalculateDynamicMaxTokens(planMessages, nil, lctx.MaxContextLength, 2048)
 	if err != nil {
@@ -141,8 +143,7 @@ Return ONLY a valid JSON object matching this schema:
 		return nil, fmt.Errorf("planner failed or returned empty response: %v", err)
 	}
 
-	content := chatResp.Choices[0].Message.Content
-	content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, ""))
+	content := CleanModelResponseContent(chatResp.Choices[0].Message.Content)
 	content = strings.TrimPrefix(content, "```json")
 	content = strings.TrimPrefix(content, "```")
 	content = strings.TrimSuffix(content, "```")
@@ -197,7 +198,7 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 
 	assistantMsg := chatResp.Choices[0].Message
-	assistantMsg.Content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(assistantMsg.Content, ""))
+	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
 
 	if len(assistantMsg.ToolCalls) == 0 && strings.Contains(assistantMsg.Content, "<|tool_call|>") {
 		ParseFallbackToolCalls(&assistantMsg)
@@ -235,7 +236,10 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
   "steps": ["Revised step 1", "Revised step 2"]
 }`, originalTask, steps[:currentIdx], steps[currentIdx])
 
-	replanMessages := []types.Message{{Role: "user", Content: replanPrompt}}
+	// Preserve session context during replan
+	replanMessages := make([]types.Message, len(*lctx.Messages))
+	copy(replanMessages, *lctx.Messages)
+	replanMessages = append(replanMessages, types.Message{Role: "user", Content: replanPrompt})
 
 	maxTokens, err := CalculateDynamicMaxTokens(replanMessages, nil, lctx.MaxContextLength, 2048)
 	if err != nil {
@@ -257,8 +261,7 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
 		return nil, fmt.Errorf("failed to decode replan response")
 	}
 
-	content := chatResp.Choices[0].Message.Content
-	content = strings.TrimSpace(regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, ""))
+	content := CleanModelResponseContent(chatResp.Choices[0].Message.Content)
 	content = strings.TrimPrefix(content, "```json")
 	content = strings.TrimPrefix(content, "```")
 	content = strings.TrimSuffix(content, "```")

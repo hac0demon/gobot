@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"gobot/pkg/agent"
 	"gobot/pkg/config"
 	"gobot/pkg/types"
 	"regexp"
@@ -77,10 +78,7 @@ Respond STRICTLY with valid JSON in this exact structure:
 		return RouterResult{Route: RouteDefault, Reason: "Router request failed fallback"}
 	}
 
-	content := strings.TrimSpace(chatResp.Choices[0].Message.Content)
-
-	thinkRegex := regexp.MustCompile(`(?s)<think>.*?</think>`)
-	content = strings.TrimSpace(thinkRegex.ReplaceAllString(content, ""))
+	content := agent.CleanModelResponseContent(chatResp.Choices[0].Message.Content)
 
 	if strings.HasPrefix(content, "```") {
 		content = regexp.MustCompile("(?s)```(?:json)?\n?(.*?)\n?```").ReplaceAllString(content, "$1")

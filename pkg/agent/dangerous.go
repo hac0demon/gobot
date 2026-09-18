@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 type OperatingMode int
@@ -63,6 +66,29 @@ type SecurityGuard struct {
 	sessionAllowed map[string]bool
 	projectAllowed map[string]bool
 	whitelistFile  string
+}
+
+func drainStdin() {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return
+	}
+
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
+		return
+	}
+	_, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags|unix.O_NONBLOCK)
+
+	var buf [1024]byte
+	for {
+		_, err := os.Stdin.Read(buf[:])
+		if err != nil {
+			break
+		}
+	}
+
+	_, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags)
 }
 
 func NewSecurityGuard() *SecurityGuard {
@@ -300,6 +326,9 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	if !needsPrompt {
 		return true, ""
 	}
+
+	// Flush stdin to prevent auto-selecting Choice 1 from trailing newlines
+	drainStdin()
 
 	// 5. Interactive 4-Option Prompt with Safeguard Notice
 	fmt.Printf("\n\033[31m⚠️  PERMISSION REQUESTED [%s]\033[0m\n", s.mode.String())

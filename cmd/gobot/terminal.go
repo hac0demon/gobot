@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -27,8 +28,15 @@ var directCLIPattern = regexp.MustCompile(
 
 var lastCtrlCTime time.Time
 
-func enableBracketedPaste()  { fmt.Print("\x1b[?2004h") }
-func disableBracketedPaste() { fmt.Print("\x1b[?2004l") }
+func enableBracketedPaste() {
+	fmt.Print("\x1b[?2004h")
+	os.Stdout.Sync() // Ensure escape sequence is sent to iTerm2 immediately
+}
+
+func disableBracketedPaste() {
+	fmt.Print("\x1b[?2004l")
+	os.Stdout.Sync()
+}
 
 func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, error) {
 	fd := int(os.Stdin.Fd())
@@ -61,8 +69,21 @@ func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, err
 
 		i := 0
 		for i < n {
+			remaining := inputBuf[i:n]
+
+			// Lookahead: read extra bytes if escape sequence is truncated at buffer end
+			if remaining[0] == 27 && len(remaining) < 6 {
+				extraBuf := make([]byte, 6-len(remaining))
+				nExtra, _ := os.Stdin.Read(extraBuf)
+				if nExtra > 0 {
+					inputBuf = append(inputBuf[:n], extraBuf[:nExtra]...)
+					n += nExtra
+					remaining = inputBuf[i:n]
+				}
+			}
+
 			// Shift-Tab sequence (\x1b[Z) -> Cycle Security Mode
-			if i+2 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == 'Z' {
+			if bytes.HasPrefix(remaining, []byte("\x1b[Z")) {
 				security.CycleMode()
 				mode := security.GetMode()
 				fmt.Printf("\r\033[K%s > %s", mode.Emoji(), string(buf))
@@ -71,20 +92,20 @@ func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, err
 			}
 
 			// Bracketed Paste Start (\x1b[200~)
-			if i+5 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == '2' && inputBuf[i+3] == '0' && inputBuf[i+4] == '0' && inputBuf[i+5] == '~' {
+			if bytes.HasPrefix(remaining, []byte("\x1b[200~")) {
 				inPaste = true
 				i += 6
 				continue
 			}
 
 			// Bracketed Paste End (\x1b[201~)
-			if i+5 < n && inputBuf[i] == 27 && inputBuf[i+1] == '[' && inputBuf[i+2] == '2' && inputBuf[i+3] == '0' && inputBuf[i+4] == '1' && inputBuf[i+5] == '~' {
+			if bytes.HasPrefix(remaining, []byte("\x1b[201~")) {
 				inPaste = false
 				i += 6
 				continue
 			}
 
-			b := inputBuf[i]
+			b := remaining[0]
 			i++
 
 			// Handle Enter/Newline
@@ -128,7 +149,7 @@ func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, err
 			}
 
 			// Printable ASCII characters or Tab
-			if (b >= 32 && b <= 126) || b == '\t' {
+			if b >= 32 || b == '\t' {
 				buf = append(buf, b)
 				os.Stdout.Write([]byte{b})
 			}

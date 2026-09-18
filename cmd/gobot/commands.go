@@ -115,50 +115,36 @@ func parseClaudeRule(filePath string, data []byte) ClaudeRule {
 func loadClaudeRules() string {
 	var ruleBlocks []string
 	var totalBytes int
-	var fileCount int
 
-	_ = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	rootDir := ".claude/rules"
+	entries, err := os.ReadDir(rootDir)
+	if err != nil {
+		return ""
+	}
+
+	for _, entry := range entries {
+		// Ignore directories and non-markdown files
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".md") {
+			continue
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "sessions" || name == "vendor" || name == "target" || name == "dist" {
-				return filepath.SkipDir
-			}
-			return nil
+
+		path := filepath.Join(rootDir, entry.Name())
+		data, err := os.ReadFile(path)
+		if err == nil && len(data) > 0 {
+			totalBytes += len(data)
+			rule := parseClaudeRule(path, data)
+
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("--- Root Rule: %s ---\n", rule.FilePath))
+			sb.WriteString(rule.Body)
+
+			ruleBlocks = append(ruleBlocks, sb.String())
 		}
+	}
 
-		normalizedPath := filepath.ToSlash(path)
-		if strings.Contains(normalizedPath, ".claude/rules/") && strings.HasSuffix(strings.ToLower(path), ".md") {
-			data, err := os.ReadFile(path)
-			if err == nil && len(data) > 0 {
-				fileCount++
-				totalBytes += len(data)
-
-				rule := parseClaudeRule(path, data)
-
-				var sb strings.Builder
-				sb.WriteString(fmt.Sprintf("--- Rule Source: %s ---\n", rule.FilePath))
-				if len(rule.ScopedPaths) > 0 {
-					sb.WriteString(fmt.Sprintf("[PATH SCOPE DIRECTIVE: APPLY ONLY WHEN READING/EDITING PATHS MATCHING: %s]\n", strings.Join(rule.ScopedPaths, ", ")))
-				} else if idx := strings.Index(rule.FilePath, "/.claude/rules/"); idx != -1 {
-					baseDir := rule.FilePath[:idx]
-					sb.WriteString(fmt.Sprintf("[PATH SCOPE DIRECTIVE: APPLY ONLY WHEN WORKING WITHIN: %s/**]\n", baseDir))
-				} else {
-					sb.WriteString("[PATH SCOPE DIRECTIVE: Global Workspace]\n")
-				}
-				sb.WriteString(rule.Body)
-
-				ruleBlocks = append(ruleBlocks, sb.String())
-			}
-		}
-		return nil
-	})
-
-	if fileCount > 0 {
-		fmt.Printf("\033[35m[Context Loaded] Applied %d path-scoped Claude Code rule file(s) (%d bytes)\033[0m\n", fileCount, totalBytes)
-		return fmt.Sprintf("\n\n[PROJECT CLAUDE CODE RULES & PATH-SCOPED DIRECTIVES]:\n%s", strings.Join(ruleBlocks, "\n\n"))
+	if len(ruleBlocks) > 0 {
+		fmt.Printf("\033[35m[Context Loaded] Applied %d root Claude Code rule file(s) (%d bytes)\033[0m\n", len(ruleBlocks), totalBytes)
+		return fmt.Sprintf("\n\n[GLOBAL PROJECT CLAUDE RULES]:\n%s", strings.Join(ruleBlocks, "\n\n"))
 	}
 	return ""
 }
