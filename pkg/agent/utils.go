@@ -720,22 +720,27 @@ func EnrichPromptWithFileContext(input string) string {
 	return input + appendedCode.String()
 }
 
-// TrimOldToolResults replaces tool outputs older than keepRecentTurns with lightweight placeholders
+// TrimOldToolResults replaces old tool outputs and hard-caps bloated legacy recent outputs
 func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.Message {
-	if len(messages) <= keepRecentTurns {
-		return messages
-	}
-
-	cutoffIdx := len(messages) - keepRecentTurns
 	trimmed := make([]types.Message, len(messages))
 	copy(trimmed, messages)
 
-	for i := 1; i < cutoffIdx; i++ {
-		if trimmed[i].Role == "tool" && len(trimmed[i].Content) > 300 {
-			trimmed[i].Content = fmt.Sprintf(
-				"[Tool output from earlier turn truncated - Content superseded by recent turns (%d bytes released)]",
-				len(trimmed[i].Content),
-			)
+	cutoffIdx := len(trimmed) - keepRecentTurns
+	if cutoffIdx < 1 {
+		cutoffIdx = 1
+	}
+
+	for i := 1; i < len(trimmed); i++ {
+		if trimmed[i].Role == "tool" {
+			if i < cutoffIdx && len(trimmed[i].Content) > 300 {
+				trimmed[i].Content = fmt.Sprintf(
+					"[Tool output from earlier turn truncated - Content superseded (%d bytes released)]",
+					len(trimmed[i].Content),
+				)
+			} else if len(trimmed[i].Content) > 25000 {
+				// Safety net: Clamp bloated tool outputs from old resumed sessions
+				trimmed[i].Content = trimmed[i].Content[:25000] + "\n... [Legacy Tool Output Hard Truncated to Recover Context]"
+			}
 		}
 	}
 
@@ -747,7 +752,6 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 		return
 	}
 
-	// 1. Perform lightweight Ephemeral Tool Slicing first
 	*lctx.Messages = TrimOldToolResults(*lctx.Messages, 6)
 
 	totalTokens := EstimateMessageTokens(*lctx.Messages, nil)
@@ -760,7 +764,8 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 
 	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens (75%% threshold). Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	// Increased timeout to 5 minutes to give local LLMs time to churn through massive 100k+ token prompts
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 
 	compressedMessages, err := lctx.CtxManager.Summarize(
@@ -771,7 +776,7 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 	)
 
 	if err != nil {
-		fmt.Printf("\033[31m⚠️ LLM Context Summarization failed (%v). Falling back to slice truncation.\033[0m\n", err)
+		fmt.Printf("\033[31m⚠️ LLM Context Summarization failed (%v). Falling back to emergency truncation.\033[0m\n", err)
 		fallbackTruncateMessages(lctx)
 		return
 	}
@@ -784,6 +789,24 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 
 	if lctx.CompactionCount >= 2 || newTokens > int(float64(maxWindow)*0.60) {
 		promptProactiveHandoff(ctx, lctx, newTokens, maxWindow)
+	}
+}
+
+func fallbackTruncateMessages(lctx *LoopContext) {
+	if len(*lctx.Messages) <= 2 {
+		return
+	}
+	systemMsg := (*lctx.Messages)[0]
+
+	// Keep only the last 2 turns if we are critically full to guarantee clearance
+	recent := (*lctx.Messages)[len(*lctx.Messages)-2:]
+	*lctx.Messages = append([]types.Message{systemMsg}, recent...)
+
+	// Emergency hard cap to guarantee it fits under the token limits
+	for i := 1; i < len(*lctx.Messages); i++ {
+		if len((*lctx.Messages)[i].Content) > 30000 {
+			(*lctx.Messages)[i].Content = (*lctx.Messages)[i].Content[:30000] + "\n... [EMERGENCY TRUNCATION TO RECOVER CONTEXT]"
+		}
 	}
 }
 
@@ -808,15 +831,6 @@ func promptProactiveHandoff(ctx context.Context, lctx *LoopContext, currentToken
 			fmt.Printf("\033[31m❌ Failed generating handoff document: %v\033[0m\n\n", err)
 		}
 	}
-}
-
-func fallbackTruncateMessages(lctx *LoopContext) {
-	if len(*lctx.Messages) <= 6 {
-		return
-	}
-	systemMsg := (*lctx.Messages)[0]
-	recent := (*lctx.Messages)[len(*lctx.Messages)-4:]
-	*lctx.Messages = append([]types.Message{systemMsg}, recent...)
 }
 
 // EstimateMessageTokens delegates to types.EstimateMessageTokens to avoid import cycles
