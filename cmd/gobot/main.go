@@ -229,6 +229,12 @@ func main() {
 				continue
 			}
 
+			if cmd == "/undo" {
+				handleUndoCommand()
+				fmt.Println()
+				continue
+			}
+
 			if cmd == "/claude" || cmd == "/external" {
 				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
 				if taskPrompt == "" {

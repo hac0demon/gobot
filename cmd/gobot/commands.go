@@ -168,6 +168,15 @@ func handleExternalDelegation(
 	_, _ = agent.PromptACPHandoffDialog(context.Background(), lctx, fullPrompt)
 }
 
+func handleUndoCommand() {
+	fmt.Println("\n\033[35m⏪ Restoring workspace to last GoBot checkpoint...\033[0m")
+	if err := agent.RestoreLastCheckpoint(); err != nil {
+		fmt.Printf("\033[31m❌ Undo failed: %v\033[0m\n\n", err)
+	} else {
+		fmt.Println("\033[32m✔ Workspace successfully reverted to prior checkpoint!\033[0m\n")
+	}
+}
+
 func handleClaudePlanCommand(
 	modelsCfg *config.ModelsConfig,
 	security *agent.SecurityGuard,
@@ -364,7 +373,7 @@ func handleReviewCommand(
 		target = "HEAD"
 	}
 
-	fmt.Printf("\n\033[35m🔍 Running Code Review for target: [%s]...\033[0m\n", target)
+	fmt.Printf("\n\033[35m🔍 Running Code Review in isolated context for target: [%s]...\033[0m\n", target)
 
 	var diffOutput []byte
 	var err error
@@ -400,9 +409,17 @@ func handleReviewCommand(
 
 	reviewPrompt := fmt.Sprintf("%s[GIT DIFF TO REVIEW]:\n%s", reviewDirective, diffStr)
 
+	// Isolated conversation context for the review subagent turn
 	reviewMessages := []types.Message{
 		{Role: "system", Content: "You are an expert Go code reviewer giving direct, actionable engineering feedback."},
 		{Role: "user", Content: reviewPrompt},
+	}
+
+	// Safe dynamic token budgeting against 75% input ceiling
+	maxTokens, err := types.CalculateDynamicMaxTokens(reviewMessages, nil, maxContextLength, 2048)
+	if err != nil {
+		fmt.Printf("\033[31m❌ Context limit error: %v\033[0m\n", err)
+		return
 	}
 
 	stopSpinner := startSpinner("Analyzing git diff & generating code review", security.GetMode().Emoji(), reviewMessages, maxContextLength)
@@ -410,6 +427,7 @@ func handleReviewCommand(
 		Model:       modelID,
 		Messages:    reviewMessages,
 		Temperature: 0.1,
+		MaxTokens:   maxTokens,
 	})
 	stopSpinner()
 
@@ -418,7 +436,8 @@ func handleReviewCommand(
 		return
 	}
 
-	fmt.Printf("\n\033[32m📝 Code Review Summary for [%s]:\033[0m\n\n%s\n\n", target, resp.Choices[0].Message.Content)
+	reviewContent := agent.CleanModelResponseContent(resp.Choices[0].Message.Content)
+	fmt.Printf("\n\033[32m📝 Code Review Summary for [%s]:\033[0m\n\n%s\n\n", target, reviewContent)
 }
 
 func handlePlanCommand(

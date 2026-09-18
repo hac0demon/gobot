@@ -720,15 +720,38 @@ func EnrichPromptWithFileContext(input string) string {
 	return input + appendedCode.String()
 }
 
+// TrimOldToolResults replaces tool outputs older than keepRecentTurns with lightweight placeholders
+func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.Message {
+	if len(messages) <= keepRecentTurns {
+		return messages
+	}
+
+	cutoffIdx := len(messages) - keepRecentTurns
+	trimmed := make([]types.Message, len(messages))
+	copy(trimmed, messages)
+
+	for i := 1; i < cutoffIdx; i++ {
+		if trimmed[i].Role == "tool" && len(trimmed[i].Content) > 300 {
+			trimmed[i].Content = fmt.Sprintf(
+				"[Tool output from earlier turn truncated - Content superseded by recent turns (%d bytes released)]",
+				len(trimmed[i].Content),
+			)
+		}
+	}
+
+	return trimmed
+}
+
 func PruneContextIfNecessary(lctx *LoopContext) {
 	if lctx == nil || lctx.Messages == nil || len(*lctx.Messages) < 8 || lctx.CtxManager == nil {
 		return
 	}
 
+	// 1. Perform lightweight Ephemeral Tool Slicing first
+	*lctx.Messages = TrimOldToolResults(*lctx.Messages, 6)
+
 	totalTokens := EstimateMessageTokens(*lctx.Messages, nil)
 	maxWindow := lctx.MaxContextLength
-
-	// Enforce 75% input threshold
 	threshold := int(float64(maxWindow) * 0.75)
 
 	if totalTokens < threshold {
@@ -759,7 +782,6 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 	newTokens := EstimateMessageTokens(*lctx.Messages, nil)
 	fmt.Printf("\033[32m✔ Context successfully compressed to %d tokens using SESSION_PROTOCOL\033[0m\n", newTokens)
 
-	// Proactive Handoff Offer: If context was compressed 2+ times or compressed state still exceeds 60% of window
 	if lctx.CompactionCount >= 2 || newTokens > int(float64(maxWindow)*0.60) {
 		promptProactiveHandoff(ctx, lctx, newTokens, maxWindow)
 	}
