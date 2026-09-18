@@ -26,7 +26,7 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	if len(*lctx.Messages) > 0 {
 		lastIdx := len(*lctx.Messages) - 1
 		if (*lctx.Messages)[lastIdx].Role == "user" {
-			(*lctx.Messages)[lastIdx].Content = EnrichPromptWithFileContext((*lctx.Messages)[lastIdx].Content)
+			(*lctx.Messages)[lastIdx].Content = EnrichPromptWithFileContext(ctx, lctx, (*lctx.Messages)[lastIdx].Content)
 		}
 	}
 

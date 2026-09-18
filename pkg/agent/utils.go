@@ -594,7 +594,7 @@ func extractToolDetail(fnName string, rawArgs json.RawMessage) string {
 	return string(rawArgs)
 }
 
-func EnrichPromptWithFileContext(input string) string {
+func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input string) string {
 	words := strings.Fields(input)
 	var appendedCode strings.Builder
 	seen := make(map[string]bool)
@@ -653,19 +653,54 @@ func EnrichPromptWithFileContext(input string) string {
 				return nil
 			})
 
-			if totalSize > 0 && totalSize <= maxPackageBundleBytes {
+			if len(bundleFiles) > 0 {
 				seen[targetDir] = true
-				appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDir, len(bundleFiles), totalSize))
 
-				for _, fp := range bundleFiles {
-					seen[fp] = true
-					seen[filepath.Base(fp)] = true
-					if data, err := os.ReadFile(fp); err == nil {
-						appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```go\n%s\n```", fp, string(data)))
+				// 1. Attempt to use code-graph MCP for lightweight AST outline
+				var mcpOutline string
+				if lctx != nil && lctx.Registry != nil {
+					toolNames := []string{"codegraph_explore", "explore", "get_outline"}
+					for _, tName := range toolNames {
+						if tool := lctx.Registry.Get(tName); tool != nil {
+							payloadBytes, _ := json.Marshal(map[string]string{
+								"query": targetDir,
+								"path":  targetDir,
+								"dir":   targetDir,
+							})
+
+							res, err := lctx.Registry.Execute(ctx, tName, payloadBytes)
+							if err == nil && res != "" && !strings.Contains(strings.ToLower(res), "error") {
+								mcpOutline = res
+								break
+							}
+						}
 					}
 				}
 
-				fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDir, len(bundleFiles), totalSize/1024)
+				if mcpOutline != "" {
+					// SUCCESS: Append lightweight MCP AST outline
+					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE OUTLINE (via CodeGraph MCP): %s]:\n```\n%s\n```", targetDir, mcpOutline))
+					fmt.Printf("\033[35m⚡ [Auto-Context] Attached MCP CodeGraph outline for '%s'\033[0m\n", targetDir)
+				} else if totalSize <= maxPackageBundleBytes {
+					// FALLBACK: Small enough to bundle raw text
+					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDir, len(bundleFiles), totalSize))
+					for _, fp := range bundleFiles {
+						seen[fp] = true
+						seen[filepath.Base(fp)] = true
+						if data, err := os.ReadFile(fp); err == nil {
+							appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```go\n%s\n```", fp, string(data)))
+						}
+					}
+					fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDir, len(bundleFiles), totalSize/1024)
+				} else {
+					// FALLBACK: Too large, append file list only to save tokens
+					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE FILES: %s (%d files)]:\n", targetDir, len(bundleFiles)))
+					for _, fp := range bundleFiles {
+						appendedCode.WriteString(fmt.Sprintf("- %s\n", fp))
+					}
+					appendedCode.WriteString("\n(Note: Raw file contents omitted to save context. Use 'read_local_file' or 'codegraph_explore' to inspect them.)\n")
+					fmt.Printf("\033[35m⚡ [Auto-Context] Attached file list for '%s' (%d files)\033[0m\n", targetDir, len(bundleFiles))
+				}
 				continue
 			}
 		}
