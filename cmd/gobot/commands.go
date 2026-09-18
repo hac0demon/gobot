@@ -155,9 +155,8 @@ func handleExternalDelegation(
 	promptManager *prompts.Manager,
 	systemContext string,
 	prompt string,
+	lctx *agent.LoopContext,
 ) {
-	fmt.Println("\n\033[35m🤝 Delegating Task to Claude Code via Agent Client Protocol (ACP)...\033[0m")
-
 	claudeDirective := ""
 	if promptManager != nil {
 		if loaded, err := promptManager.LoadClaudePrompt(); err == nil {
@@ -166,15 +165,7 @@ func handleExternalDelegation(
 	}
 
 	fullPrompt := fmt.Sprintf("%s\n\n%s[USER TASK]:\n%s", systemContext, claudeDirective, prompt)
-	acpBinary := "claude-agent-acp"
-
-	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
-	if err != nil {
-		fmt.Printf("\033[31m❌ ACP Delegation failed: %v\033[0m\n", err)
-		return
-	}
-
-	fmt.Println("\033[32m✔ ACP Claude Code task execution completed successfully!\033[0m\n")
+	_, _ = agent.PromptACPHandoffDialog(context.Background(), lctx, fullPrompt)
 }
 
 func handleClaudePlanCommand(

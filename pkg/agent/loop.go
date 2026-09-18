@@ -20,6 +20,7 @@ type LoopContext struct {
 	Registry          *tools.Registry
 	Security          *SecurityGuard
 	CtxManager        *gobotCtx.ContextManager
+	CompactionCount   int
 	PromptManager     *prompts.Manager
 	Messages          *[]types.Message
 	MaxContextLength  int

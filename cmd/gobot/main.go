@@ -240,7 +240,22 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, taskPrompt)
+				loopCtx := &agent.LoopContext{
+					HTTPClient:        client,
+					LLMClient:         llmClient,
+					ModelID:           &modelID,
+					Registry:          registry,
+					Security:          security,
+					CtxManager:        ctxManager,
+					PromptManager:     promptManager,
+					Messages:          &messages,
+					MaxContextLength:  maxContextLength,
+					ModelsConfig:      modelsCfg,
+					SessionDir:        sessionDir,
+					DisableEscalation: disableEscalationState,
+				}
+
+				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, taskPrompt, loopCtx)
 				fmt.Println()
 				continue
 			}
@@ -400,7 +415,22 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(input)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, input)
+				loopCtx := &agent.LoopContext{
+					HTTPClient:        client,
+					LLMClient:         llmClient,
+					ModelID:           &modelID,
+					Registry:          registry,
+					Security:          security,
+					CtxManager:        ctxManager,
+					PromptManager:     promptManager,
+					Messages:          &messages,
+					MaxContextLength:  maxContextLength,
+					ModelsConfig:      modelsCfg,
+					SessionDir:        sessionDir,
+					DisableEscalation: disableEscalationState,
+				}
+
+				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, input, loopCtx)
 				fmt.Println()
 				continue
 

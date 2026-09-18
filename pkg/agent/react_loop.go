@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"gobot/pkg/acp"
 	"gobot/pkg/events"
 )
 
@@ -113,7 +112,6 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 			return fmt.Errorf("fast probe depth limit reached (%d/%d)", depth, r.MaxDepth)
 		}
 
-		fmt.Println("\033[31m⚠️ Max depth reached. Delegating via ACP...\033[0m")
 		lastUserMsg := "Task stalled in local loop. Complete remaining steps."
 		for i := len(*lctx.Messages) - 1; i >= 0; i-- {
 			if (*lctx.Messages)[i].Role == "user" && !strings.HasPrefix((*lctx.Messages)[i].Content, "[SYSTEM") {
@@ -121,7 +119,11 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 				break
 			}
 		}
-		return acp.DelegateTask(ctx, "claude-agent-acp", fmt.Sprintf("%s\n\n%s", (*lctx.Messages)[0].Content, lastUserMsg))
+		fullPrompt := fmt.Sprintf("%s\n\n%s", (*lctx.Messages)[0].Content, lastUserMsg)
+
+		// Trigger interactive 4-option dialog
+		_, err := PromptACPHandoffDialog(ctx, lctx, fullPrompt)
+		return err
 	}
 
 	PruneContextIfNecessary(lctx)

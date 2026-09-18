@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -726,13 +727,15 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 
 	totalTokens := EstimateMessageTokens(*lctx.Messages, nil)
 	maxWindow := lctx.MaxContextLength
-	threshold := int(float64(maxWindow) * 0.80)
+
+	// Enforce 75% input threshold
+	threshold := int(float64(maxWindow) * 0.75)
 
 	if totalTokens < threshold {
 		return
 	}
 
-	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens. Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
+	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens (75%% threshold). Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -751,7 +754,38 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 	}
 
 	*lctx.Messages = compressedMessages
-	fmt.Printf("\033[32m✔ Context successfully compressed to %d tokens using SESSION_PROTOCOL\033[0m\n", EstimateMessageTokens(*lctx.Messages, nil))
+	lctx.CompactionCount++
+
+	newTokens := EstimateMessageTokens(*lctx.Messages, nil)
+	fmt.Printf("\033[32m✔ Context successfully compressed to %d tokens using SESSION_PROTOCOL\033[0m\n", newTokens)
+
+	// Proactive Handoff Offer: If context was compressed 2+ times or compressed state still exceeds 60% of window
+	if lctx.CompactionCount >= 2 || newTokens > int(float64(maxWindow)*0.60) {
+		promptProactiveHandoff(ctx, lctx, newTokens, maxWindow)
+	}
+}
+
+// promptProactiveHandoff offers the user a handoff document when context pressure is high
+func promptProactiveHandoff(ctx context.Context, lctx *LoopContext, currentTokens, maxWindow int) {
+	drainStdin()
+
+	fmt.Printf("\n\033[33m💡 [CONTEXT PRESSURE WARNING]: History has been compressed %d times (%d/%d tokens).\033[0m\n",
+		lctx.CompactionCount, currentTokens, maxWindow)
+	fmt.Println("   To prevent quality degradation, it is recommended to create a handoff document and start a fresh session.")
+	fmt.Print("\033[1;33mWould you like to generate a handoff document now? [y/N]: \033[0m")
+
+	reader := bufio.NewReader(os.Stdin)
+	input, _ := reader.ReadString('\n')
+	input = strings.TrimSpace(strings.ToLower(input))
+
+	if input == "y" || input == "yes" {
+		docPath, err := GenerateHandoffDocument(ctx, lctx, "")
+		if err == nil {
+			fmt.Printf("\033[32m✔ Handoff document generated at '%s'. Resume in a new session with '--resume'.\033[0m\n\n", docPath)
+		} else {
+			fmt.Printf("\033[31m❌ Failed generating handoff document: %v\033[0m\n\n", err)
+		}
+	}
 }
 
 func fallbackTruncateMessages(lctx *LoopContext) {
