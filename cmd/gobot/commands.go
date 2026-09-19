@@ -173,7 +173,7 @@ func handleUndoCommand() {
 	if err := agent.RestoreLastCheckpoint(); err != nil {
 		fmt.Printf("\033[31m❌ Undo failed: %v\033[0m\n\n", err)
 	} else {
-		fmt.Println("\033[32m✔ Workspace successfully reverted to prior checkpoint!\033[0m\n")
+		fmt.Println("\033[32m✔ Workspace successfully reverted to prior checkpoint!\033[0m")
 	}
 }
 
@@ -206,7 +206,7 @@ func handleClaudePlanCommand(
 	}
 
 	fmt.Printf("\033[32m✔ Claude Code planning completed! Task specification files generated in %s\033[0m\n", tasksDir)
-	fmt.Println("\033[36m💡 Run '/run-tasks' to execute these specifications with local subagents.\033[0m\n")
+	fmt.Println("\033[36m💡 Run '/run-tasks' to execute these specifications with local subagents.\033[0m")
 }
 
 func handleRunTasksCommand(ctx context.Context, lctx *agent.LoopContext) {
@@ -299,7 +299,7 @@ Generate an AGENT.md document containing:
 		return
 	}
 
-	fmt.Println("\033[32m✔ Successfully generated AGENT.md with Tool Capabilities section!\033[0m\n")
+	fmt.Println("\033[32m✔ Successfully generated AGENT.md with Tool Capabilities section!\033[0m")
 }
 
 func handleBtwCommand(

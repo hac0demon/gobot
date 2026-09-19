@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const maxPackageBundleBytes int64 = 32768 // 32 KB threshold
+const maxPackageBundleBytes int64 = 65536 // 64 KB threshold
 const defaultLMStudioURL = "http://localhost:1234/v1"
 
 var (
@@ -94,6 +94,32 @@ type OutboundChatRequest struct {
 	MaxTokens   int               `json:"max_tokens,omitempty"`
 	Temperature float64           `json:"temperature,omitempty"`
 	Tools       any               `json:"tools,omitempty"`
+}
+
+var ignoredDirs = map[string]bool{
+	".git":         true,
+	"vendor":       true,
+	".sessions":    true,
+	"node_modules": true,
+	"build":        true,
+	"dist":         true,
+	".cache":       true,
+	".idea":        true,
+	".vscode":      true,
+}
+
+func shouldSkipDir(name string) bool {
+	// FIX: Don't skip the root directory when doing filepath.WalkDir(".")
+	if name == "." {
+		return false
+	}
+
+	// Skip known ignored directories, bazel artifacts, and hidden folders
+	if ignoredDirs[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".") {
+		return true
+	}
+
+	return false
 }
 
 func (m V1ModelItem) ContextLen() int {
@@ -612,7 +638,8 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 
 	for _, word := range words {
 		cleanPath := strings.Trim(word, "`'\",:;()[]{}<>")
-		if cleanPath == "" || seen[cleanPath] {
+		cleanPath = filepath.Clean(cleanPath)
+		if cleanPath == "" || cleanPath == "." || seen[cleanPath] {
 			continue
 		}
 
@@ -620,15 +647,17 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 		if info, err := os.Stat(cleanPath); err == nil && info.IsDir() {
 			targetDir = cleanPath
 		} else {
-			dirBase := filepath.Base(cleanPath)
+			// Require suffix match on fallback to prevent matching wrong 'manifests' directory
+			cleanPathSlash := filepath.ToSlash(cleanPath)
 			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
 				if err != nil || !d.IsDir() {
 					return nil
 				}
-				if d.Name() == ".git" || d.Name() == "vendor" || d.Name() == ".sessions" || d.Name() == "node_modules" {
+				if shouldSkipDir(d.Name()) {
 					return filepath.SkipDir
 				}
-				if strings.EqualFold(d.Name(), dirBase) {
+				pSlash := filepath.ToSlash(path)
+				if strings.HasSuffix(pSlash, cleanPathSlash) {
 					targetDir = path
 					return filepath.SkipAll
 				}
@@ -645,12 +674,22 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 					return nil
 				}
 				if d.IsDir() {
-					if d.Name() == ".git" || d.Name() == "vendor" || d.Name() == ".sessions" {
+					if shouldSkipDir(d.Name()) && p != targetDir {
 						return filepath.SkipDir
 					}
 					return nil
 				}
-				if strings.HasSuffix(d.Name(), ".go") {
+
+				fileNameLower := strings.ToLower(d.Name())
+				hasValidExt := false
+				for _, ext := range validExts {
+					if strings.HasSuffix(fileNameLower, ext) {
+						hasValidExt = true
+						break
+					}
+				}
+
+				if hasValidExt {
 					if fi, err := d.Info(); err == nil {
 						totalSize += fi.Size()
 						bundleFiles = append(bundleFiles, p)
@@ -662,7 +701,7 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 			if len(bundleFiles) > 0 {
 				seen[targetDir] = true
 
-				// 1. Attempt to use code-graph MCP for lightweight AST outline
+				// 1. Attempt to query MCP CodeGraph tool if registered
 				var mcpOutline string
 				if lctx != nil && lctx.Registry != nil {
 					toolNames := []string{"codegraph_explore", "explore", "get_outline"}
@@ -684,22 +723,19 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 				}
 
 				if mcpOutline != "" {
-					// SUCCESS: Append lightweight MCP AST outline
 					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE OUTLINE (via CodeGraph MCP): %s]:\n```\n%s\n```", targetDir, mcpOutline))
 					fmt.Printf("\033[35m⚡ [Auto-Context] Attached MCP CodeGraph outline for '%s'\033[0m\n", targetDir)
 				} else if totalSize <= maxPackageBundleBytes {
-					// FALLBACK: Small enough to bundle raw text
 					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDir, len(bundleFiles), totalSize))
 					for _, fp := range bundleFiles {
 						seen[fp] = true
 						seen[filepath.Base(fp)] = true
 						if data, err := os.ReadFile(fp); err == nil {
-							appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```go\n%s\n```", fp, string(data)))
+							appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```\n%s\n```", fp, string(data)))
 						}
 					}
 					fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDir, len(bundleFiles), totalSize/1024)
 				} else {
-					// FALLBACK: Too large, append file list only to save tokens
 					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE FILES: %s (%d files)]:\n", targetDir, len(bundleFiles)))
 					for _, fp := range bundleFiles {
 						appendedCode.WriteString(fmt.Sprintf("- %s\n", fp))
@@ -711,9 +747,11 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 			}
 		}
 
+		// Standalone file check
 		hasValidExt := false
+		fileNameLower := strings.ToLower(cleanPath)
 		for _, ext := range validExts {
-			if strings.HasSuffix(strings.ToLower(cleanPath), ext) {
+			if strings.HasSuffix(fileNameLower, ext) {
 				hasValidExt = true
 				break
 			}
@@ -729,15 +767,15 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
 			targetFilePath = cleanPath
 		} else {
-			targetBase := filepath.Base(cleanPath)
+			cleanBase := filepath.Base(cleanPath)
 			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
 				if err != nil || d.IsDir() {
-					if d != nil && d.IsDir() && (d.Name() == ".git" || d.Name() == "vendor" || d.Name() == ".sessions") {
+					if d != nil && d.IsDir() && shouldSkipDir(d.Name()) {
 						return filepath.SkipDir
 					}
 					return nil
 				}
-				if strings.EqualFold(d.Name(), targetBase) {
+				if strings.EqualFold(d.Name(), cleanBase) {
 					targetFilePath = path
 					return filepath.SkipAll
 				}
@@ -797,13 +835,13 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 
 	totalTokens := EstimateMessageTokens(*lctx.Messages, nil)
 	maxWindow := lctx.MaxContextLength
-	threshold := int(float64(maxWindow) * 0.75)
+	threshold := int(float64(maxWindow) * 0.65)
 
 	if totalTokens < threshold {
 		return
 	}
 
-	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens (75%% threshold). Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
+	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens (65%% threshold). Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
 
 	// Increased timeout to 5 minutes to give local LLMs time to churn through massive 100k+ token prompts
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)

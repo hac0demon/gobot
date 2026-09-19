@@ -86,7 +86,7 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 			return false, err
 		}
 		fmt.Printf("\033[32m✔ Handoff document generated successfully at '%s'\033[0m\n", docPath)
-		fmt.Println("\033[36m💡 Start a fresh GoBot session with '--resume' or start a new task using this file.\033[0m\n")
+		fmt.Println("\033[36m💡 Start a fresh GoBot session with '--resume' or start a new task using this file.\033[0m")
 		return false, nil
 
 	case "3":
@@ -99,16 +99,16 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 				Role:    "user",
 				Content: fmt.Sprintf("[USER GUIDANCE AFTER STALLED TURN]: %s", customInput),
 			})
-			fmt.Println("\033[32m✔ Custom instruction added to history. Resuming local execution...\033[0m\n")
+			fmt.Println("\033[32m✔ Custom instruction added to history. Resuming local execution...\033[0m")
 		}
 		return false, nil
 
 	case "4":
-		fmt.Println("\033[33m🛑 Task delegation aborted by user.\033[0m\n")
+		fmt.Println("\033[33m🛑 Task delegation aborted by user.\033[0m")
 		return false, nil
 
 	default:
-		fmt.Println("\033[31mInvalid selection. Aborting delegation.\033[0m\n")
+		fmt.Println("\033[31mInvalid selection. Aborting delegation.\033[0m")
 		return false, nil
 	}
 }

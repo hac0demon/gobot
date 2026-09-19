@@ -2,71 +2,165 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestBatchWriteFilesTool_Execute(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "gobot_batch_test_*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+func TestCodeEditorTool_Read(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetFile := filepath.Join(tmpDir, "read_test.go")
+	content := "line1\nline2\nline3\nline4\nline5"
+	_ = os.WriteFile(targetFile, []byte(content), 0644)
 
-	targetFile := filepath.Join(tmpDir, "deploy.sh")
-	tool := &BatchWriteFilesTool{}
+	tool := &CodeEditorTool{}
+	ctx := context.Background()
 
-	tests := []struct {
-		name    string
-		payload string
-		wantErr bool
-	}{
-		{
-			name: "Standard JSON Payload",
-			payload: fmt.Sprintf(`{
-				"files": [
-					{"filepath": "%s", "content": "#!/bin/bash\necho Hello"}
-				]
-			}`, targetFile),
-			wantErr: false,
-		},
-		{
-			name:    "Gemma 4 Pseudo Tokens and Unquoted Keys",
-			payload: fmt.Sprintf(`{files:[{content:<|"|>#!/bin/bash\nUSERNAME="vmware"\n<|"|>,filepath:<|"|>%s<|"|>}]}`, targetFile),
-			wantErr: false,
-		},
-		{
-			name: "Unescaped Raw Newlines and Internal Quotes",
-			payload: fmt.Sprintf(`{"files":[{"content":"#!/bin/bash
-USER="vmware-system-user"
-PASS="VMware1!VMware1!"
-echo "Done"","filepath":"%s"}]}`, targetFile),
-			wantErr: false,
-		},
-		{
-			name:    "Array Wrapped Payload",
-			payload: fmt.Sprintf(`[{"files":[{"filepath":"%s","content":"echo test"}]}]`, targetFile),
-			wantErr: false,
-		},
-		{
-			name:    "Single File Direct Payload",
-			payload: fmt.Sprintf(`{"filepath":"%s","content":"single test"}`, targetFile),
-			wantErr: false,
-		},
-	}
+	t.Run("Read Full File", func(t *testing.T) {
+		args := []byte(`{"action": "read", "filepath": "` + filepath.ToSlash(targetFile) + `"}`)
+		out, err := tool.Execute(ctx, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if out != content {
+			t.Errorf("expected full content, got: %s", out)
+		}
+	})
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			res, err := tool.Execute(context.Background(), json.RawMessage(tt.payload))
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Execute() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr && (res == "" || res == "Error: No valid file entries provided.") {
-				t.Errorf("Execute() unexpected empty result: %s", res)
-			}
-		})
+	t.Run("Read Specific Lines", func(t *testing.T) {
+		args := []byte(`{"action": "read", "filepath": "` + filepath.ToSlash(targetFile) + `", "start_line": 2, "end_line": 4}`)
+		out, err := tool.Execute(ctx, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		expected := "line2\nline3\nline4"
+		if out != expected {
+			t.Errorf("expected '%s', got: '%s'", expected, out)
+		}
+	})
+}
+
+func TestCodeEditorTool_WriteAndReplace(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetFile := filepath.Join(tmpDir, "edit_test.go")
+
+	tool := &CodeEditorTool{}
+	ctx := context.Background()
+
+	t.Run("Write File", func(t *testing.T) {
+		args := []byte(`{"action": "write", "filepath": "` + filepath.ToSlash(targetFile) + `", "content": "func main() {\n  fmt.Println(\"hello\")\n}"}`)
+		_, err := tool.Execute(ctx, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		data, _ := os.ReadFile(targetFile)
+		if !strings.Contains(string(data), "fmt.Println") {
+			t.Errorf("file did not write correctly, got: %s", string(data))
+		}
+	})
+
+	t.Run("Replace Chunk", func(t *testing.T) {
+		args := []byte(`{
+			"action": "replace_chunk",
+			"filepath": "` + filepath.ToSlash(targetFile) + `",
+			"target_chunk": "fmt.Println(\"hello\")",
+			"content": "fmt.Println(\"world\")"
+		}`)
+
+		_, err := tool.Execute(ctx, args)
+		if err != nil {
+			t.Fatalf("unexpected error during chunk replace: %v", err)
+		}
+
+		data, _ := os.ReadFile(targetFile)
+		if !strings.Contains(string(data), "world") || strings.Contains(string(data), "hello") {
+			t.Errorf("chunk replacement failed, file content: %s", string(data))
+		}
+	})
+}
+
+func TestFileWriteTools_BatchWrite(t *testing.T) {
+	tmpDir := t.TempDir()
+	f1 := filepath.Join(tmpDir, "f1.txt")
+	f2 := filepath.Join(tmpDir, "f2.txt")
+
+	tool := &FileWriteTools{}
+	ctx := context.Background()
+
+	t.Run("Valid Batch Write", func(t *testing.T) {
+		args := []byte(`{
+			"files": [
+				{"filepath": "` + filepath.ToSlash(f1) + `", "content": "content1"},
+				{"filepath": "` + filepath.ToSlash(f2) + `", "content": "content2"}
+			]
+		}`)
+
+		out, err := tool.ExecuteTool(ctx, "batch_write_files", args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if !strings.Contains(out, "✔") {
+			t.Errorf("expected success marks in output, got: %s", out)
+		}
+
+		c1, _ := os.ReadFile(f1)
+		c2, _ := os.ReadFile(f2)
+		if string(c1) != "content1" || string(c2) != "content2" {
+			t.Errorf("files not written correctly")
+		}
+	})
+
+	t.Run("Empty Content Rejection", func(t *testing.T) {
+		args := []byte(`{"files": [{"filepath": "` + filepath.ToSlash(f1) + `", "content": "   "}]}`)
+		out, err := tool.ExecuteTool(ctx, "batch_write_files", args)
+		if err != nil {
+			t.Fatalf("did not expect hard error: %v", err)
+		}
+
+		if !strings.Contains(out, "empty or missing") {
+			t.Errorf("expected rejection warning for empty content, got: %s", out)
+		}
+	})
+}
+
+func TestParseBatchWriteArgs_FallbackExtraction(t *testing.T) {
+	t.Run("Extract Unquoted Keys and Broken JSON", func(t *testing.T) {
+		// Simulating a heavily hallucinated Gemma response with unquoted keys and unescaped quotes inside code
+		rawLLMOutput := []byte(`{
+			path: "main.go",
+			code: "func main() { fmt.Println(\"Broken JSON\") }"
+		}`)
+
+		files, err := ParseBatchWriteArgs(rawLLMOutput)
+		if err != nil {
+			t.Fatalf("fallback parser failed to recover payload: %v", err)
+		}
+
+		if len(files) != 1 {
+			t.Fatalf("expected 1 file payload, got %d", len(files))
+		}
+
+		if files[0].Filepath != "main.go" {
+			t.Errorf("failed to extract filepath, got: %s", files[0].Filepath)
+		}
+
+		if !strings.Contains(files[0].Content, `fmt.Println("Broken JSON")`) {
+			t.Errorf("failed to extract code content properly, got: %s", files[0].Content)
+		}
+	})
+}
+
+func TestSanitizeJSONRawArgs(t *testing.T) {
+	input := `{ filepath: "test.go", content: "func main() {\n\t// test\n}" }`
+	expectedKeyFix := `"filepath":`
+	expectedContentFix := `"content":`
+
+	sanitized := SanitizeJSONRawArgs(input)
+
+	if !strings.Contains(sanitized, expectedKeyFix) || !strings.Contains(sanitized, expectedContentFix) {
+		t.Errorf("SanitizeJSONRawArgs failed to quote keys. Output: %s", sanitized)
 	}
 }

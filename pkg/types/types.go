@@ -78,12 +78,13 @@ func CalculateDynamicMaxTokens(messages []Message, tools interface{}, maxContext
 	if maxContext <= 0 {
 		maxContext = 32768
 	}
-	// 1. Enforce 75% maximum input context ceiling
-	maxInputCeiling := int(float64(maxContext) * 0.65)
-	minOutputHeadroom := maxContext - maxInputCeiling // 25% reserved output space
 
-	if desiredOutputTokens <= 0 || desiredOutputTokens < minOutputHeadroom {
-		desiredOutputTokens = minOutputHeadroom
+	// 1. Enforce 65% maximum input context ceiling (reserves 35% for thinking & output)
+	maxInputCeiling := int(float64(maxContext) * 0.65)
+
+	// Set sensible default if no desired tokens are provided
+	if desiredOutputTokens <= 0 {
+		desiredOutputTokens = 4096
 	}
 
 	promptTokens := EstimateMessageTokens(messages, tools)
@@ -96,6 +97,8 @@ func CalculateDynamicMaxTokens(messages []Message, tools interface{}, maxContext
 
 	availableOutputSpace := maxContext - promptTokens
 	safeguardedMaxTokens := desiredOutputTokens
+
+	// Clamp to available space if desired output exceeds remaining context
 	if availableOutputSpace < safeguardedMaxTokens {
 		safeguardedMaxTokens = availableOutputSpace
 	}

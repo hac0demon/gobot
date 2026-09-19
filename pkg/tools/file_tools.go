@@ -233,21 +233,47 @@ func (t *ReadFilesBatchTool) Definition() ToolDefinition {
 }
 
 func (t *ReadFilesBatchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+	// 1. Try standard unmarshal ([]string)
 	var args struct {
 		Filepaths []string `json:"filepaths"`
 	}
+
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return "", fmt.Errorf("invalid arguments: %w", err)
+		// 2. Fallback: LLM sent a single string instead of an array ({"filepaths": "file.txt"})
+		var singleArg struct {
+			Filepaths string `json:"filepaths"`
+		}
+		if fallbackErr := json.Unmarshal(rawArgs, &singleArg); fallbackErr == nil && singleArg.Filepaths != "" {
+			args.Filepaths = []string{singleArg.Filepaths}
+		} else {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+
+	if len(args.Filepaths) == 0 {
+		return "Error: No filepaths provided.", nil
 	}
 
 	var sb strings.Builder
 	for _, fp := range args.Filepaths {
-		data, err := os.ReadFile(fp)
+		cleanPath := strings.TrimSpace(fp)
+		if cleanPath == "" {
+			continue
+		}
+
+		data, err := os.ReadFile(cleanPath)
 		if err != nil {
-			sb.WriteString(fmt.Sprintf("--- File: %s ---\nError reading file: %v\n\n", fp, err))
+			sb.WriteString(fmt.Sprintf("--- File: %s ---\nError reading file: %v\n\n", cleanPath, err))
 		} else {
-			sb.WriteString(fmt.Sprintf("--- File: %s ---\n%s\n\n", fp, string(data)))
+			content := string(data)
+			// Truncate excessively massive individual files to prevent context explosion
+			if len(content) > 16000 {
+				content = content[:16000] + "\n... [File content truncated due to size limit] ..."
+			}
+			// Wrap in standard code blocks so the LLM parses it as code, not raw tokens
+			sb.WriteString(fmt.Sprintf("--- File: %s ---\n```\n%s\n```\n\n", cleanPath, content))
 		}
 	}
-	return sb.String(), nil
+
+	return strings.TrimSpace(sb.String()), nil
 }

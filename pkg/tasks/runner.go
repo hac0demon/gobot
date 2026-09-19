@@ -124,6 +124,6 @@ func RunPendingTasks(ctx context.Context, lctx *agent.LoopContext) error {
 		}
 	}
 
-	fmt.Println("\033[32m🎉 All task queue items executed successfully!\033[0m\n")
+	fmt.Println("\033[32m🎉 All task queue items executed successfully!\033[0m")
 	return nil
 }

@@ -135,7 +135,7 @@ func main() {
 	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
 	fmt.Println(" ⚡ AUTO MODE      - Auto-approves safe tools; prompts for dangerous commands. ✏️  ACCEPT EDITS  - Auto-approves file edits")
 	fmt.Println(" 🔍 PLAN MODE (RO) - Read-Only mode; blocks/prompts for any mutative edits.    🛡️  MANUAL MODE   - Prompts for authorization on every single operation")
-	fmt.Println("==================================================\n")
+	fmt.Println("==================================================")
 
 	projectInstructions := loadProjectInstructions()
 	claudeRulesContext := loadClaudeRules()
@@ -337,7 +337,7 @@ func main() {
 			if cmd == "/btw" {
 				query := strings.TrimSpace(input[len("/btw"):])
 				if query == "" {
-					fmt.Println("\n\033[33m💡 Usage: /btw <your question>\033[0m\n")
+					fmt.Println("\n\033[33m💡 Usage: /btw <your question>\033[0m")
 					continue
 				}
 				dynamicSystemPrompt, _ := promptManager.LoadSessionPrompt(sessionPromptPath)

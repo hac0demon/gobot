@@ -39,16 +39,20 @@ func TestCalculateDynamicMaxTokens(t *testing.T) {
 		{
 			name: "Clamped output space due to tight context",
 			messages: []Message{
-				{Role: "user", Content: string(make([]byte, 21000))}, // 21000 bytes + 4 chars role = 21004 / 3.5 = 6001 tokens
+				// 19246 bytes content + 4 chars "user" role = 19250 chars.
+				// 19250 / 3.5 = 5500 tokens.
+				// maxInputCeiling for 10000 is 6500 (65%). 5500 fits safely under.
+				{Role: "user", Content: string(make([]byte, 19246))},
 			},
-			maxContext:          7000,
-			desiredOutputTokens: 2048,
-			wantMaxTokens:       999, // 7000 - 6001 = 999
+			maxContext:          10000,
+			desiredOutputTokens: 5000,
+			wantMaxTokens:       4500, // 10000 context - 5500 prompt = 4500 available space
 			wantErr:             false,
 		},
 		{
 			name: "Prompt exceeds max context limit",
 			messages: []Message{
+				// 35000 chars = 10000 tokens. Exceeds 65% of 8192 (5324 ceiling).
 				{Role: "user", Content: string(make([]byte, 35000))},
 			},
 			maxContext:          8192,

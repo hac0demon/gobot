@@ -90,7 +90,7 @@ func scanAvailableSessions(baseSessionsDir string) []SessionMetadata {
 func selectAndResumeSession(stdinReader *bufio.Reader, baseSessionsDir string) (string, string, []types.Message) {
 	sessions := scanAvailableSessions(baseSessionsDir)
 	if len(sessions) == 0 {
-		fmt.Println("\033[33m💡 No previous sessions found in .sessions/. Starting a new session.\033[0m\n")
+		fmt.Println("\033[33m💡 No previous sessions found in .sessions/. Starting a new session.\033[0m")
 		return "", "", nil
 	}
 
@@ -114,7 +114,7 @@ func selectAndResumeSession(stdinReader *bufio.Reader, baseSessionsDir string) (
 
 		trimmed := strings.TrimSpace(line)
 		if strings.ToLower(trimmed) == "n" || trimmed == "" {
-			fmt.Println("\033[32m✔ Starting new session.\033[0m\n")
+			fmt.Println("\033[32m✔ Starting new session.\033[0m")
 			return "", "", nil
 		}
 
@@ -168,5 +168,5 @@ func renderSessionPreview(messages []types.Message) {
 			fmt.Printf("\033[90m🛠️ Tool Output:\033[0m %s\n", content)
 		}
 	}
-	fmt.Println("\033[34m-------------------------------------------\033[0m\n")
+	fmt.Println("\033[34m-------------------------------------------\033[0m")
 }
