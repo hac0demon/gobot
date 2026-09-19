@@ -154,6 +154,13 @@ func main() {
 	} else {
 		// Update system prompt for resumed session without losing user/assistant turn history
 		messages[0] = types.Message{Role: "system", Content: fullSystemContent}
+
+		// -------- ADD THIS BLOCK HERE --------
+		// If resuming, print a clean replay of the recent history for context
+		if *resumeFlag {
+			agent.PrintSessionResumePreview(messages, 8)
+		}
+		// -------------------------------------
 	}
 
 	// Pre-warm model synchronously so cold load completes BEFORE prompt input

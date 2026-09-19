@@ -1021,3 +1021,78 @@ func CleanModelResponseContent(content string) string {
 	content = regexp.MustCompile(`(?m)^\s*thought\s*\n?`).ReplaceAllString(content, "")
 	return strings.TrimSpace(content)
 }
+
+// FormatSessionResumePreview replays the recent conversation history as a clean transcript
+func FormatSessionResumePreview(messages []types.Message, showLastN int) string {
+	if len(messages) <= 1 {
+		return ""
+	}
+
+	var sb strings.Builder
+	sb.WriteString("\n\033[36m📜 --- Resumed Session History --- \033[0m\n\n")
+
+	startIdx := 1
+	if showLastN > 0 && len(messages)-1 > showLastN {
+		startIdx = len(messages) - showLastN
+		sb.WriteString(fmt.Sprintf("\033[90m[... showing last %d messages ...]\033[0m\n\n", showLastN))
+	}
+
+	for i := startIdx; i < len(messages); i++ {
+		msg := messages[i]
+		switch msg.Role {
+		case "user":
+			content := strings.TrimSpace(msg.Content)
+			// Strip bulky auto-attached contexts and memory so the terminal isn't flooded
+			if idx := strings.Index(content, "\n\n[ATTACHED "); idx != -1 {
+				content = content[:idx] + " \033[90m[... Attached Context Omitted ...]\033[0m"
+			}
+			if idx := strings.Index(content, "\n\n[RELEVANT MEMORY"); idx != -1 {
+				content = content[:idx] + " \033[90m[... Memory Omitted ...]\033[0m"
+			}
+
+			if strings.HasPrefix(content, "[SYSTEM") {
+				sb.WriteString(fmt.Sprintf("\033[33m⚙️  System:\033[0m %s\n", content))
+			} else {
+				sb.WriteString(fmt.Sprintf("\033[34m🧑 User:\033[0m %s\n", content))
+			}
+
+		case "assistant":
+			content := strings.TrimSpace(msg.Content)
+			if content != "" {
+				sb.WriteString(fmt.Sprintf("\033[32m🤖 GoBot:\033[0m %s\n", content))
+			}
+			for _, tc := range msg.ToolCalls {
+				args := strings.ReplaceAll(tc.Function.Arguments, "\n", "")
+				if len(args) > 60 {
+					args = args[:57] + "..."
+				}
+				sb.WriteString(fmt.Sprintf("\033[35m⚡ Executing Tool:\033[0m %s(%s)\n", tc.Function.Name, args))
+			}
+
+		case "tool":
+			content := strings.TrimSpace(msg.Content)
+			content = strings.ReplaceAll(content, "\r", "")
+			lines := strings.Split(content, "\n")
+
+			// Show only the first line of the tool output to give context without spamming
+			displayContent := lines[0]
+			if len(lines) > 1 || len(displayContent) > 80 {
+				if len(displayContent) > 80 {
+					displayContent = displayContent[:80]
+				}
+				displayContent += " ... [Output Truncated]"
+			}
+			sb.WriteString(fmt.Sprintf("\033[36m🛠️  Tool Result:\033[0m %s\n", displayContent))
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\033[36m-----------------------------------\033[0m\n")
+	return sb.String()
+}
+
+// PrintSessionResumePreview writes the formatted transcript directly to stdout
+func PrintSessionResumePreview(messages []types.Message, showLastN int) {
+	if out := FormatSessionResumePreview(messages, showLastN); out != "" {
+		fmt.Print(out)
+	}
+}

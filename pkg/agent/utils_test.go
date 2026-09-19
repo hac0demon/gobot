@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gobot/pkg/types"
 )
 
 func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
@@ -57,4 +59,54 @@ func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
 			t.Errorf("fallback suffix matching failed to locate target manifests:\n%s", enriched)
 		}
 	})
+}
+
+func TestFormatSessionResumePreview(t *testing.T) {
+	messages := []types.Message{
+		{Role: "system", Content: "System prompt... (should be hidden)"},
+		{Role: "user", Content: "Look at this file.\n\n[ATTACHED PACKAGE BUNDLE: platform/nps (10 files)]\n```go\nfoo\n```"},
+		{Role: "assistant", Content: "I will read it now.", ToolCalls: []types.ToolCall{
+			{Function: types.ToolCallFunction{Name: "read_files_batch", Arguments: `{"filepaths":["foo.go"]}`}},
+		}},
+		{Role: "tool", Content: "package foo\nfunc main() {\nfmt.Println(\"hello\")\n}"},
+		{Role: "user", Content: "[SYSTEM WARNING] Tool failed. Try again."},
+	}
+
+	out := FormatSessionResumePreview(messages, 10)
+
+	// 1. Assert System prompt is excluded
+	if strings.Contains(out, "System prompt") {
+		t.Errorf("failed to exclude system prompt from transcript")
+	}
+
+	// 2. Assert User messages are included and auto-context bloat is successfully stripped
+	if !strings.Contains(out, "Look at this file.") {
+		t.Errorf("missing user content")
+	}
+	if strings.Contains(out, "[ATTACHED PACKAGE") {
+		t.Errorf("failed to strip attached context bloat from user prompt")
+	}
+	if !strings.Contains(out, "[... Attached Context Omitted ...]") {
+		t.Errorf("missing omit marker for stripped context")
+	}
+
+	// 3. Assert Assistant / Tool Calls / Tool Results format correctly
+	if !strings.Contains(out, "I will read it now.") {
+		t.Errorf("missing assistant text content")
+	}
+	if !strings.Contains(out, "read_files_batch") {
+		t.Errorf("missing tool execution tag")
+	}
+	if !strings.Contains(out, "package foo ... [Output Truncated]") {
+		t.Errorf("failed to truncate multiline tool output to a single line preview")
+	}
+
+	// 4. Assert distinct styling for System Warnings
+	// (Check for the emoji prefix and ensure it wasn't formatted as a standard User message)
+	if !strings.Contains(out, "⚙️  System:") {
+		t.Errorf("failed to format [SYSTEM WARNING] with the System emoji prefix")
+	}
+	if strings.Contains(out, "🧑 User: [SYSTEM WARNING]") {
+		t.Errorf("System warning was incorrectly formatted as a standard user message")
+	}
 }
