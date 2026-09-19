@@ -216,8 +216,18 @@ func (t *ReadFilesBatchTool) Definition() ToolDefinition {
 		Type: "function",
 		Function: FunctionDef{
 			Name:        t.Name(),
-			Description: "Read multiple local files simultaneously in a single turn.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"filepaths":{"type":"array","items":{"type":"string"}}},"required":["filepaths"]}`),
+			Description: "Read multiple local files simultaneously in a single turn. You MUST provide an array of filepaths, even for a single file.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"filepaths": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "List of file paths to read. MUST BE A VALID JSON ARRAY (e.g. [\"file1.txt\"]). NEVER PASS A RAW STRING."
+					}
+				},
+				"required": ["filepaths"]
+			}`),
 		},
 	}
 }

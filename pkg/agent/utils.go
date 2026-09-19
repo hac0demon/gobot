@@ -306,13 +306,19 @@ func RepairToolCallArguments(raw string) string {
 	raw = regexp.MustCompile(`<\|?tool_call\|?>`).ReplaceAllString(raw, "")
 	raw = strings.TrimSpace(raw)
 
-	// Quick check: Return immediately if valid JSON
+	// 2. Fix Schema Hallucinations (e.g., passing a single string instead of an array)
+	// Converts "filepaths": "file.txt" to "filepaths": ["file.txt"]
+	// This regex safely ignores arrays like "filepaths": ["file.txt"]
+	reSinglePath := regexp.MustCompile(`"filepaths"\s*:\s*"([^"]+)"`)
+	raw = reSinglePath.ReplaceAllString(raw, `"filepaths": ["$1"]`)
+
+	// Quick check: Return immediately if valid JSON syntax
 	var testObj map[string]interface{}
 	if json.Unmarshal([]byte(raw), &testObj) == nil {
 		return raw
 	}
 
-	// 2. Quote unquoted JSON keys (e.g., path: -> "path":)
+	// 3. Quote unquoted JSON keys (e.g., path: -> "path":)
 	unquotedKeyRe := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
 	raw = unquotedKeyRe.ReplaceAllString(raw, `$1"$2":`)
 
@@ -320,7 +326,7 @@ func RepairToolCallArguments(raw string) string {
 		return raw
 	}
 
-	// 3. Fix invalid single backslashes
+	// 4. Fix invalid single backslashes
 	var sbEscapes strings.Builder
 	runes := []rune(raw)
 	n := len(runes)
