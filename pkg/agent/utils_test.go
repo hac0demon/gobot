@@ -110,3 +110,40 @@ func TestFormatSessionResumePreview(t *testing.T) {
 		t.Errorf("System warning was incorrectly formatted as a standard user message")
 	}
 }
+
+func TestEnrichPromptWithFileContext_StackTraceParsing(t *testing.T) {
+	tmpDir := t.TempDir()
+	origWd, _ := os.Getwd()
+	_ = os.Chdir(tmpDir)
+	defer func() { _ = os.Chdir(origWd) }()
+
+	// Create a source file in a nested directory
+	subDir := filepath.Join("mp", "policy", "service")
+	_ = os.MkdirAll(subDir, 0755)
+	filePath := filepath.Join(subDir, "BasePolicyPathUtil.java")
+	_ = os.WriteFile(filePath, []byte("package com.vmware; public class BasePolicyPathUtil {}"), 0644)
+
+	// Create a dummy 'datapath' folder that should NOT be auto-bundled
+	_ = os.MkdirAll("datapath", 0755)
+	_ = os.WriteFile(filepath.Join("datapath", "data.json"), []byte("{}"), 0644)
+
+	ctx := context.Background()
+
+	stackTraceInput := `
+	Caused by: com.vmware.nsx.management.common.exceptions.ValidationException
+		at com.vmware.nsx.management.policy.policyframework.service.BasePolicyPathUtil.populatePolicyPaths(BasePolicyPathUtil.java:453)
+		at com.vmware.nsx.management.policy.policyframework.service.BasePolicyPathUtil.init(BasePolicyPathUtil.java:392)
+	`
+
+	enriched := EnrichPromptWithFileContext(ctx, nil, stackTraceInput)
+
+	// 1. Must locate and attach BasePolicyPathUtil.java despite the :453 line number
+	if !strings.Contains(enriched, "[ATTACHED FILE CONTEXT: mp/policy/service/BasePolicyPathUtil.java]") {
+		t.Errorf("failed to attach BasePolicyPathUtil.java from stack trace:\n%s", enriched)
+	}
+
+	// 2. Must NOT attach the 'datapath' directory
+	if strings.Contains(enriched, "ATTACHED PACKAGE") && strings.Contains(enriched, "datapath") {
+		t.Errorf("incorrectly matched 'datapath' as a directory bundle from stack trace word")
+	}
+}

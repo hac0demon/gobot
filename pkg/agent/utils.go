@@ -637,32 +637,57 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 	}
 
 	for _, word := range words {
+		// 1. Clean boundary punctuation
 		cleanPath := strings.Trim(word, "`'\",:;()[]{}<>")
+
+		// 2. Extract inner file path from parenthesized tokens (e.g. "method(BasePolicyPathUtil.java:453)" -> "BasePolicyPathUtil.java:453")
+		if openParen := strings.LastIndex(cleanPath, "("); openParen != -1 {
+			cleanPath = cleanPath[openParen+1:]
+		}
+
+		// 3. Strip trailing stack trace line numbers (e.g. "BasePolicyPathUtil.java:453" -> "BasePolicyPathUtil.java")
+		if idx := strings.LastIndex(cleanPath, ":"); idx != -1 {
+			suffix := cleanPath[idx+1:]
+			isLineNum := len(suffix) > 0
+			for _, r := range suffix {
+				if r < '0' || r > '9' {
+					isLineNum = false
+					break
+				}
+			}
+			if isLineNum {
+				cleanPath = cleanPath[:idx]
+			}
+		}
+
 		cleanPath = filepath.Clean(cleanPath)
 		if cleanPath == "" || cleanPath == "." || seen[cleanPath] {
 			continue
 		}
 
 		targetDir := ""
+		// Direct directory check
 		if info, err := os.Stat(cleanPath); err == nil && info.IsDir() {
 			targetDir = cleanPath
-		} else {
-			// Require suffix match on fallback to prevent matching wrong 'manifests' directory
+		} else if strings.Contains(word, "/") || strings.Contains(word, "\\") {
+			// Directory fallback ONLY if explicit slashes are present
 			cleanPathSlash := filepath.ToSlash(cleanPath)
-			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
-				if err != nil || !d.IsDir() {
+			if strings.Count(cleanPathSlash, "/") >= 1 {
+				_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
+					if err != nil || !d.IsDir() {
+						return nil
+					}
+					if shouldSkipDir(d.Name()) {
+						return filepath.SkipDir
+					}
+					pSlash := filepath.ToSlash(path)
+					if strings.HasSuffix(pSlash, cleanPathSlash) {
+						targetDir = path
+						return filepath.SkipAll
+					}
 					return nil
-				}
-				if shouldSkipDir(d.Name()) {
-					return filepath.SkipDir
-				}
-				pSlash := filepath.ToSlash(path)
-				if strings.HasSuffix(pSlash, cleanPathSlash) {
-					targetDir = path
-					return filepath.SkipAll
-				}
-				return nil
-			})
+				})
+			}
 		}
 
 		if targetDir != "" && !seen[targetDir] {
@@ -700,17 +725,18 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 
 			if len(bundleFiles) > 0 {
 				seen[targetDir] = true
+				targetDirSlash := filepath.ToSlash(targetDir)
 
-				// 1. Attempt to query MCP CodeGraph tool if registered
+				// Attempt MCP CodeGraph outline first
 				var mcpOutline string
 				if lctx != nil && lctx.Registry != nil {
 					toolNames := []string{"codegraph_explore", "explore", "get_outline"}
 					for _, tName := range toolNames {
 						if tool := lctx.Registry.Get(tName); tool != nil {
 							payloadBytes, _ := json.Marshal(map[string]string{
-								"query": targetDir,
-								"path":  targetDir,
-								"dir":   targetDir,
+								"query": targetDirSlash,
+								"path":  targetDirSlash,
+								"dir":   targetDirSlash,
 							})
 
 							res, err := lctx.Registry.Execute(ctx, tName, payloadBytes)
@@ -723,25 +749,27 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 				}
 
 				if mcpOutline != "" {
-					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE OUTLINE (via CodeGraph MCP): %s]:\n```\n%s\n```", targetDir, mcpOutline))
-					fmt.Printf("\033[35m⚡ [Auto-Context] Attached MCP CodeGraph outline for '%s'\033[0m\n", targetDir)
+					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE OUTLINE (via CodeGraph MCP): %s]:\n```\n%s\n```", targetDirSlash, mcpOutline))
+					fmt.Printf("\033[35m⚡ [Auto-Context] Attached MCP CodeGraph outline for '%s'\033[0m\n", targetDirSlash)
 				} else if totalSize <= maxPackageBundleBytes {
-					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDir, len(bundleFiles), totalSize))
+					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDirSlash, len(bundleFiles), totalSize))
 					for _, fp := range bundleFiles {
+						fpSlash := filepath.ToSlash(fp)
 						seen[fp] = true
+						seen[fpSlash] = true
 						seen[filepath.Base(fp)] = true
 						if data, err := os.ReadFile(fp); err == nil {
-							appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```\n%s\n```", fp, string(data)))
+							appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```\n%s\n```", fpSlash, string(data)))
 						}
 					}
-					fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDir, len(bundleFiles), totalSize/1024)
+					fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDirSlash, len(bundleFiles), totalSize/1024)
 				} else {
-					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE FILES: %s (%d files)]:\n", targetDir, len(bundleFiles)))
+					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE FILES: %s (%d files)]:\n", targetDirSlash, len(bundleFiles)))
 					for _, fp := range bundleFiles {
-						appendedCode.WriteString(fmt.Sprintf("- %s\n", fp))
+						appendedCode.WriteString(fmt.Sprintf("- %s\n", filepath.ToSlash(fp)))
 					}
 					appendedCode.WriteString("\n(Note: Raw file contents omitted to save context. Use 'read_local_file' or 'codegraph_explore' to inspect them.)\n")
-					fmt.Printf("\033[35m⚡ [Auto-Context] Attached file list for '%s' (%d files)\033[0m\n", targetDir, len(bundleFiles))
+					fmt.Printf("\033[35m⚡ [Auto-Context] Attached file list for '%s' (%d files)\033[0m\n", targetDirSlash, len(bundleFiles))
 				}
 				continue
 			}
@@ -767,10 +795,14 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
 			targetFilePath = cleanPath
 		} else {
+			// Search for standalone source files even without slashes
 			cleanBase := filepath.Base(cleanPath)
 			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					if d != nil && d.IsDir() && shouldSkipDir(d.Name()) {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					if shouldSkipDir(d.Name()) {
 						return filepath.SkipDir
 					}
 					return nil
@@ -784,14 +816,16 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 		}
 
 		if targetFilePath != "" && !seen[targetFilePath] {
+			targetFilePathSlash := filepath.ToSlash(targetFilePath)
 			seen[targetFilePath] = true
+			seen[targetFilePathSlash] = true
 			if data, err := os.ReadFile(targetFilePath); err == nil && len(data) > 0 {
 				content := string(data)
 				if len(content) > 8000 {
 					content = content[:8000] + "\n... [File truncated for auto-injection] ..."
 				}
-				fmt.Printf("\033[35m⚡ [Auto-Context] Attached file: %s (%d bytes)\033[0m\n", targetFilePath, len(content))
-				appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED FILE CONTEXT: %s]:\n```\n%s\n```", targetFilePath, content))
+				fmt.Printf("\033[35m⚡ [Auto-Context] Attached file: %s (%d bytes)\033[0m\n", targetFilePathSlash, len(content))
+				appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED FILE CONTEXT: %s]:\n```\n%s\n```", targetFilePathSlash, content))
 			}
 		}
 	}
