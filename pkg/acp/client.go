@@ -85,9 +85,47 @@ func (c *Client) listen() {
 				Params json.RawMessage `json:"params"`
 			}
 			if err := json.Unmarshal(line, &notif); err == nil && notif.Method == "session/update" {
-				fmt.Printf("\033[35m[Claude Code ACP]\033[0m %s\n", string(notif.Params))
+				c.handleSessionUpdate(notif.Params)
 			}
 		}
+	}
+}
+
+func (c *Client) handleSessionUpdate(rawParams json.RawMessage) {
+	var params struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string `json:"sessionUpdate"`
+			Content       *struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content,omitempty"`
+			Text string `json:"text,omitempty"`
+		} `json:"update"`
+	}
+
+	if err := json.Unmarshal(rawParams, &params); err != nil {
+		return
+	}
+
+	switch params.Update.SessionUpdate {
+	case "agent_message_chunk":
+		chunk := ""
+		if params.Update.Content != nil && params.Update.Content.Text != "" {
+			chunk = params.Update.Content.Text
+		} else if params.Update.Text != "" {
+			chunk = params.Update.Text
+		}
+
+		if chunk != "" {
+			fmt.Print(chunk)
+		}
+
+	case "agent_message_complete":
+		fmt.Println()
+
+	default:
+		// Filter out raw JSON command lists, metrics, and internal ACP metadata
 	}
 }
 
@@ -134,10 +172,10 @@ func DelegateTask(ctx context.Context, binaryPath string, prompt string) error {
 	}
 	defer client.Close()
 
-	// 1. Initialize Handshake
+	// 1. Initialize Handshake (integer 1 for protocol version)
 	cwd, _ := os.Getwd()
 	_, err = client.Call("initialize", map[string]interface{}{
-		"protocolVersion": 1.0, //should be just 1 to work
+		"protocolVersion": 1,
 		"clientInfo":      map[string]string{"name": "GoBot", "version": "1.0"},
 	})
 	if err != nil {
@@ -158,7 +196,7 @@ func DelegateTask(ctx context.Context, binaryPath string, prompt string) error {
 	}
 	_ = json.Unmarshal(newSessRes, &sess)
 
-	fmt.Printf("\033[32m✔ ACP Session Established [%s]. Sending Prompt...\033[0m\n", sess.SessionID)
+	fmt.Printf("\033[32m✔ ACP Session Established [%s]. Streaming response...\033[0m\n\n", sess.SessionID)
 
 	// 3. Prompt Execution Turn
 	_, err = client.Call("session/prompt", map[string]interface{}{
@@ -167,5 +205,7 @@ func DelegateTask(ctx context.Context, binaryPath string, prompt string) error {
 			{"type": "text", "text": prompt},
 		},
 	})
+
+	fmt.Println()
 	return err
 }

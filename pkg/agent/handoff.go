@@ -13,6 +13,69 @@ import (
 	"gobot/pkg/types"
 )
 
+// BuildCleanHandoffContext constructs a sanitized summary of user goals and recent actions,
+// stripping internal system warnings, reflection nudges, and auto-context bloat.
+func BuildCleanHandoffContext(lctx *LoopContext, fallbackPrompt string) (string, string) {
+	if lctx == nil || lctx.Messages == nil || len(*lctx.Messages) == 0 {
+		return fallbackPrompt, ""
+	}
+
+	messages := *lctx.Messages
+
+	// 1. Extract Primary User Goal
+	goal := ExtractLastUserPrompt(messages)
+	if goal == "" || strings.HasPrefix(goal, "[SYSTEM") {
+		goal = fallbackPrompt
+	}
+
+	// 2. Build Clean Recent History (ignoring system warning nudges & context bloat)
+	var historySB strings.Builder
+	startIdx := len(messages) - 10
+	if startIdx < 1 {
+		startIdx = 1
+	}
+
+	for i := startIdx; i < len(messages); i++ {
+		msg := messages[i]
+
+		// Skip internal system messages, warnings, and loop nudges
+		if msg.Role == "system" || strings.HasPrefix(msg.Content, "[SYSTEM WARNING]") || strings.HasPrefix(msg.Content, "⚠️") {
+			continue
+		}
+
+		content := strings.TrimSpace(msg.Content)
+
+		// Strip heavy auto-attached package/file context headers to keep handoff concise
+		if idx := strings.Index(content, "\n\n[ATTACHED "); idx != -1 {
+			content = content[:idx]
+		}
+		if idx := strings.Index(content, "\n\n[RELEVANT MEMORY"); idx != -1 {
+			content = content[:idx]
+		}
+
+		if content == "" {
+			continue
+		}
+
+		// Truncate long tool responses or assistant turns
+		if len(content) > 400 {
+			content = content[:400] + "... [truncated]"
+		}
+
+		historySB.WriteString(fmt.Sprintf("- **[%s]**: %s\n", strings.ToUpper(msg.Role), content))
+
+		for _, tc := range msg.ToolCalls {
+			args := tc.Function.Arguments
+			if len(args) > 120 {
+				args = args[:117] + "..."
+			}
+			historySB.WriteString(fmt.Sprintf("  └─ *Executed Tool*: `%s(%s)`\n", tc.Function.Name, args))
+		}
+	}
+
+	return goal, historySB.String()
+}
+
 // GenerateHandoffDocument creates a structured markdown summary of the current session state
 func GenerateHandoffDocument(ctx context.Context, lctx *LoopContext, targetPath string) (string, error) {
 	if lctx == nil || lctx.Messages == nil || len(*lctx.Messages) == 0 {
@@ -24,30 +87,21 @@ func GenerateHandoffDocument(ctx context.Context, lctx *LoopContext, targetPath 
 		targetPath = filepath.Join(".gobot", "handoffs", fmt.Sprintf("handoff_%s.md", time.Now().Format("20060102_150405")))
 	}
 
+	goal, history := BuildCleanHandoffContext(lctx, "")
+
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# SESSION HANDOFF DOCUMENT\nCreated: %s\n\n", time.Now().Format(time.RFC3339)))
 	sb.WriteString("## 1. Goal & Original Request\n")
-	sb.WriteString(ExtractLastUserPrompt(*lctx.Messages) + "\n\n")
+	sb.WriteString(goal + "\n\n")
 
 	sb.WriteString("## 2. Recent Conversation & Action Summary\n")
-	startIdx := len(*lctx.Messages) - 10
-	if startIdx < 1 {
-		startIdx = 1
+	if history != "" {
+		sb.WriteString(history + "\n")
+	} else {
+		sb.WriteString("No prior action history available.\n\n")
 	}
 
-	for i := startIdx; i < len(*lctx.Messages); i++ {
-		msg := (*lctx.Messages)[i]
-		if msg.Role == "system" {
-			continue
-		}
-		content := strings.TrimSpace(msg.Content)
-		if len(content) > 300 {
-			content = content[:300] + "... [truncated]"
-		}
-		sb.WriteString(fmt.Sprintf("- **[%s]**: %s\n", strings.ToUpper(msg.Role), content))
-	}
-
-	sb.WriteString("\n## 3. Recommended Next Steps for Fresh Session\n")
+	sb.WriteString("## 3. Recommended Next Steps for Fresh Session\n")
 	sb.WriteString("- Review the recent tool outputs above.\n")
 	sb.WriteString("- Execute pending compilation or test commands.\n")
 
@@ -76,7 +130,12 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 	switch input {
 	case "", "1":
 		fmt.Println("\n\033[35m🤝 Proceeding with ACP Claude Code Delegation...\033[0m")
-		err := acp.DelegateTask(ctx, "claude-agent-acp", prompt)
+
+		// Build clean, structured ACP task prompt to prevent "Task not clear" rejection from Claude
+		goal, history := BuildCleanHandoffContext(lctx, prompt)
+		acpPrompt := fmt.Sprintf("TASK SPECIFICATION:\n%s\n\nRECENT CONTEXT & ATTEMPTS:\n%s\n\nINSTRUCTION: Please take over and complete this task in the current project codebase.", goal, history)
+
+		err := acp.DelegateTask(ctx, "claude-agent-acp", acpPrompt)
 		return true, err
 
 	case "2":
