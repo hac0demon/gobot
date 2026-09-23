@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gobot/pkg/types"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,12 +18,13 @@ import (
 	"time"
 )
 
-const maxPackageBundleBytes int64 = 65536 // 64 KB threshold
+const maxPackageBundleBytes int64 = 30 * 1024 // 30 KB threshold for local LLM efficiency
 const defaultLMStudioURL = "http://localhost:1234/v1"
 
 var (
 	prewarmedModels = make(map[string]bool)
 	prewarmMutex    sync.Mutex
+	xmlTagRe        = regexp.MustCompile(`<[^>]+>`)
 )
 
 type V1ModelItem struct {
@@ -66,12 +68,9 @@ type ApiV1ModelsResponse struct {
 	Models []ApiV1ModelItem `json:"models"`
 }
 
-// Outbound structures satisfy local LLM Jinja2 templates (such as Gemma 4)
-// that require tool_calls[].function.arguments to be a JSON Object (mapping)
-// rather than a serialized JSON string.
 type OutboundFunctionCall struct {
 	Name      string `json:"name"`
-	Arguments any    `json:"arguments"` // Deserialized map[string]any
+	Arguments any    `json:"arguments"`
 }
 
 type OutboundToolCall struct {
@@ -82,7 +81,7 @@ type OutboundToolCall struct {
 
 type OutboundMessage struct {
 	Role       string             `json:"role"`
-	Name       string             `json:"name,omitempty"` // Preserves function name
+	Name       string             `json:"name,omitempty"`
 	Content    string             `json:"content"`
 	ToolCallID string             `json:"tool_call_id,omitempty"`
 	ToolCalls  []OutboundToolCall `json:"tool_calls,omitempty"`
@@ -109,16 +108,12 @@ var ignoredDirs = map[string]bool{
 }
 
 func shouldSkipDir(name string) bool {
-	// FIX: Don't skip the root directory when doing filepath.WalkDir(".")
 	if name == "." {
 		return false
 	}
-
-	// Skip known ignored directories, bazel artifacts, and hidden folders
 	if ignoredDirs[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".") {
 		return true
 	}
-
 	return false
 }
 
@@ -143,27 +138,54 @@ func (m ApiV1ModelItem) ContextLen() int {
 	return m.MaxContextLength
 }
 
-// DefaultLLMClient implements types.LLMClient over standard HTTP
 type DefaultLLMClient struct {
 	HTTPClient *http.Client
 	BaseURL    string
+}
+
+func NewConfiguredHTTPClient(timeoutSec int) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: time.Duration(timeoutSec) * time.Second,
+	}
+
+	return &http.Client{
+		Transport: transport,
+		Timeout:   time.Duration(timeoutSec) * time.Second,
+	}
 }
 
 func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient {
 	if baseURL == "" {
 		baseURL = GetBaseURL()
 	}
+
 	if client == nil {
-		client = &http.Client{Timeout: 360 * time.Second}
+		client = NewConfiguredHTTPClient(1200)
+	} else if client.Transport == nil {
+		timeoutSec := int(client.Timeout.Seconds())
+		if timeoutSec <= 0 {
+			timeoutSec = 1200
+		}
+		client.Transport = NewConfiguredHTTPClient(timeoutSec).Transport
 	}
+
 	return &DefaultLLMClient{
 		HTTPClient: client,
 		BaseURL:    baseURL,
 	}
 }
 
-// PreparePayloadForGemmaTemplate converts tool call arguments into JSON objects
-// and populates assistant text content to prevent blank model turns in local engines.
 func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 	outboundMsgs := make([]OutboundMessage, len(req.Messages))
 
@@ -198,7 +220,6 @@ func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 				}
 			}
 		}
-		outboundMsgs[i] = outboundMsgs[i]
 		outboundMsgs[i] = outMsg
 	}
 
@@ -229,7 +250,6 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 	}
 
 	for i := 0; i < maxRetries; i++ {
-		// Exit immediately if context timed out or was canceled
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("context canceled before attempt %d: %w", i+1, err)
 		}
@@ -247,7 +267,6 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 			if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
 				return nil, fmt.Errorf("failed to decode response: %v", err)
 			}
-			// Clean control tokens on all incoming choices
 			for i := range chatResp.Choices {
 				chatResp.Choices[i].Message.Content = CleanModelResponseContent(chatResp.Choices[i].Message.Content)
 			}
@@ -260,7 +279,6 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 			resp.Body.Close()
 		}
 
-		// Interrupt backoff sleep immediately if context is canceled
 		if i < maxRetries-1 {
 			backoff := initialBackoff * (1 << i)
 			fmt.Printf("\033[33m[%s] ⚠️ LLM Request failed (attempt %d/%d). Retrying in %v...\033[0m\n",
@@ -288,8 +306,7 @@ func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMs
 
 	fmt.Printf("\033[35m🔥 Pre-warming KV prefix cache for [%s]...\033[0m\n", modelID)
 
-	// Enforce strict 3-second timeout to prevent startup hangs
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
 	llmClient := NewDefaultLLMClient(client, baseURL)
@@ -319,32 +336,25 @@ func GetToolCallSignature(toolCalls []types.ToolCall) string {
 	return strings.Join(sigs, "|")
 }
 
-// RepairToolCallArguments performs lightweight token cleanup without slicing or truncating content
 func RepairToolCallArguments(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "{}" {
 		return "{}"
 	}
 
-	// 1. Remove Gemma pseudo-tokens and tool tags
 	raw = strings.ReplaceAll(raw, `<|"|>,content:<|"|>`, `","content":"`)
 	raw = strings.ReplaceAll(raw, `<|"|>`, `"`)
 	raw = regexp.MustCompile(`<\|?tool_call\|?>`).ReplaceAllString(raw, "")
 	raw = strings.TrimSpace(raw)
 
-	// 2. Fix Schema Hallucinations (e.g., passing a single string instead of an array)
-	// Converts "filepaths": "file.txt" to "filepaths": ["file.txt"]
-	// This regex safely ignores arrays like "filepaths": ["file.txt"]
 	reSinglePath := regexp.MustCompile(`"filepaths"\s*:\s*"([^"]+)"`)
 	raw = reSinglePath.ReplaceAllString(raw, `"filepaths": ["$1"]`)
 
-	// Quick check: Return immediately if valid JSON syntax
 	var testObj map[string]interface{}
 	if json.Unmarshal([]byte(raw), &testObj) == nil {
 		return raw
 	}
 
-	// 3. Quote unquoted JSON keys (e.g., path: -> "path":)
 	unquotedKeyRe := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
 	raw = unquotedKeyRe.ReplaceAllString(raw, `$1"$2":`)
 
@@ -352,7 +362,6 @@ func RepairToolCallArguments(raw string) string {
 		return raw
 	}
 
-	// 4. Fix invalid single backslashes
 	var sbEscapes strings.Builder
 	runes := []rune(raw)
 	n := len(runes)
@@ -371,7 +380,6 @@ func RepairToolCallArguments(raw string) string {
 		}
 	}
 
-	// Return raw string intact so downstream parsers receive the complete tail (path key)
 	return sbEscapes.String()
 }
 
@@ -517,19 +525,16 @@ func ParseFallbackToolCalls(msg *types.Message) {
 		return
 	}
 
-	// Updated greedy regex capturing through internal function braces up to the trailing tag or final brace
 	re := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?([\w:-]+)\s*(\{.*)(?:<\|tool_call\|?>|$)`)
 	matches := re.FindStringSubmatch(msg.Content)
 	if len(matches) >= 3 {
 		toolName := matches[1]
 		rawJsonArgs := matches[2]
 
-		// Strip trailing tool call marker if present
 		if idx := strings.Index(rawJsonArgs, "<|tool_call|>"); idx != -1 {
 			rawJsonArgs = rawJsonArgs[:idx]
 		}
 
-		// Locate last brace to preserve full payload bounded by external JSON JSON object braces
 		rawJsonArgs = strings.TrimSpace(rawJsonArgs)
 		if lastBrace := strings.LastIndex(rawJsonArgs, "}"); lastBrace != -1 {
 			rawJsonArgs = rawJsonArgs[:lastBrace+1]
@@ -637,15 +642,18 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 	}
 
 	for _, word := range words {
-		// 1. Clean boundary punctuation
-		cleanPath := strings.Trim(word, "`'\",:;()[]{}<>")
+		// 1. Strip XML tags (e.g. "<file>path/to/file.java</file>" -> "path/to/file.java")
+		cleanPath := xmlTagRe.ReplaceAllString(word, "")
 
-		// 2. Extract inner file path from parenthesized tokens (e.g. "method(BasePolicyPathUtil.java:453)" -> "BasePolicyPathUtil.java:453")
+		// 2. Clean boundary punctuation
+		cleanPath = strings.Trim(cleanPath, "`'\",:;()[]{}<>")
+
+		// 3. Extract inner file path from parenthesized tokens (e.g. "method(BasePolicyPathUtil.java:453)" -> "BasePolicyPathUtil.java:453")
 		if openParen := strings.LastIndex(cleanPath, "("); openParen != -1 {
 			cleanPath = cleanPath[openParen+1:]
 		}
 
-		// 3. Strip trailing stack trace line numbers (e.g. "BasePolicyPathUtil.java:453" -> "BasePolicyPathUtil.java")
+		// 4. Strip trailing stack trace line numbers (e.g. "BasePolicyPathUtil.java:453" -> "BasePolicyPathUtil.java")
 		if idx := strings.LastIndex(cleanPath, ":"); idx != -1 {
 			suffix := cleanPath[idx+1:]
 			isLineNum := len(suffix) > 0
@@ -666,11 +674,9 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 		}
 
 		targetDir := ""
-		// Direct directory check
 		if info, err := os.Stat(cleanPath); err == nil && info.IsDir() {
 			targetDir = cleanPath
 		} else if strings.Contains(word, "/") || strings.Contains(word, "\\") {
-			// Directory fallback ONLY if explicit slashes are present
 			cleanPathSlash := filepath.ToSlash(cleanPath)
 			if strings.Count(cleanPathSlash, "/") >= 1 {
 				_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
@@ -727,7 +733,6 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 				seen[targetDir] = true
 				targetDirSlash := filepath.ToSlash(targetDir)
 
-				// Attempt MCP CodeGraph outline first
 				var mcpOutline string
 				if lctx != nil && lctx.Registry != nil {
 					toolNames := []string{"codegraph_explore", "explore", "get_outline"}
@@ -789,7 +794,6 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 			continue
 		}
 
-		seen[cleanPath] = true
 		targetFilePath := ""
 
 		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
@@ -815,8 +819,10 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 			})
 		}
 
+		// FIX: Check 'seen' and register after resolving targetFilePath
 		if targetFilePath != "" && !seen[targetFilePath] {
 			targetFilePathSlash := filepath.ToSlash(targetFilePath)
+			seen[cleanPath] = true
 			seen[targetFilePath] = true
 			seen[targetFilePathSlash] = true
 			if data, err := os.ReadFile(targetFilePath); err == nil && len(data) > 0 {
@@ -829,11 +835,9 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 			}
 		}
 	}
-
 	return input + appendedCode.String()
 }
 
-// TrimOldToolResults replaces old tool outputs and hard-caps bloated legacy recent outputs
 func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.Message {
 	trimmed := make([]types.Message, len(messages))
 	copy(trimmed, messages)
@@ -851,7 +855,6 @@ func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.M
 					len(trimmed[i].Content),
 				)
 			} else if len(trimmed[i].Content) > 25000 {
-				// Safety net: Clamp bloated tool outputs from old resumed sessions
 				trimmed[i].Content = trimmed[i].Content[:25000] + "\n... [Legacy Tool Output Hard Truncated to Recover Context]"
 			}
 		}
@@ -877,7 +880,6 @@ func PruneContextIfNecessary(lctx *LoopContext) {
 
 	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens (65%% threshold). Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
 
-	// Increased timeout to 5 minutes to give local LLMs time to churn through massive 100k+ token prompts
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 
@@ -911,11 +913,9 @@ func fallbackTruncateMessages(lctx *LoopContext) {
 	}
 	systemMsg := (*lctx.Messages)[0]
 
-	// Keep only the last 2 turns if we are critically full to guarantee clearance
 	recent := (*lctx.Messages)[len(*lctx.Messages)-2:]
 	*lctx.Messages = append([]types.Message{systemMsg}, recent...)
 
-	// Emergency hard cap to guarantee it fits under the token limits
 	for i := 1; i < len(*lctx.Messages); i++ {
 		if len((*lctx.Messages)[i].Content) > 30000 {
 			(*lctx.Messages)[i].Content = (*lctx.Messages)[i].Content[:30000] + "\n... [EMERGENCY TRUNCATION TO RECOVER CONTEXT]"
@@ -923,7 +923,6 @@ func fallbackTruncateMessages(lctx *LoopContext) {
 	}
 }
 
-// promptProactiveHandoff offers the user a handoff document when context pressure is high
 func promptProactiveHandoff(ctx context.Context, lctx *LoopContext, currentTokens, maxWindow int) {
 	drainStdin()
 
@@ -946,7 +945,6 @@ func promptProactiveHandoff(ctx context.Context, lctx *LoopContext, currentToken
 	}
 }
 
-// EstimateMessageTokens delegates to types.EstimateMessageTokens to avoid import cycles
 func EstimateMessageTokens(messages []types.Message, tools interface{}) int {
 	return types.EstimateMessageTokens(messages, tools)
 }
@@ -959,12 +957,10 @@ func formatContextUsage(usedTokens, maxTokens int) string {
 	return fmt.Sprintf("\033[90m[%d/%d tokens | %.1f%%]\033[0m", usedTokens, maxTokens, pct)
 }
 
-// CalculateDynamicMaxTokens delegates to types.CalculateDynamicMaxTokens to avoid import cycles
 func CalculateDynamicMaxTokens(messages []types.Message, tools interface{}, maxContext int, desiredOutputTokens int) (int, error) {
 	return types.CalculateDynamicMaxTokens(messages, tools, maxContext, desiredOutputTokens)
 }
 
-// ExtractLastUserPrompt returns the content of the latest non-system user message
 func ExtractLastUserPrompt(messages []types.Message) string {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "user" && !strings.HasPrefix(messages[i].Content, "[SYSTEM") {
@@ -974,16 +970,14 @@ func ExtractLastUserPrompt(messages []types.Message) string {
 	return ""
 }
 
-// ShouldEscalateTier evaluates whether a single user prompt exceeds the fast probe token limit
 func ShouldEscalateTier(currentTurnPrompt string, fastProbeThreshold int) bool {
 	if fastProbeThreshold <= 0 {
-		fastProbeThreshold = 1500 // default token threshold
+		fastProbeThreshold = 1500
 	}
 	turnTokens := types.EstimateMessageTokens([]types.Message{{Role: "user", Content: currentTurnPrompt}}, nil)
 	return turnTokens > fastProbeThreshold
 }
 
-// GetModelContextLength inspects LM Studio endpoints to retrieve the context size for a given model ID
 func GetModelContextLength(client *http.Client, baseURL string, targetModelID string) int {
 	if client == nil {
 		client = http.DefaultClient
@@ -992,7 +986,6 @@ func GetModelContextLength(client *http.Client, baseURL string, targetModelID st
 		baseURL = GetBaseURL()
 	}
 
-	// 1. Query standard /v1/models
 	if fullURL, err := url.JoinPath(baseURL, "models"); err == nil {
 		if resp, err := client.Get(fullURL); err == nil {
 			defer resp.Body.Close()
@@ -1009,7 +1002,6 @@ func GetModelContextLength(client *http.Client, baseURL string, targetModelID st
 		}
 	}
 
-	// 2. Query LM Studio native /api/v1/models
 	rootURL := strings.TrimSuffix(baseURL, "/v1")
 	endpoint := strings.TrimSuffix(rootURL, "/") + "/api/v1/models"
 	if resp, err := client.Get(endpoint); err == nil {
@@ -1030,10 +1022,9 @@ func GetModelContextLength(client *http.Client, baseURL string, targetModelID st
 		}
 	}
 
-	return 32768 // Fallback default context length
+	return 32768
 }
 
-// SwitchModel updates model ID and synchronizes context limits in LoopContext and ContextManager
 func SwitchModel(lctx *LoopContext, newModelID string) {
 	*lctx.ModelID = newModelID
 	ctxLen := GetModelContextLength(lctx.HTTPClient, GetBaseURL(), newModelID)
@@ -1044,19 +1035,18 @@ func SwitchModel(lctx *LoopContext, newModelID string) {
 	}
 }
 
-// CleanModelResponseContent scrubs Gemma 4 / Qwen control tokens from assistant messages
 func CleanModelResponseContent(content string) string {
 	if content == "" {
 		return ""
 	}
-	content = regexp.MustCompile(`(?s)<\|?channel\|?>?thought`).ReplaceAllString(content, "")
+	// Scrub channel thought blocks completely including body up to closing channel tag or end of string
+	content = regexp.MustCompile(`(?s)<\|?channel\|?>?thought.*?(?:<\|?channel\|?>|$)`).ReplaceAllString(content, "")
 	content = regexp.MustCompile(`(?s)<\|?channel\|?>`).ReplaceAllString(content, "")
 	content = regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, "")
 	content = regexp.MustCompile(`(?m)^\s*thought\s*\n?`).ReplaceAllString(content, "")
 	return strings.TrimSpace(content)
 }
 
-// FormatSessionResumePreview replays the recent conversation history as a clean transcript
 func FormatSessionResumePreview(messages []types.Message, showLastN int) string {
 	if len(messages) <= 1 {
 		return ""
@@ -1076,7 +1066,6 @@ func FormatSessionResumePreview(messages []types.Message, showLastN int) string 
 		switch msg.Role {
 		case "user":
 			content := strings.TrimSpace(msg.Content)
-			// Strip bulky auto-attached contexts and memory so the terminal isn't flooded
 			if idx := strings.Index(content, "\n\n[ATTACHED "); idx != -1 {
 				content = content[:idx] + " \033[90m[... Attached Context Omitted ...]\033[0m"
 			}
@@ -1108,7 +1097,6 @@ func FormatSessionResumePreview(messages []types.Message, showLastN int) string 
 			content = strings.ReplaceAll(content, "\r", "")
 			lines := strings.Split(content, "\n")
 
-			// Show only the first line of the tool output to give context without spamming
 			displayContent := lines[0]
 			if len(lines) > 1 || len(displayContent) > 80 {
 				if len(displayContent) > 80 {
@@ -1124,7 +1112,6 @@ func FormatSessionResumePreview(messages []types.Message, showLastN int) string 
 	return sb.String()
 }
 
-// PrintSessionResumePreview writes the formatted transcript directly to stdout
 func PrintSessionResumePreview(messages []types.Message, showLastN int) {
 	if out := FormatSessionResumePreview(messages, showLastN); out != "" {
 		fmt.Print(out)

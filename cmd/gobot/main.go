@@ -57,7 +57,7 @@ func main() {
 		fmt.Printf("\033[33m[Warning] Models config error: %v. Using defaults.\033[0m\n", err)
 	}
 
-	client := &http.Client{Timeout: time.Duration(*timeoutSec) * time.Second}
+	client := agent.NewConfiguredHTTPClient(*timeoutSec)
 	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
 
 	defaultModel := ""

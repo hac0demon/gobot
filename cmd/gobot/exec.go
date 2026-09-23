@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -74,7 +73,7 @@ func runHeadlessExec(args []string) {
 		os.Exit(1)
 	}
 
-	client := &http.Client{Timeout: time.Duration(*timeoutSec) * time.Second}
+	client := agent.NewConfiguredHTTPClient(*timeoutSec)
 	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
 
 	targetModel := modelsCfg.DefaultLocalModel

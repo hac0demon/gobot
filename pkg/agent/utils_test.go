@@ -17,10 +17,6 @@ func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
 	_ = os.Chdir(tmpDir)
 	defer func() { _ = os.Chdir(origWd) }()
 
-	// Create test structure:
-	// target/manifests/ (2 yaml files)
-	// bazel-out/manifests/ (5 yaml files - SHOULD BE IGNORED)
-	// other/manifests/ (1 yaml file - SHOULD BE IGNORED)
 	targetDir := filepath.Join("platform", "helm-charts", "vmsp", "nwf-upgrade-plugin", "manifests")
 	_ = os.MkdirAll(targetDir, 0755)
 	_ = os.WriteFile(filepath.Join(targetDir, "package.yaml"), []byte("kind: Package"), 0644)
@@ -51,7 +47,6 @@ func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
 	})
 
 	t.Run("Fallback Matching Suffix Verification", func(t *testing.T) {
-		// Prompt referencing partial path that doesn't exist directly via os.Stat from CWD
 		prompt := "Look at vmsp/nwf-upgrade-plugin/manifests"
 		enriched := EnrichPromptWithFileContext(ctx, nil, prompt)
 
@@ -59,6 +54,92 @@ func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
 			t.Errorf("fallback suffix matching failed to locate target manifests:\n%s", enriched)
 		}
 	})
+}
+
+func TestEnrichPromptWithFileContext_NoFalsePositiveDirectories(t *testing.T) {
+	tmpDir := t.TempDir()
+	origWd, _ := os.Getwd()
+	_ = os.Chdir(tmpDir)
+	defer func() { _ = os.Chdir(origWd) }()
+
+	// Create directories that match common English words
+	_ = os.MkdirAll(filepath.Join("controller", "ccp", "script", "fjp_common_pool_issue"), 0755)
+	_ = os.WriteFile(filepath.Join("controller", "ccp", "script", "fjp_common_pool_issue", "script.sh"), []byte("echo test"), 0644)
+
+	_ = os.MkdirAll(filepath.Join("cluster-boot-manager", "cbm", "src", "test", "java", "com", "vmware", "nsx", "cbm", "object"), 0755)
+	_ = os.WriteFile(filepath.Join("cluster-boot-manager", "cbm", "src", "test", "java", "com", "vmware", "nsx", "cbm", "object", "Dto.java"), []byte("package dto;"), 0644)
+
+	ctx := context.Background()
+
+	// Prompt contains words "issue" and "object", but NO slashes in those words
+	prompt := "Fix this issue: Bad casts of object references in the application."
+	enriched := EnrichPromptWithFileContext(ctx, nil, prompt)
+
+	if strings.Contains(enriched, "fjp_common_pool_issue") {
+		t.Errorf("single word 'issue' incorrectly triggered directory bundle:\n%s", enriched)
+	}
+	if strings.Contains(enriched, "cbm/object") {
+		t.Errorf("single word 'object' incorrectly triggered directory bundle:\n%s", enriched)
+	}
+}
+
+func TestEnrichPromptWithFileContext_XMLTagParsing(t *testing.T) {
+	tmpDir := t.TempDir()
+	origWd, _ := os.Getwd()
+	_ = os.Chdir(tmpDir)
+	defer func() { _ = os.Chdir(origWd) }()
+
+	subDir := filepath.Join("mp", "policy", "model")
+	_ = os.MkdirAll(subDir, 0755)
+	filePath := filepath.Join(subDir, "PolicyResource.java")
+	_ = os.WriteFile(filePath, []byte("package com.vmware; public class PolicyResource {}"), 0644)
+
+	ctx := context.Background()
+
+	xmlPrompt := `
+	<checker>FB.BC_UNCONFIRMED_CAST</checker>
+	<file>mp/policy/model/PolicyResource.java</file>
+	<line>86</line>
+	`
+
+	enriched := EnrichPromptWithFileContext(ctx, nil, xmlPrompt)
+
+	if !strings.Contains(enriched, "[ATTACHED FILE CONTEXT: mp/policy/model/PolicyResource.java]") {
+		t.Errorf("failed to parse file path wrapped inside XML tags:\n%s", enriched)
+	}
+}
+
+func TestEnrichPromptWithFileContext_StackTraceParsing(t *testing.T) {
+	tmpDir := t.TempDir()
+	origWd, _ := os.Getwd()
+	_ = os.Chdir(tmpDir)
+	defer func() { _ = os.Chdir(origWd) }()
+
+	subDir := filepath.Join("mp", "policy", "service")
+	_ = os.MkdirAll(subDir, 0755)
+	filePath := filepath.Join(subDir, "BasePolicyPathUtil.java")
+	_ = os.WriteFile(filePath, []byte("package com.vmware; public class BasePolicyPathUtil {}"), 0644)
+
+	_ = os.MkdirAll("datapath", 0755)
+	_ = os.WriteFile(filepath.Join("datapath", "data.json"), []byte("{}"), 0644)
+
+	ctx := context.Background()
+
+	stackTraceInput := `
+	Caused by: com.vmware.nsx.management.common.exceptions.ValidationException
+		at com.vmware.nsx.management.policy.policyframework.service.BasePolicyPathUtil.populatePolicyPaths(BasePolicyPathUtil.java:453)
+		at com.vmware.nsx.management.policy.policyframework.service.BasePolicyPathUtil.init(BasePolicyPathUtil.java:392)
+	`
+
+	enriched := EnrichPromptWithFileContext(ctx, nil, stackTraceInput)
+
+	if !strings.Contains(enriched, "[ATTACHED FILE CONTEXT: mp/policy/service/BasePolicyPathUtil.java]") {
+		t.Errorf("failed to attach BasePolicyPathUtil.java from stack trace:\n%s", enriched)
+	}
+
+	if strings.Contains(enriched, "ATTACHED PACKAGE") && strings.Contains(enriched, "datapath") {
+		t.Errorf("incorrectly matched 'datapath' as a directory bundle from stack trace word")
+	}
 }
 
 func TestFormatSessionResumePreview(t *testing.T) {
@@ -74,12 +155,10 @@ func TestFormatSessionResumePreview(t *testing.T) {
 
 	out := FormatSessionResumePreview(messages, 10)
 
-	// 1. Assert System prompt is excluded
 	if strings.Contains(out, "System prompt") {
 		t.Errorf("failed to exclude system prompt from transcript")
 	}
 
-	// 2. Assert User messages are included and auto-context bloat is successfully stripped
 	if !strings.Contains(out, "Look at this file.") {
 		t.Errorf("missing user content")
 	}
@@ -90,7 +169,6 @@ func TestFormatSessionResumePreview(t *testing.T) {
 		t.Errorf("missing omit marker for stripped context")
 	}
 
-	// 3. Assert Assistant / Tool Calls / Tool Results format correctly
 	if !strings.Contains(out, "I will read it now.") {
 		t.Errorf("missing assistant text content")
 	}
@@ -101,8 +179,6 @@ func TestFormatSessionResumePreview(t *testing.T) {
 		t.Errorf("failed to truncate multiline tool output to a single line preview")
 	}
 
-	// 4. Assert distinct styling for System Warnings
-	// (Check for the emoji prefix and ensure it wasn't formatted as a standard User message)
 	if !strings.Contains(out, "⚙️  System:") {
 		t.Errorf("failed to format [SYSTEM WARNING] with the System emoji prefix")
 	}
@@ -111,39 +187,45 @@ func TestFormatSessionResumePreview(t *testing.T) {
 	}
 }
 
-func TestEnrichPromptWithFileContext_StackTraceParsing(t *testing.T) {
-	tmpDir := t.TempDir()
-	origWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
-	defer func() { _ = os.Chdir(origWd) }()
+func TestCleanModelResponseContent(t *testing.T) {
+	input := `<|channel|>thought
+Thinking process here...
+<|channel|>
+Hello world!`
 
-	// Create a source file in a nested directory
-	subDir := filepath.Join("mp", "policy", "service")
-	_ = os.MkdirAll(subDir, 0755)
-	filePath := filepath.Join(subDir, "BasePolicyPathUtil.java")
-	_ = os.WriteFile(filePath, []byte("package com.vmware; public class BasePolicyPathUtil {}"), 0644)
+	cleaned := CleanModelResponseContent(input)
+	if strings.Contains(cleaned, "thought") || strings.Contains(cleaned, "Thinking process") {
+		t.Errorf("failed to clean Gemma 4 channel thought tags, got: %s", cleaned)
+	}
+	if cleaned != "Hello world!" {
+		t.Errorf("expected 'Hello world!', got: %s", cleaned)
+	}
+}
 
-	// Create a dummy 'datapath' folder that should NOT be auto-bundled
-	_ = os.MkdirAll("datapath", 0755)
-	_ = os.WriteFile(filepath.Join("datapath", "data.json"), []byte("{}"), 0644)
+func TestRepairToolCallArguments(t *testing.T) {
+	rawHallucinated := `{"filepaths": "single/file/path.go"}`
+	repaired := RepairToolCallArguments(rawHallucinated)
 
-	ctx := context.Background()
+	expected := `{"filepaths": ["single/file/path.go"]}`
+	if repaired != expected {
+		t.Errorf("expected '%s', got '%s'", expected, repaired)
+	}
+}
 
-	stackTraceInput := `
-	Caused by: com.vmware.nsx.management.common.exceptions.ValidationException
-		at com.vmware.nsx.management.policy.policyframework.service.BasePolicyPathUtil.populatePolicyPaths(BasePolicyPathUtil.java:453)
-		at com.vmware.nsx.management.policy.policyframework.service.BasePolicyPathUtil.init(BasePolicyPathUtil.java:392)
-	`
-
-	enriched := EnrichPromptWithFileContext(ctx, nil, stackTraceInput)
-
-	// 1. Must locate and attach BasePolicyPathUtil.java despite the :453 line number
-	if !strings.Contains(enriched, "[ATTACHED FILE CONTEXT: mp/policy/service/BasePolicyPathUtil.java]") {
-		t.Errorf("failed to attach BasePolicyPathUtil.java from stack trace:\n%s", enriched)
+func TestTrimOldToolResults(t *testing.T) {
+	messages := []types.Message{
+		{Role: "user", Content: "Run tests"},
+		{Role: "tool", Content: strings.Repeat("A", 1000)}, // Old tool output
+		{Role: "user", Content: "Run again"},
+		{Role: "tool", Content: strings.Repeat("B", 1000)}, // Recent tool output
 	}
 
-	// 2. Must NOT attach the 'datapath' directory
-	if strings.Contains(enriched, "ATTACHED PACKAGE") && strings.Contains(enriched, "datapath") {
-		t.Errorf("incorrectly matched 'datapath' as a directory bundle from stack trace word")
+	trimmed := TrimOldToolResults(messages, 1)
+
+	if !strings.Contains(trimmed[1].Content, "superseded") {
+		t.Errorf("failed to truncate old tool output: %s", trimmed[1].Content)
+	}
+	if trimmed[3].Content != strings.Repeat("B", 1000) {
+		t.Errorf("incorrectly truncated recent tool output")
 	}
 }
