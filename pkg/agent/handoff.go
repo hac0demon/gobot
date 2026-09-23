@@ -112,7 +112,8 @@ func GenerateHandoffDocument(ctx context.Context, lctx *LoopContext, targetPath 
 	return targetPath, nil
 }
 
-// PromptACPHandoffDialog presents the 4-option menu before triggering ACP delegation
+// PromptACPHandoffDialog presents the 4-option menu before triggering ACP delegation.
+// Returns (shouldResume bool, err error). If shouldResume is true, the caller must 'continue' the loop.
 func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt string) (bool, error) {
 	drainStdin()
 
@@ -131,12 +132,12 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 	case "", "1":
 		fmt.Println("\n\033[35m🤝 Proceeding with ACP Claude Code Delegation...\033[0m")
 
-		// Build clean, structured ACP task prompt to prevent "Task not clear" rejection from Claude
 		goal, history := BuildCleanHandoffContext(lctx, prompt)
 		acpPrompt := fmt.Sprintf("TASK SPECIFICATION:\n%s\n\nRECENT CONTEXT & ATTEMPTS:\n%s\n\nINSTRUCTION: Please take over and complete this task in the current project codebase.", goal, history)
 
 		err := acp.DelegateTask(ctx, "claude-agent-acp", acpPrompt)
-		return true, err
+		// Return FALSE because we handed off to Claude, local GoBot loop should stop
+		return false, err
 
 	case "2":
 		docPath, err := GenerateHandoffDocument(ctx, lctx, "")
@@ -146,6 +147,7 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 		}
 		fmt.Printf("\033[32m✔ Handoff document generated successfully at '%s'\033[0m\n", docPath)
 		fmt.Println("\033[36m💡 Start a fresh GoBot session with '--resume' or start a new task using this file.\033[0m")
+		// Return FALSE because session is ending for manual restart
 		return false, nil
 
 	case "3":
@@ -159,7 +161,11 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 				Content: fmt.Sprintf("[USER GUIDANCE AFTER STALLED TURN]: %s", customInput),
 			})
 			fmt.Println("\033[32m✔ Custom instruction added to history. Resuming local execution...\033[0m")
+
+			// RETURN TRUE: This explicitly tells the calling loop to 'continue' instead of breaking!
+			return true, nil
 		}
+		// If they left it blank, abort
 		return false, nil
 
 	case "4":

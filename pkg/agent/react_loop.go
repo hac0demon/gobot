@@ -122,8 +122,19 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		fullPrompt := fmt.Sprintf("%s\n\n%s", (*lctx.Messages)[0].Content, lastUserMsg)
 
 		// Trigger interactive 4-option dialog
-		_, err := PromptACPHandoffDialog(ctx, lctx, fullPrompt)
-		return err
+		shouldResume, err := PromptACPHandoffDialog(ctx, lctx, fullPrompt)
+		if err != nil {
+			return err
+		}
+
+		if shouldResume {
+			// User provided custom instructions (Option 3).
+			// Recursively restart the step loop with depth 0 to give the agent a fresh budget of turns.
+			return r.step(ctx, lctx, 0)
+		}
+
+		// For Options 1, 2, and 4, gracefully exit the step loop without crashing the app
+		return nil
 	}
 
 	PruneContextIfNecessary(lctx)
