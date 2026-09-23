@@ -220,7 +220,22 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 			r.repeatCount = 1
 		}
 
-		if r.repeatCount >= 2 {
+		if r.repeatCount >= 3 {
+			// HARD BREAKER: Do not execute the tools.
+			fmt.Println("\033[31m⛔ Hard Loop Breaker: Blocking repeated tool call.\033[0m")
+
+			// Create a synthetic tool error instead of running the tool
+			breakerMsg := types.Message{
+				Role: "user",
+				Content: "[SYSTEM INTERVENTION]: Tool execution BLOCKED. You have called this exact tool with these exact arguments 3 times in a row, resulting in an infinite loop. " +
+					"If a file is too large and being truncated, DO NOT keep reading it. Use 'search_grep' to find the specific lines you need. " +
+					"You MUST change your approach now.",
+			}
+			*lctx.Messages = append(*lctx.Messages, breakerMsg)
+
+			r.repeatCount++
+			// Skip actual tool execution and force the LLM to read the block message
+		} else if r.repeatCount == 2 {
 			fmt.Printf("\033[33m⚠️ Loop detected. Injecting reflection nudge.\033[0m\n")
 			*lctx.Messages = append(*lctx.Messages, types.Message{
 				Role:    "user",

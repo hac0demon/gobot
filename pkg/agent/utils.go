@@ -384,6 +384,50 @@ func RepairToolCallArguments(raw string) string {
 }
 
 func ParseFallbackToolCalls(msg *types.Message) {
+	// 1. Catch naked JSON code_editor blocks (Local models often draft these in markdown)
+	nakedEditorRe := regexp.MustCompile("(?s)```(?:json)?\\s*(\\{\\s*\"action\"\\s*:\\s*\"(?:write|replace_chunk)\".*?\\})\\s*```")
+	if matches := nakedEditorRe.FindStringSubmatch(msg.Content); len(matches) >= 2 && len(msg.ToolCalls) == 0 {
+		rawJsonArgs := RepairToolCallArguments(matches[1])
+		msg.ToolCalls = []types.ToolCall{{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: "code_editor", Arguments: rawJsonArgs},
+		}}
+		msg.Content = strings.TrimSpace(nakedEditorRe.ReplaceAllString(msg.Content, ""))
+		return
+	}
+
+	// 2. Catch naked bash blocks (Iterate over all blocks in case the first one isn't a bash command)
+	nakedBashRe := regexp.MustCompile("(?s)```(?:bash|sh|shell)?\\s*(.+?)\\s*```")
+	allMatches := nakedBashRe.FindAllStringSubmatch(msg.Content, -1)
+
+	for _, matches := range allMatches {
+		if len(matches) >= 2 && len(msg.ToolCalls) == 0 {
+			cmd := strings.TrimSpace(matches[1])
+
+			// Clean up leading prompt indicators if the LLM hallucinated them
+			cmd = strings.TrimPrefix(cmd, "$")
+			cmd = strings.TrimPrefix(cmd, ">")
+			cmd = strings.TrimSpace(cmd)
+
+			// Only auto-intercept common read-only or diagnostic commands
+			if strings.HasPrefix(cmd, "grep") || strings.HasPrefix(cmd, "ls") || strings.HasPrefix(cmd, "cat") || strings.HasPrefix(cmd, "find") || strings.HasPrefix(cmd, "bazel query") {
+				argsJSON, _ := json.Marshal(map[string]string{"command": cmd})
+				msg.ToolCalls = []types.ToolCall{{
+					ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+					Type:     "function",
+					Function: types.ToolCallFunction{Name: "run_terminal_command", Arguments: string(argsJSON)},
+				}}
+
+				// Safely remove only the matched bash block from the text content
+				escapedMatch := regexp.QuoteMeta(matches[0])
+				msg.Content = strings.TrimSpace(regexp.MustCompile(escapedMatch).ReplaceAllString(msg.Content, ""))
+				return
+			}
+		}
+	}
+
+	// 3. Existing fallback parsers for mangled tool call tags
 	catRe := regexp.MustCompile(`(?s)<\|tool_call\|?>call:(?:gobot:)?(?:cat|read|view)\s+([^\s\{]+)(?:<\|tool_call\|?>)?`)
 	if matches := catRe.FindStringSubmatch(msg.Content); len(matches) >= 2 {
 		filePath := strings.Trim(matches[1], "`'\"")

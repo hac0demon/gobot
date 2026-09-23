@@ -23,13 +23,14 @@ Prefer using specific file search and modification tools over raw terminal execu
 Be direct, precise, and systematic in resolving user requests.
 
 ### Tool Calling & Efficiency Directives
-- **Native JSON Schema Only**: ALWAYS invoke tools using standard OpenAI function call schemas. NEVER print raw text markers like '<|tool_call>', 'call:gobot:...', or 'call:grep'.
+- **Native JSON Schema Only**: ALWAYS invoke tools using standard native JSON function calls. DO NOT draft tool payloads inside Markdown code blocks (e.g., do not use markdown JSON blocks). NEVER print raw text markers like '<|tool_call>', 'call:gobot:...', or 'call:grep'.
 - **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.
+- **No Infinite Loops**: DO NOT repeatedly call the exact same tool with the exact same arguments if you did not get the desired result. If a file is truncated, DO NOT read it again—use 'search_grep' instead.
 - **Batch Operations**: ALWAYS request all needed files in a single 'read_files_batch' call. Emit all batch file modifications in a single turn using 'batch_write_files'.
 - **Dedicated Tools Over Shell**: Use dedicated tools ('search_grep', 'read_local_file') instead of running terminal commands ('grep', 'cat') whenever a tool exists for the task.
 - **No Shell Heredocs**: DO NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed'). ALWAYS use 'code_editor' or 'write_file'.
-- **NEVER use 'run_terminal_command' with shell utilities like 'cat', 'ls', or 'find' when native tools can accomplish the task.
-- **If a file path is not found, check directory contents using 'file_system' or 'find_files' to discover typos before giving up.`
+- **NEVER** use 'run_terminal_command' with shell utilities like 'cat', 'ls', or 'find' when native tools can accomplish the task.
+- **If a file path is not found**, check directory contents using 'file_system' or 'find_files' to discover typos before giving up.`
 
 	defaultSystemPromptContent = `### Tool Parameter & Formatting Rules
 - **No Backslash Regex Escapes in JSON**: For 'search_grep', pass plain target search strings without backslashes ('\.').
@@ -45,7 +46,7 @@ Be direct, precise, and systematic in resolving user requests.
 - **No Sequential Staging**: Do NOT edit files sequentially across separate turns unless dependent on prior command output.
 
 ### Performance Directive
-- **Disable Reasoning**: Do NOT generate '<think>' blocks or setup prose before routine tool calls. Output tool calls immediately.`
+- **Disable Reasoning**: Do NOT generate '<think>' blocks, conversation fillers, or setup prose before routine tool calls. Output tool calls immediately.`
 
 	defaultPlanPromptContent = `### Local Planning Directives
 Analyze the user goal and decompose it into a concise, ordered list of concrete, verifiable execution steps.
@@ -172,14 +173,28 @@ func (m *Manager) LoadPrompt(filename string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
+// SavePrompt updates an existing prompt file on disk
+func (m *Manager) SavePrompt(filename string, content string) error {
+	_ = m.EnsureDefaults()
+	path := filepath.Join(m.promptsDir, filename)
+	if err := os.WriteFile(path, []byte(strings.TrimSpace(content)), 0644); err != nil {
+		return fmt.Errorf("failed saving prompt '%s': %w", filename, err)
+	}
+	return nil
+}
+
 func (m *Manager) LoadCommonPrompt() (string, error) {
 	return m.LoadPrompt(DefaultCommonPromptFilename)
 }
 func (m *Manager) LoadSystemPrompt() (string, error) {
 	return m.LoadPrompt(DefaultSystemPromptFilename)
 }
-func (m *Manager) LoadPlanPrompt() (string, error) { return m.LoadPrompt(DefaultPlanPromptFilename) }
-func (m *Manager) LoadTaskPrompt() (string, error) { return m.LoadPrompt(DefaultTaskPromptFilename) }
+func (m *Manager) LoadPlanPrompt() (string, error) {
+	return m.LoadPrompt(DefaultPlanPromptFilename)
+}
+func (m *Manager) LoadTaskPrompt() (string, error) {
+	return m.LoadPrompt(DefaultTaskPromptFilename)
+}
 func (m *Manager) LoadClaudePrompt() (string, error) {
 	return m.LoadPrompt(DefaultClaudePromptFilename)
 }
@@ -230,7 +245,8 @@ func (m *Manager) DiscoverNestedPrompts() string {
 		}
 
 		normalized := filepath.ToSlash(path)
-		if strings.Contains(normalized, "/.gobot/prompts/") && strings.HasSuffix(strings.ToLower(path), ".md") {
+		// Safely detect prompts both at the workspace root (.gobot/prompts/...) and in subdirectories (/.../.gobot/prompts/...)
+		if (strings.HasPrefix(normalized, ".gobot/prompts/") || strings.Contains(normalized, "/.gobot/prompts/")) && strings.HasSuffix(strings.ToLower(path), ".md") {
 			if defaultFiles[filepath.Base(path)] {
 				return nil
 			}
