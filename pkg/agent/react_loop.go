@@ -137,6 +137,8 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		return nil
 	}
 
+	DeduplicateContextAttachments(lctx.Messages)
+
 	PruneContextIfNecessary(lctx)
 
 	var toolsDef interface{}
@@ -167,11 +169,13 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 
 	assistantMsg := chatResp.Choices[0].Message
-	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
-
-	if len(assistantMsg.ToolCalls) == 0 && strings.Contains(assistantMsg.Content, "<|tool_call|>") {
+	// 2. Extract trapped tool calls BEFORE cleaning the content
+	if len(assistantMsg.ToolCalls) == 0 {
 		ParseFallbackToolCalls(&assistantMsg)
 	}
+
+	// 3. Now clean whatever is left (e.g., stripping the <|channel>thought tags)
+	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
 
 	// --- NEW: MLX / LM STUDIO TRUNCATION RECOVERY ---
 	// If MLX split the payload at an internal Bash brace '}', it dumps the missing tail into Content

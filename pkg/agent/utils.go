@@ -383,34 +383,135 @@ func RepairToolCallArguments(raw string) string {
 	return sbEscapes.String()
 }
 
+// DeduplicateContextAttachments prevents context bloat by ensuring auto-attached files
+// are only kept the FIRST time they appear in the conversation history.
+func DeduplicateContextAttachments(messages *[]types.Message) {
+	seen := make(map[string]bool)
+	headerRe := regexp.MustCompile(`\[ATTACHED (?:FILE CONTEXT|PACKAGE FILES): (.*?)\]:`)
+
+	for i := range *messages {
+		if (*messages)[i].Role == "user" || (*messages)[i].Role == "system" {
+			content := (*messages)[i].Content
+			matches := headerRe.FindAllStringSubmatchIndex(content, -1)
+			if len(matches) == 0 {
+				continue
+			}
+
+			var result strings.Builder
+			lastIndex := 0
+
+			for j, match := range matches {
+				// match[0]:match[1] is the full header: "[ATTACHED FILE CONTEXT: path]:"
+				// match[2]:match[3] is the captured path
+				path := content[match[2]:match[3]]
+
+				// Find where this block ends (start of the NEXT match, or end of string)
+				endOfBlock := len(content)
+				if j+1 < len(matches) {
+					endOfBlock = matches[j+1][0]
+				}
+
+				// Write any standard text that appeared before this header
+				result.WriteString(content[lastIndex:match[0]])
+
+				if seen[path] {
+					// Duplicate found: Write the header, substitute the payload, and skip the original block
+					result.WriteString(content[match[0]:match[1]])
+					result.WriteString("\n(Content omitted - already present in earlier context)\n\n")
+				} else {
+					// First time seeing this file: Mark as seen and write the header + full content
+					seen[path] = true
+					result.WriteString(content[match[0]:endOfBlock])
+				}
+
+				lastIndex = endOfBlock
+			}
+
+			// Write any remaining text after the last block
+			result.WriteString(content[lastIndex:])
+			(*messages)[i].Content = result.String()
+		}
+	}
+}
+
 func ParseFallbackToolCalls(msg *types.Message) {
-	// 1. Catch naked JSON code_editor blocks (Local models often draft these in markdown)
-	nakedEditorRe := regexp.MustCompile("(?s)```(?:json)?\\s*(\\{\\s*\"action\"\\s*:\\s*\"(?:write|replace_chunk)\".*?\\})\\s*```")
-	if matches := nakedEditorRe.FindStringSubmatch(msg.Content); len(matches) >= 2 && len(msg.ToolCalls) == 0 {
-		rawJsonArgs := RepairToolCallArguments(matches[1])
-		msg.ToolCalls = []types.ToolCall{{
-			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
-			Type:     "function",
-			Function: types.ToolCallFunction{Name: "code_editor", Arguments: rawJsonArgs},
-		}}
-		msg.Content = strings.TrimSpace(nakedEditorRe.ReplaceAllString(msg.Content, ""))
+	// If the system already natively parsed tool calls, skip fallback
+	if len(msg.ToolCalls) > 0 {
 		return
 	}
 
-	// 2. Catch naked bash blocks (Iterate over all blocks in case the first one isn't a bash command)
-	nakedBashRe := regexp.MustCompile("(?s)```(?:bash|sh|shell)?\\s*(.+?)\\s*```")
-	allMatches := nakedBashRe.FindAllStringSubmatch(msg.Content, -1)
+	fmt.Println("\n\033[41m\033[37m [DEBUG] ParseFallbackToolCalls TRIGGERED \033[0m")
+	fmt.Printf("[DEBUG] Message Content Length: %d characters\n", len(msg.Content))
 
-	for _, matches := range allMatches {
+	// 1. Extreme Fallback: Greedy JSON Extraction
+	start := strings.Index(msg.Content, "{")
+	end := strings.LastIndex(msg.Content, "}")
+
+	fmt.Printf("[DEBUG] Found start '{' at index: %d, end '}' at index: %d\n", start, end)
+
+	if start != -1 && end != -1 && end > start {
+		rawJson := msg.Content[start : end+1]
+		fmt.Printf("[DEBUG] Extracted JSON block length: %d characters\n", len(rawJson))
+
+		// Scrub invisible non-breaking spaces (U+00A0) and smart quotes
+		rawJson = strings.ReplaceAll(rawJson, "\u00a0", " ")
+		rawJson = strings.ReplaceAll(rawJson, "“", "\"")
+		rawJson = strings.ReplaceAll(rawJson, "”", "\"")
+
+		// Regex check for keys
+		hasPattern := regexp.MustCompile(`(?i)"pattern"\s*:`).MatchString(rawJson)
+		hasReplacement := regexp.MustCompile(`(?i)"replacement"\s*:`).MatchString(rawJson)
+		hasAction := regexp.MustCompile(`(?i)"action"\s*:`).MatchString(rawJson)
+		hasFilepath := regexp.MustCompile(`(?i)"filepath"\s*:`).MatchString(rawJson)
+
+		fmt.Printf("[DEBUG] Key Match Results -> Pattern: %v | Replacement: %v | Action: %v | Filepath: %v\n",
+			hasPattern, hasReplacement, hasAction, hasFilepath)
+
+		toolName := ""
+		if hasPattern && hasReplacement {
+			toolName = "modify_file_regex"
+		} else if hasAction && hasFilepath {
+			toolName = "code_editor"
+		} else if regexp.MustCompile(`(?i)"command"\s*:`).MatchString(rawJson) {
+			toolName = "run_terminal_command"
+		} else if regexp.MustCompile(`(?i)"files"\s*:`).MatchString(rawJson) {
+			toolName = "batch_write_files"
+		} else if regexp.MustCompile(`(?i)"query"\s*:`).MatchString(rawJson) {
+			toolName = "search_grep"
+		}
+
+		fmt.Printf("[DEBUG] Resolved Target Tool: '%s'\n", toolName)
+
+		if toolName != "" {
+			rawJson = RepairToolCallArguments(rawJson)
+			msg.ToolCalls = []types.ToolCall{{
+				ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+				Type:     "function",
+				Function: types.ToolCallFunction{Name: toolName, Arguments: rawJson},
+			}}
+
+			msg.Content = "" // Clear the content so it doesn't show as a chat message
+			fmt.Println("\033[42m\033[30m [DEBUG] SUCCESS: Tool Call Intercepted and Injected \033[0m")
+			return
+		} else {
+			fmt.Println("\033[43m\033[30m [DEBUG] FAILED: Could not resolve a tool name from the JSON keys \033[0m")
+		}
+	} else {
+		fmt.Println("\033[43m\033[30m [DEBUG] FAILED: No { } JSON boundaries found in text \033[0m")
+	}
+
+	// 2. Catch naked bash blocks
+	nakedBashRe := regexp.MustCompile("(?s)```(?:bash|sh|shell)?[\\s\u00a0]*(.*?)(?:```|$)")
+	allBashMatches := nakedBashRe.FindAllStringSubmatch(msg.Content, -1)
+
+	for _, matches := range allBashMatches {
 		if len(matches) >= 2 && len(msg.ToolCalls) == 0 {
 			cmd := strings.TrimSpace(matches[1])
 
-			// Clean up leading prompt indicators if the LLM hallucinated them
 			cmd = strings.TrimPrefix(cmd, "$")
 			cmd = strings.TrimPrefix(cmd, ">")
 			cmd = strings.TrimSpace(cmd)
 
-			// Only auto-intercept common read-only or diagnostic commands
 			if strings.HasPrefix(cmd, "grep") || strings.HasPrefix(cmd, "ls") || strings.HasPrefix(cmd, "cat") || strings.HasPrefix(cmd, "find") || strings.HasPrefix(cmd, "bazel query") {
 				argsJSON, _ := json.Marshal(map[string]string{"command": cmd})
 				msg.ToolCalls = []types.ToolCall{{
@@ -418,10 +519,7 @@ func ParseFallbackToolCalls(msg *types.Message) {
 					Type:     "function",
 					Function: types.ToolCallFunction{Name: "run_terminal_command", Arguments: string(argsJSON)},
 				}}
-
-				// Safely remove only the matched bash block from the text content
-				escapedMatch := regexp.QuoteMeta(matches[0])
-				msg.Content = strings.TrimSpace(regexp.MustCompile(escapedMatch).ReplaceAllString(msg.Content, ""))
+				msg.Content = strings.TrimSpace(strings.Replace(msg.Content, matches[0], "", 1))
 				return
 			}
 		}

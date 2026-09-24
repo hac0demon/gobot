@@ -198,11 +198,12 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 
 	assistantMsg := chatResp.Choices[0].Message
-	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
 
-	if len(assistantMsg.ToolCalls) == 0 && strings.Contains(assistantMsg.Content, "<|tool_call|>") {
+	if len(assistantMsg.ToolCalls) == 0 {
 		ParseFallbackToolCalls(&assistantMsg)
 	}
+
+	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
 
 	if assistantMsg.Content != "" {
 		fmt.Printf("\n%s \033[1mGoBot Executor:\033[%s]\033[0m %s: %s\n",

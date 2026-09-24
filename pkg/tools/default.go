@@ -25,4 +25,5 @@ func RegisterDefaultTools(r *Registry) {
 
 	// Phase 3: Code Editor & GitHub
 	r.Register(&CodeEditorTool{})
+	r.Register(&RegexEditTool{})
 }

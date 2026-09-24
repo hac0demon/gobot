@@ -126,6 +126,75 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 	}
 }
 
+// RegexEditTool allows agents to perform regex-based substitutions in a file
+type RegexEditTool struct{}
+
+func (t *RegexEditTool) Name() string      { return "modify_file_regex" }
+func (t *RegexEditTool) IsDangerous() bool { return true }
+
+func (t *RegexEditTool) Definition() ToolDefinition {
+	return ToolDefinition{
+		Type: "function",
+		Function: FunctionDef{
+			Name:        t.Name(),
+			Description: "Modify a file by replacing content that matches a regular expression. Use this when 'replace_chunk' in 'code_editor' fails due to whitespace mismatch.",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"filepath": map[string]interface{}{
+						"type":        "string",
+						"description": "Path to the file to modify.",
+					},
+					"pattern": map[string]interface{}{
+						"type":        "string",
+						"description": "The regular expression to match. Note: JSON requires escaping backslashes (e.g. \\\\s+).",
+					},
+					"replacement": map[string]interface{}{
+						"type":        "string",
+						"description": "The string to replace the matched content with. Use $1, $2 for capture groups.",
+					},
+				},
+				"required": []string{"filepath", "pattern", "replacement"},
+			},
+		},
+	}
+}
+
+func (t *RegexEditTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	var params struct {
+		Filepath    string `json:"filepath"`
+		Pattern     string `json:"pattern"`
+		Replacement string `json:"replacement"`
+	}
+
+	if err := json.Unmarshal(args, &params); err != nil {
+		return "", fmt.Errorf("invalid arguments: %v", err)
+	}
+
+	data, err := os.ReadFile(params.Filepath)
+	if err != nil {
+		return "", fmt.Errorf("failed to read file '%s': %v", params.Filepath, err)
+	}
+
+	re, err := regexp.Compile(params.Pattern)
+	if err != nil {
+		return "", fmt.Errorf("invalid regex pattern '%s': %v", params.Pattern, err)
+	}
+
+	content := string(data)
+	if !re.MatchString(content) {
+		return "", fmt.Errorf("regex pattern '%s' did not match any content in the file", params.Pattern)
+	}
+
+	newContent := re.ReplaceAllString(content, params.Replacement)
+
+	if err := os.WriteFile(params.Filepath, []byte(newContent), 0644); err != nil {
+		return "", fmt.Errorf("failed to write file '%s': %v", params.Filepath, err)
+	}
+
+	return fmt.Sprintf("Successfully modified file '%s' using regex pattern.", params.Filepath), nil
+}
+
 func (t *BatchWriteFilesTool) Name() string      { return "batch_write_files" }
 func (t *BatchWriteFilesTool) IsDangerous() bool { return true }
 
