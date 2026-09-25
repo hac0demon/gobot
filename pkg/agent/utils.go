@@ -434,43 +434,79 @@ func DeduplicateContextAttachments(messages *[]types.Message) {
 	}
 }
 
+// extractBraceBlocks safely extracts multiple {...} blocks, ignoring nested braces inside code chunks.
+func extractBraceBlocks(text string) []string {
+	var blocks []string
+	depth := 0
+	inString := false
+	escaped := false
+	startIdx := -1
+
+	for i := 0; i < len(text); i++ {
+		char := text[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if char == '\\' {
+				escaped = true
+			} else if char == '"' {
+				inString = false
+			}
+		} else {
+			if char == '"' {
+				inString = true
+			} else if char == '{' {
+				if depth == 0 {
+					startIdx = i
+				}
+				depth++
+			} else if char == '}' {
+				depth--
+				if depth == 0 && startIdx != -1 {
+					blocks = append(blocks, text[startIdx:i+1])
+					startIdx = -1
+				}
+			}
+		}
+	}
+
+	// Fallback if the LLM got cut off and braces are unmatched
+	if depth > 0 && startIdx != -1 {
+		endIdx := strings.LastIndex(text, "}")
+		if endIdx > startIdx {
+			blocks = append(blocks, text[startIdx:endIdx+1])
+		}
+	}
+	return blocks
+}
+
 func ParseFallbackToolCalls(msg *types.Message) {
-	// If the system already natively parsed tool calls, skip fallback
 	if len(msg.ToolCalls) > 0 {
 		return
 	}
 
 	fmt.Println("\n\033[41m\033[37m [DEBUG] ParseFallbackToolCalls TRIGGERED \033[0m")
-	fmt.Printf("[DEBUG] Message Content Length: %d characters\n", len(msg.Content))
 
-	// 1. Extreme Fallback: Greedy JSON Extraction
-	start := strings.Index(msg.Content, "{")
-	end := strings.LastIndex(msg.Content, "}")
+	blocks := extractBraceBlocks(msg.Content)
+	var interceptedCalls []types.ToolCall
 
-	fmt.Printf("[DEBUG] Found start '{' at index: %d, end '}' at index: %d\n", start, end)
-
-	if start != -1 && end != -1 && end > start {
-		rawJson := msg.Content[start : end+1]
-		fmt.Printf("[DEBUG] Extracted JSON block length: %d characters\n", len(rawJson))
-
-		// Scrub invisible non-breaking spaces (U+00A0) and smart quotes
+	for _, rawJson := range blocks {
+		// 1. Sanitize Gemma's native fine-tuned format (<|"|> tags, and backticks instead of quotes)
+		rawJson = strings.ReplaceAll(rawJson, "<|\"|>", `"`)
+		rawJson = strings.ReplaceAll(rawJson, "`", `"`)
 		rawJson = strings.ReplaceAll(rawJson, "\u00a0", " ")
-		rawJson = strings.ReplaceAll(rawJson, "“", "\"")
-		rawJson = strings.ReplaceAll(rawJson, "”", "\"")
+		rawJson = strings.ReplaceAll(rawJson, "“", `"`)
+		rawJson = strings.ReplaceAll(rawJson, "”", `"`)
 
-		// Regex check for keys
-		hasPattern := regexp.MustCompile(`(?i)"pattern"\s*:`).MatchString(rawJson)
-		hasReplacement := regexp.MustCompile(`(?i)"replacement"\s*:`).MatchString(rawJson)
-		hasAction := regexp.MustCompile(`(?i)"action"\s*:`).MatchString(rawJson)
-		hasFilepath := regexp.MustCompile(`(?i)"filepath"\s*:`).MatchString(rawJson)
+		// 2. Quote unquoted keys (e.g. action: -> "action":)
+		keyRe := regexp.MustCompile(`([\{\,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:`)
+		rawJson = keyRe.ReplaceAllString(rawJson, `$1"$2":`)
 
-		fmt.Printf("[DEBUG] Key Match Results -> Pattern: %v | Replacement: %v | Action: %v | Filepath: %v\n",
-			hasPattern, hasReplacement, hasAction, hasFilepath)
-
+		// 3. Identify the tool based on the keys inside the block
 		toolName := ""
-		if hasPattern && hasReplacement {
+		if regexp.MustCompile(`(?i)"pattern"\s*:`).MatchString(rawJson) && regexp.MustCompile(`(?i)"replacement"\s*:`).MatchString(rawJson) {
 			toolName = "modify_file_regex"
-		} else if hasAction && hasFilepath {
+		} else if regexp.MustCompile(`(?i)"action"\s*:`).MatchString(rawJson) && regexp.MustCompile(`(?i)"filepath"\s*:`).MatchString(rawJson) {
 			toolName = "code_editor"
 		} else if regexp.MustCompile(`(?i)"command"\s*:`).MatchString(rawJson) {
 			toolName = "run_terminal_command"
@@ -480,24 +516,22 @@ func ParseFallbackToolCalls(msg *types.Message) {
 			toolName = "search_grep"
 		}
 
-		fmt.Printf("[DEBUG] Resolved Target Tool: '%s'\n", toolName)
-
 		if toolName != "" {
+			fmt.Printf("\033[42m\033[30m [DEBUG] SUCCESS: Intercepted '%s' Tool Call! \033[0m\n", toolName)
 			rawJson = RepairToolCallArguments(rawJson)
-			msg.ToolCalls = []types.ToolCall{{
+			interceptedCalls = append(interceptedCalls, types.ToolCall{
 				ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
 				Type:     "function",
 				Function: types.ToolCallFunction{Name: toolName, Arguments: rawJson},
-			}}
-
-			msg.Content = "" // Clear the content so it doesn't show as a chat message
-			fmt.Println("\033[42m\033[30m [DEBUG] SUCCESS: Tool Call Intercepted and Injected \033[0m")
-			return
-		} else {
-			fmt.Println("\033[43m\033[30m [DEBUG] FAILED: Could not resolve a tool name from the JSON keys \033[0m")
+			})
 		}
-	} else {
-		fmt.Println("\033[43m\033[30m [DEBUG] FAILED: No { } JSON boundaries found in text \033[0m")
+	}
+
+	// If we successfully translated the Gemma formatting into standard JSON tools, attach them!
+	if len(interceptedCalls) > 0 {
+		msg.ToolCalls = interceptedCalls
+		msg.Content = "" // clear text output
+		return
 	}
 
 	// 2. Catch naked bash blocks

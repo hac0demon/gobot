@@ -216,7 +216,23 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	r.persist(lctx)
 
 	if len(assistantMsg.ToolCalls) > 0 {
-		sig := GetToolCallSignature(assistantMsg.ToolCalls)
+		sig := ""
+		for _, tc := range assistantMsg.ToolCalls {
+			if tc.Function.Name == "write_file" || tc.Function.Name == "code_editor" {
+				// Extract just the filepath using a quick regex so we don't hash the massive content body
+				pathMatch := regexp.MustCompile(`"filepath"\s*:\s*"([^"]+)"`).FindStringSubmatch(tc.Function.Arguments)
+				path := "unknown_path"
+				if len(pathMatch) > 1 {
+					path = pathMatch[1]
+				}
+				// Signature is just the tool name + target file
+				sig += fmt.Sprintf("%s:%s|", tc.Function.Name, path)
+			} else {
+				// For standard tools (run_terminal_command, etc), hash the whole payload
+				sig += fmt.Sprintf("%s:%s|", tc.Function.Name, tc.Function.Arguments)
+			}
+		}
+
 		if r.lastToolSig == sig {
 			r.repeatCount++
 		} else {
