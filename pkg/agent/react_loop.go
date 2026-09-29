@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gobot/pkg/events"
+	"regexp"
 )
 
 type ReActLoop struct {
@@ -138,13 +139,17 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	}
 
 	DeduplicateContextAttachments(lctx.Messages)
-
 	PruneContextIfNecessary(lctx)
 
 	var toolsDef interface{}
 	if lctx.Registry != nil {
 		toolsDef = lctx.Registry.GetDefinitions()
 	}
+
+	// --- ADAPTER INITIALIZATION ---
+	adapter := GetToolAdapter(*lctx.ModelID)
+	InjectAdapterInstructions(lctx.Messages, adapter)
+	// ------------------------------
 
 	maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
 	if err != nil {
@@ -169,10 +174,16 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 
 	assistantMsg := chatResp.Choices[0].Message
-	// 2. Extract trapped tool calls BEFORE cleaning the content
+
+	// --- USE THE DYNAMIC ADAPTER TO PARSE TOOLS ---
 	if len(assistantMsg.ToolCalls) == 0 {
-		ParseFallbackToolCalls(&assistantMsg)
+		extractedCalls, cleanedContent := adapter.ParseToolCalls(assistantMsg.Content)
+		if len(extractedCalls) > 0 {
+			assistantMsg.ToolCalls = extractedCalls
+			assistantMsg.Content = cleanedContent
+		}
 	}
+	// ----------------------------------------------
 
 	// 3. Now clean whatever is left (e.g., stripping the <|channel>thought tags)
 	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)

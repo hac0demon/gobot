@@ -172,6 +172,11 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 		toolsDef = lctx.Registry.GetDefinitions()
 	}
 
+	// --- ADAPTER INITIALIZATION ---
+	adapter := GetToolAdapter(*lctx.ModelID)
+	InjectAdapterInstructions(lctx.Messages, adapter)
+	// ------------------------------
+
 	maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
 	if err != nil {
 		return false, fmt.Errorf("context allocation error: %w", err)
@@ -199,9 +204,15 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 
 	assistantMsg := chatResp.Choices[0].Message
 
+	// --- USE THE DYNAMIC ADAPTER TO PARSE TOOLS ---
 	if len(assistantMsg.ToolCalls) == 0 {
-		ParseFallbackToolCalls(&assistantMsg)
+		extractedCalls, cleanedContent := adapter.ParseToolCalls(assistantMsg.Content)
+		if len(extractedCalls) > 0 {
+			assistantMsg.ToolCalls = extractedCalls
+			assistantMsg.Content = cleanedContent
+		}
 	}
+	// ----------------------------------------------
 
 	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
 

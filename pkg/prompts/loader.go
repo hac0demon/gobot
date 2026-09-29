@@ -23,7 +23,6 @@ Prefer using specific file search and modification tools over raw terminal execu
 Be direct, precise, and systematic in resolving user requests.
 
 ### Tool Calling & Efficiency Directives
-- **Native JSON Schema Only**: ALWAYS invoke tools using standard native JSON function calls. DO NOT draft tool payloads inside Markdown code blocks (e.g., do not use markdown JSON blocks). NEVER print raw text markers like '<|tool_call>', 'call:gobot:...', or 'call:grep'.
 - **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.
 - **No Infinite Loops**: DO NOT repeatedly call the exact same tool with the exact same arguments if you did not get the desired result. If a file is truncated, DO NOT read it again—use 'search_grep' instead.
 - **Batch Operations**: ALWAYS request all needed files in a single 'read_files_batch' call. Emit all batch file modifications in a single turn using 'batch_write_files'.
@@ -33,9 +32,8 @@ Be direct, precise, and systematic in resolving user requests.
 - **If a file path is not found**, check directory contents using 'file_system' or 'find_files' to discover typos before giving up.`
 
 	defaultSystemPromptContent = `### Tool Parameter & Formatting Rules
-- **No Backslash Regex Escapes in JSON**: For 'search_grep', pass plain target search strings without backslashes ('\.').
+- **No Backslash Regex Escapes**: For 'search_grep', pass plain target search strings without backslashes ('\.').
 - **Single Quotes for Inner Shell Arguments**: Inside 'run_terminal_command', use single quotes for inner command parameters.
-- **Strict JSON Parameters**: Ensure all function parameters pass valid JSON keys and string values without unescaped quotes.
 
 ### Refactoring & Search Conventions
 - **Scope Search Tools**: Always restrict 'search_grep' and 'find_files' to specific subdirectories rather than searching the workspace root.
@@ -52,8 +50,7 @@ Be direct, precise, and systematic in resolving user requests.
 
 	defaultPlanPromptContent = `### Local Planning Directives
 Analyze the user goal and decompose it into a concise, ordered list of concrete, verifiable execution steps.
-Focus on identifying exact target files, required tool calls, and test verification steps.
-Output strictly valid JSON matching the requested plan schema.`
+Focus on identifying exact target files, required tool calls, and test verification steps.`
 
 	defaultTaskPromptContent = `### Task Specification Executor Directives
 You are an autonomous subagent assigned to execute an isolated task specification file.
