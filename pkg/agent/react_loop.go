@@ -25,7 +25,23 @@ func NewReActLoop(maxDepth int) *ReActLoop {
 
 // Helper to generate a unique key for a tool call
 func toolCallSignature(tc types.ToolCall) string {
-	return fmt.Sprintf("%s:%s", tc.Function.Name, tc.Function.Arguments)
+	if tc.Function.Name == "write_file" || tc.Function.Name == "code_editor" {
+		pathMatch := regexp.MustCompile(`"filepath"\s*:\s*"([^"]+)"`).FindStringSubmatch(tc.Function.Arguments)
+		if len(pathMatch) == 0 {
+			// write_file uses "path" instead of "filepath"
+			pathMatch = regexp.MustCompile(`"path"\s*:\s*"([^"]+)"`).FindStringSubmatch(tc.Function.Arguments)
+		}
+		path := "unknown_path"
+		if len(pathMatch) > 1 {
+			path = pathMatch[1]
+		}
+		return fmt.Sprintf("%s:%s", tc.Function.Name, path)
+	}
+
+	// Normalize whitespace to prevent LLM formatting variations from breaking the duplicate check
+	cleanArgs := strings.ReplaceAll(tc.Function.Arguments, " ", "")
+	cleanArgs = strings.ReplaceAll(cleanArgs, "\n", "")
+	return fmt.Sprintf("%s:%s", tc.Function.Name, cleanArgs)
 }
 
 func isDuplicateToolCall(messages []types.Message, sig string) bool {
@@ -158,7 +174,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    *lctx.Messages,
+		Messages:    adapter.PrepareMessagesForRequest(*lctx.Messages),
 		Tools:       lctx.Registry.GetDefinitions(),
 		Temperature: 0.1,
 		MaxTokens:   maxTokens,
@@ -229,19 +245,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	if len(assistantMsg.ToolCalls) > 0 {
 		sig := ""
 		for _, tc := range assistantMsg.ToolCalls {
-			if tc.Function.Name == "write_file" || tc.Function.Name == "code_editor" {
-				// Extract just the filepath using a quick regex so we don't hash the massive content body
-				pathMatch := regexp.MustCompile(`"filepath"\s*:\s*"([^"]+)"`).FindStringSubmatch(tc.Function.Arguments)
-				path := "unknown_path"
-				if len(pathMatch) > 1 {
-					path = pathMatch[1]
-				}
-				// Signature is just the tool name + target file
-				sig += fmt.Sprintf("%s:%s|", tc.Function.Name, path)
-			} else {
-				// For standard tools (run_terminal_command, etc), hash the whole payload
-				sig += fmt.Sprintf("%s:%s|", tc.Function.Name, tc.Function.Arguments)
-			}
+			sig += toolCallSignature(tc) + "|"
 		}
 
 		if r.lastToolSig == sig {
@@ -252,27 +256,30 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		}
 
 		if r.repeatCount >= 3 {
-			// HARD BREAKER: Do not execute the tools.
+			// HARD BREAKER: Satisfy Jinja schema by providing a 'tool' response for every tool call
 			fmt.Println("\033[31m⛔ Hard Loop Breaker: Blocking repeated tool call.\033[0m")
 
-			// Create a synthetic tool error instead of running the tool
-			breakerMsg := types.Message{
-				Role: "user",
-				Content: "[SYSTEM INTERVENTION]: Tool execution BLOCKED. You have called this exact tool with these exact arguments 3 times in a row, resulting in an infinite loop. " +
-					"If a file is too large and being truncated, DO NOT keep reading it. Use 'search_grep' to find the specific lines you need. " +
-					"You MUST change your approach now.",
+			for _, tc := range assistantMsg.ToolCalls {
+				*lctx.Messages = append(*lctx.Messages, types.Message{
+					Role:       "tool",
+					Name:       tc.Function.Name,
+					ToolCallID: tc.ID,
+					Content: "[SYSTEM INTERVENTION]: Tool execution BLOCKED. You have called this exact tool with these exact arguments 3 times in a row, resulting in an infinite loop. " +
+						"If a file is too large and being truncated, DO NOT keep reading it. Use 'search_grep' to find the specific lines you need. " +
+						"You MUST change your approach now.",
+				})
 			}
-			*lctx.Messages = append(*lctx.Messages, breakerMsg)
 
-			r.repeatCount++
-			// Skip actual tool execution and force the LLM to read the block message
-		} else if r.repeatCount == 2 {
-			fmt.Printf("\033[33m⚠️ Loop detected. Injecting reflection nudge.\033[0m\n")
-			*lctx.Messages = append(*lctx.Messages, types.Message{
-				Role:    "user",
-				Content: fmt.Sprintf("[SYSTEM WARNING]: Do not repeat call to '%s'. Try a different tool.", assistantMsg.ToolCalls[0].Function.Name),
-			})
+			// Reset the counters so the next (different) tool call is allowed to execute normally
 			r.repeatCount = 0
+			r.lastToolSig = ""
+
+			r.persist(lctx)
+			return r.step(ctx, lctx, depth+1)
+
+		} else if r.repeatCount == 2 {
+			fmt.Printf("\033[33m⚠️ Loop detected. Injecting reflection nudge into tool results.\033[0m\n")
+			// Do not append a 'user' role message here — we will attach the warning directly into tool responses below
 		}
 
 		type toolResult struct {
@@ -290,7 +297,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 				duplicateErr := fmt.Sprintf(
 					"SYSTEM ERROR: Duplicate call to '%s' with parameters '%s' blocked. "+
 						"This operation previously failed or produced no new information. "+
-						"DO NOT repeat this tool call. Use directory listing or pattern search (e.g., '*command*') to discover the correct parameters.",
+						"DO NOT repeat this tool call. Use directory listing or pattern search to discover the correct parameters.",
 					tc.Function.Name, tc.Function.Arguments,
 				)
 				*lctx.Messages = append(*lctx.Messages, types.Message{
@@ -303,8 +310,15 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 			}
 
 			toolResult := ExecuteToolCall(ctx, lctx, tc)
+
+			// If repeat count was 2, append the reflection warning directly to the tool output
+			if r.repeatCount == 2 {
+				toolResult += fmt.Sprintf("\n\n[SYSTEM WARNING]: Do not repeat call to '%s'. Try a different tool or approach.", tc.Function.Name)
+			}
+
 			*lctx.Messages = append(*lctx.Messages, types.Message{
 				Role:       "tool",
+				Name:       tc.Function.Name,
 				Content:    toolResult,
 				ToolCallID: tc.ID,
 			})

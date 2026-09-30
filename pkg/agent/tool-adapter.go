@@ -14,13 +14,19 @@ import (
 type ToolAdapter interface {
 	SystemPromptInstructions() string
 	ParseToolCalls(msgContent string) ([]types.ToolCall, string)
+	PrepareMessagesForRequest(messages []types.Message) []types.Message
 }
 
 // GetToolAdapter is the factory that returns the correct adapter for the active model
 func GetToolAdapter(modelID string) ToolAdapter {
-	if strings.Contains(strings.ToLower(modelID), "gemma") {
+	modelIDLower := strings.ToLower(modelID)
+
+	if strings.Contains(modelIDLower, "gemma") {
 		return &GemmaAdapter{}
+	} else if strings.Contains(modelIDLower, "oss") || strings.Contains(modelIDLower, "gpt-oss") {
+		return &Oss20bAdapter{}
 	}
+
 	return &OpenAIAdapter{}
 }
 
@@ -76,6 +82,11 @@ func (a *OpenAIAdapter) ParseToolCalls(content string) ([]types.ToolCall, string
 	return catchNakedBash(content)
 }
 
+func (a *OpenAIAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
+	// Native OpenAI models support 'role: "tool"' as-is
+	return messages
+}
+
 // ----------------------------------------------------------------------
 // GEMMA ADAPTER (Native Fine-Tuned Format)
 // ----------------------------------------------------------------------
@@ -126,8 +137,63 @@ func (a *GemmaAdapter) ParseToolCalls(content string) ([]types.ToolCall, string)
 		})
 	}
 
-	newContent := re.ReplaceAllString(content, "")
-	return calls, strings.TrimSpace(newContent)
+	// DO NOT erase the native tool call string from content.
+	// Keep it so the model remembers its history.
+	return calls, strings.TrimSpace(content)
+}
+
+func (a *GemmaAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
+	return convertToolMessagesToUser(messages)
+}
+
+// ----------------------------------------------------------------------
+// OSS-20B ADAPTER (Native Broadcom/OSS Format)
+// ----------------------------------------------------------------------
+type Oss20bAdapter struct{}
+
+func (a *Oss20bAdapter) SystemPromptInstructions() string {
+	return `### Tool Calling Format (Native OSS)
+- ALWAYS use your native tool calling format for tools.
+- Do NOT use standard markdown JSON blocks.
+- Put your reasoning in an analysis block first: analysis<|message|>reasoning here<|end|>
+- Format your tool execution EXACTLY like this: <|start|>assistant to=functions.tool_name <|constrain|>json<|message|>{"key": "value"}`
+}
+
+func (a *Oss20bAdapter) ParseToolCalls(content string) ([]types.ToolCall, string) {
+	var calls []types.ToolCall
+
+	// 1. Match the <|start|> tool block
+	// e.g., <|start|>assistantcommentary to=functions.search_grep <|constrain|>json<|message|>{"path":""}
+	re := regexp.MustCompile(`(?s)<\|start\|>.*?to=functions\.([a-zA-Z0-9_]+).*?<\|message\|>\s*(\{.*?\})`)
+	matches := re.FindAllStringSubmatch(content, -1)
+
+	if len(matches) == 0 {
+		// Fallback if it hallucinated normal JSON
+		fallback := &OpenAIAdapter{}
+		return fallback.ParseToolCalls(content)
+	}
+
+	for _, match := range matches {
+		toolName := match[1]
+		rawArgs := match[2]
+
+		calls = append(calls, types.ToolCall{
+			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
+			Type:     "function",
+			Function: types.ToolCallFunction{Name: toolName, Arguments: rawArgs},
+		})
+	}
+
+	// 2. Strip the analysis blocks so they don't spam the terminal,
+	// but PRESERVE the tool call strings so the model remembers its history!
+	analysisRe := regexp.MustCompile(`(?s)analysis<\|message\|>.*?<\|end\|>`)
+	cleanedContent := analysisRe.ReplaceAllString(content, "")
+
+	return calls, strings.TrimSpace(cleanedContent)
+}
+
+func (a *Oss20bAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
+	return convertToolMessagesToUser(messages)
 }
 
 // ----------------------------------------------------------------------
@@ -159,6 +225,29 @@ func catchNakedBash(content string) ([]types.ToolCall, string) {
 		}
 	}
 	return nil, content
+}
+
+// Helper function to sanitize text-based tool adapter history for Jinja templates
+func convertToolMessagesToUser(messages []types.Message) []types.Message {
+	sanitized := make([]types.Message, len(messages))
+	for i, msg := range messages {
+		cp := msg
+		if cp.Role == "tool" {
+			// Convert tool response role to 'user' so Jinja templates accept it
+			cp.Role = "user"
+			if cp.Name != "" {
+				cp.Content = fmt.Sprintf("[TOOL RESULT (%s)]:\n%s", cp.Name, cp.Content)
+			} else {
+				cp.Content = fmt.Sprintf("[TOOL RESULT]:\n%s", cp.Content)
+			}
+			cp.ToolCallID = ""
+		} else if cp.Role == "assistant" {
+			// Clear native tool_calls slice on outgoing text payload
+			cp.ToolCalls = nil
+		}
+		sanitized[i] = cp
+	}
+	return sanitized
 }
 
 // InjectAdapterInstructions dynamically injects the correct rules into the system prompt

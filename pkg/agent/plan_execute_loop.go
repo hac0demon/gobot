@@ -129,9 +129,13 @@ Return ONLY a valid JSON object matching this schema:
 		return nil, fmt.Errorf("planning context allocation error: %w", err)
 	}
 
+	// --- USE THE ADAPTER TO SANITIZE MESSAGES BEFORE SENDING ---
+	adapter := GetToolAdapter(*lctx.ModelID)
+	safeMessages := adapter.PrepareMessagesForRequest(planMessages)
+
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    planMessages,
+		Messages:    safeMessages,
 		Temperature: 0.1,
 		MaxTokens:   maxTokens,
 	}
@@ -144,18 +148,36 @@ Return ONLY a valid JSON object matching this schema:
 	}
 
 	content := CleanModelResponseContent(chatResp.Choices[0].Message.Content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
+
+	// 1. Force extract the JSON block to ignore model-specific tags (like <|message|> or analysis blocks)
+	startIdx := strings.Index(content, "{")
+	endIdx := strings.LastIndex(content, "}")
+	if startIdx != -1 && endIdx != -1 && endIdx > startIdx {
+		content = content[startIdx : endIdx+1]
+	} else {
+		// Fallback cleanups if no braces are found
+		content = CleanModelResponseContent(content)
+		content = strings.TrimPrefix(content, "```json")
+		content = strings.TrimPrefix(content, "```")
+		content = strings.TrimSuffix(content, "```")
+	}
 
 	var plan ExecutionPlan
-	if err := json.Unmarshal([]byte(content), &plan); err != nil || len(plan.Steps) == 0 {
+	parseErr := json.Unmarshal([]byte(content), &plan)
+
+	if parseErr != nil || len(plan.Steps) == 0 {
+		// Fallback: Try parsing plain numbered lists if JSON unmarshalling completely fails
 		lines := strings.Split(content, "\n")
 		for _, line := range lines {
 			line = strings.TrimSpace(line)
 			if len(line) > 0 && (line[0] >= '1' && line[0] <= '9') {
 				plan.Steps = append(plan.Steps, line)
 			}
+		}
+
+		if len(plan.Steps) == 0 {
+			// Now we'll actually see the real JSON parse error instead of %!w(<nil>)
+			return nil, fmt.Errorf("planner failed to generate valid steps. JSON error: %v", parseErr)
 		}
 		plan.Task = lastUserMsg
 	}
@@ -184,7 +206,7 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    *lctx.Messages,
+		Messages:    adapter.PrepareMessagesForRequest(*lctx.Messages),
 		Tools:       toolsDef,
 		Temperature: 0.1,
 		MaxTokens:   maxTokens,
@@ -258,9 +280,13 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
 		return nil, fmt.Errorf("replan context allocation error: %w", err)
 	}
 
+	// --- USE THE ADAPTER TO SANITIZE MESSAGES BEFORE SENDING ---
+	adapter := GetToolAdapter(*lctx.ModelID)
+	safeMessages := adapter.PrepareMessagesForRequest(replanMessages)
+
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    replanMessages,
+		Messages:    safeMessages,
 		Temperature: 0.1,
 		MaxTokens:   maxTokens,
 	}
