@@ -158,9 +158,10 @@ func InjectAdapterInstructions(messages *[]types.Message, adapter ToolAdapter) {
 	// Strip out previously injected rules (if switching models mid-session)
 	startIdx := strings.Index(sysContent, startMarker)
 	if startIdx != -1 {
-		endIdx := strings.Index(sysContent, endMarker)
+		endIdx := strings.Index(sysContent[startIdx+len(startMarker):], endMarker)
 		if endIdx != -1 {
-			sysContent = sysContent[:startIdx] + sysContent[endIdx+len(endMarker):]
+			blockEnd := startIdx + len(startMarker) + endIdx + len(endMarker)
+			sysContent = sysContent[:startIdx] + sysContent[blockEnd:]
 		}
 	}
 

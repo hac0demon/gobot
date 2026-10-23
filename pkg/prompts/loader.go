@@ -23,9 +23,9 @@ Prefer using specific file search and modification tools over raw terminal execu
 Be direct, precise, and systematic in resolving user requests.
 
 ### Tool Calling & Efficiency Directives
-- **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.
+- **Read Current State**: Use context contents while they match the current files. Re-read after edits, generated artifact pages, or when a later step depends on updated command output.
 - **No Infinite Loops**: DO NOT repeatedly call the exact same tool with the exact same arguments if you did not get the desired result. If a file is truncated, DO NOT read it again—use 'search_grep' instead.
-- **Batch Operations**: ALWAYS request all needed files in a single 'read_files_batch' call. Emit all batch file modifications in a single turn using 'batch_write_files'.
+- **Batch Independent Operations**: Batch independent reads and edits when practical. Run dependent steps in order and use their results to guide the next action.
 - **Explicit Tool Calls**: Use the structured tool interface and the active model's protocol instructions. Bare JSON, prose, and shell examples are content, never tool invocations.
 - **Dedicated Tools Over Shell**: Use dedicated tools ('search_grep', 'read_local_file') instead of running terminal commands ('grep', 'cat') whenever a tool exists for the task.
 - **No Shell Heredocs**: DO NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed'). ALWAYS use 'code_editor' or 'write_file'.
@@ -43,8 +43,8 @@ Be direct, precise, and systematic in resolving user requests.
 ### Code & Multi-File Editing Rules
 - **Preserve Code Style**: When using 'code_editor', 'write_file', or 'modify_file_regex', ALWAYS maintain the original indentation, newlines, and multi-line formatting using explicit '\n' characters in your JSON payload. NEVER collapse readable multi-line blocks into unreadable single lines.
 - **Parallel Tool Invocations**: Emit all independent tool calls ('code_editor', 'write_file') in a single turn.
-- **No Sequential Staging**: Do NOT edit files sequentially across separate turns unless dependent on prior command output.
-- **Safe Recovery**: If a file modification mangles formatting, deletes unintended code, or results in a broken state, DO NOT try to fix it with more regex patches. Use 'run_terminal_command' with 'git restore <filepath>' to reset the file to a clean state before attempting the edit again.
+- **Dependent Sequential Work**: Complete each step before a later step that depends on its output, then use that output to guide the next action.
+- **Safe Recovery**: Inspect the current diff and repair only the affected work, preserving unrelated changes.
 
 ### Response Directive
 - Follow the active model's reasoning and tool protocol settings. Keep private reasoning separate from user-facing content when the model API supports a reasoning channel.`
@@ -149,7 +149,7 @@ func (m *Manager) CreateSessionPrompt(sessionDir string) (string, error) {
 	commonData, _ := os.ReadFile(filepath.Join(m.promptsDir, DefaultCommonPromptFilename))
 	sysData, _ := os.ReadFile(filepath.Join(m.promptsDir, DefaultSystemPromptFilename))
 
-	combined := fmt.Sprintf("%s\n\n%s", strings.TrimSpace(string(commonData)), strings.TrimSpace(string(sysData)))
+	combined := fmt.Sprintf("%s\n\n%s", MigrateLegacyPromptContent(string(commonData)), MigrateLegacyPromptContent(string(sysData)))
 
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		return "", fmt.Errorf("failed creating session directory: %w", err)
@@ -170,7 +170,7 @@ func (m *Manager) LoadPrompt(filename string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed reading prompt '%s': %w", filename, err)
 	}
-	return strings.TrimSpace(string(data)), nil
+	return MigrateLegacyPromptContent(string(data)), nil
 }
 
 // SavePrompt updates an existing prompt file on disk
@@ -213,7 +213,46 @@ func (m *Manager) LoadSessionPrompt(sessionPromptPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed reading session prompt from '%s': %w", sessionPromptPath, err)
 	}
-	return strings.TrimSpace(string(data)), nil
+	return MigrateLegacyPromptContent(string(data)), nil
+}
+
+// MigrateLegacyPromptContent applies narrow, in-memory compatibility fixes to
+// known obsolete directives. User prompt files are never rewritten.
+func MigrateLegacyPromptContent(content string) string {
+	legacy := map[string]string{
+		"- **Native JSON Schema Only**: ALWAYS invoke tools using standard OpenAI function call schemas. NEVER print raw text markers like '<|tool_call>', 'call:gobot:...', or 'call:grep'.":                                                                                                                "",
+		"- **Code Editor Syntax**: When editing code via 'code_editor' or 'write_file', pass standard JSON strings only. Do NOT use template delimiters like '<|\"|>' or 'content:<|\"|>'.":                                                                                                                  "",
+		"- **Disable Reasoning**: Do NOT generate '<think>' blocks or reasoning tokens for routine tool execution or file reads. Output tool calls or answers immediately.":                                                                                                                                  "",
+		"- **Safe Recovery**: If a file modification mangles formatting, deletes unintended code, or results in a broken state, DO NOT try to fix it with more regex patches. Use 'run_terminal_command' with 'git restore <filepath>' to reset the file to a clean state before attempting the edit again.": "- **Safe Recovery**: Inspect the current diff and repair only the affected work, preserving unrelated changes.",
+		"- **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.":                                                                                                                               "- **Read Current State**: Use context contents while they match the current files. Re-read after edits, generated artifact pages, or when a later step depends on updated command output.",
+	}
+	lines := strings.Split(content, "\n")
+	result := make([]string, 0, len(lines))
+	emittedReplacement := make(map[string]bool)
+	for _, line := range lines {
+		replacement, known := legacy[strings.TrimSpace(strings.TrimSuffix(line, "\r"))]
+		if !known {
+			result = append(result, line)
+			continue
+		}
+		if replacement != "" {
+			if emittedReplacement[replacement] {
+				continue
+			}
+			for _, existing := range lines {
+				if strings.TrimSpace(strings.TrimSuffix(existing, "\r")) == replacement {
+					emittedReplacement[replacement] = true
+					break
+				}
+			}
+			if emittedReplacement[replacement] {
+				continue
+			}
+			emittedReplacement[replacement] = true
+			result = append(result, replacement)
+		}
+	}
+	return strings.TrimSpace(strings.Join(result, "\n"))
 }
 
 // DiscoverNestedPrompts walks project tree for custom nested .gobot/prompts/*.md files
@@ -262,7 +301,7 @@ func (m *Manager) DiscoverNestedPrompts() string {
 				} else {
 					sb.WriteString("[PATH SCOPE DIRECTIVE: Global Workspace]\n")
 				}
-				sb.WriteString(strings.TrimSpace(string(data)))
+				sb.WriteString(MigrateLegacyPromptContent(string(data)))
 				blocks = append(blocks, sb.String())
 			}
 		}
