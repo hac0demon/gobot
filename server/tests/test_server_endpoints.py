@@ -148,6 +148,32 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertFalse(any("signature_delta" in event for event in events))
         self.assertFalse(any('"signature": "local"' in event for event in events))
 
+    def test_cache_budget_is_divided_across_reuse_stores_and_zero_disables_apc(self):
+        with patch.dict(os.environ, {"MLX_PREFIX_CACHE_BYTES": "300"}):
+            manager = self.server.DynamicMLXModelManager({
+                "test": {"family": "gemma4", "backend": "mlx_vlm", "apc_cache": True}
+            })
+        self.assertEqual(manager.prefix_cache.byte_budget, 100)
+        self.assertEqual(manager.state_snapshot_cache.byte_budget, 100)
+
+        with patch.dict(os.environ, {"MLX_PREFIX_CACHE_BYTES": "0"}):
+            disabled = self.server.DynamicMLXModelManager({
+                "test": {"family": "gemma4", "backend": "mlx_vlm", "apc_cache": True}
+            })
+        route = disabled.get_apc_route("test", object(), object(), {}, "session")
+        self.assertEqual(route, (None, None, "disabled"))
+
+        quantized = self.server.DynamicMLXModelManager({
+            "test": {"family": "gemma4", "backend": "mlx_vlm", "apc_cache": True,
+                     "kv_v_bits": 3}
+        })
+        route = quantized.get_apc_route("test", object(), object(), {}, "session")
+        self.assertEqual(route, (None, None, "unsupported_kv_layout"))
+
+        self.assertFalse(self.server.MODEL_REGISTRY["broadcom/gemma-4-26b-a4b"]["prompt_cache"])
+        self.assertFalse(self.server.MODEL_REGISTRY["broadcom/gemma-4-31b"]["prompt_cache"])
+        self.assertFalse(self.server.MODEL_REGISTRY["broadcom/gemma-4-31b"]["apc_cache"])
+
     def test_sync_template_receives_mellum_default_and_explicit_thinking(self):
         server = self.server
         seen = []
@@ -199,6 +225,9 @@ class ServerEndpointTests(unittest.TestCase):
 
         def stream_generate(**kwargs):
             generated.append(kwargs)
+            callback = kwargs.get("prompt_progress_callback")
+            if callback:
+                callback(4, 4)
             return iter([
                 SimpleNamespace(text="a", token=41, generation_tokens=1, prompt_tps=20.0, generation_tps=10.0),
                 SimpleNamespace(text="b", token=42, generation_tokens=2, prompt_tps=20.0, generation_tps=10.0,
@@ -227,6 +256,50 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertEqual(result[6]["cached_tokens"], 0)
         self.assertFalse(result[6]["cache_hit"])
         self.assertEqual(result[6]["timings"]["prompt_n"], 4)
+
+    def test_snapshot_cache_saves_prompt_boundary_before_generated_tool_output(self):
+        server = self.server
+        saved = []
+        snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return "prompt"
+
+            def encode(self, text, **kwargs):
+                return [31, 32, 33, 34]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        def stream_generate(**kwargs):
+            kwargs["prompt_progress_callback"](4, 4)
+            return iter([SimpleNamespace(text="<tool_call>...", token=81,
+                                         generation_tokens=1, prompt_tps=20.0,
+                                         generation_tps=10.0, finish_reason="stop")])
+
+        plan = {"cache": None, "prompt_suffix": (31, 32, 33, 34), "identity": "id",
+                "session_id": "s", "cache_hit_tokens": 0, "cache_status": "miss",
+                "cache_store": snapshot_store}
+        config = {"family": "mellum", "backend": "mlx_lm", "max_context_size": 32}
+        with patch.dict(server.MODEL_REGISTRY, {"test/mellum": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                    with patch.object(server.manager, "state_snapshot_cache", snapshot_store):
+                        with patch.object(server.manager, "save_prefix_cache",
+                                          side_effect=lambda _plan, tokens, _rid=None: saved.append(tuple(tokens)) or True):
+                            with patch.object(server.stats_tracker, "record"):
+                                with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                    server._sync_execute_generation(
+                                        model_name="test/mellum",
+                                        formatted_messages=[{"role": "user", "content": "hi"}],
+                                        has_image=False, tools=None, max_tokens=2, temperature=0.2,
+                                        top_p=0.9, session_id="s", thinking=False, request_id="r-snapshot",
+                                    )
+        self.assertEqual(saved, [(31, 32, 33, 34)])
 
     def test_sync_generation_rejects_prompt_plus_output_over_context(self):
         server = self.server
@@ -317,6 +390,66 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertFalse(manager.request_cancelled(cancelled_id))
         self.assertEqual(manager._request_events, {})
         self.assertEqual(manager._request_cache_keys, {})
+
+    def test_mellum_rotating_snapshot_route_reuses_strict_suffix(self):
+        server = self.server
+
+        class Array:
+            def __init__(self, value):
+                self.value = value
+                self.shape = (value,)
+                self.nbytes = 64
+
+        class RotatingKVCache:
+            __module__ = "mlx_lm.models.cache"
+
+            def __init__(self, offset=0, max_size=4, keys=None, values=None):
+                self.offset = offset
+                self.max_size = max_size
+                self.keys = keys or Array(offset)
+                self.values = values or Array(offset)
+
+            @property
+            def state(self):
+                return self.keys, self.values, self.offset, self.max_size
+
+            @state.setter
+            def state(self, state):
+                self.keys, self.values, self.offset, self.max_size = state
+
+            @classmethod
+            def from_state(cls, state):
+                obj = cls.__new__(cls)
+                obj.state = state
+                return obj
+
+        class Model:
+            def make_cache(self):
+                return [RotatingKVCache()]
+
+        class Processor:
+            name_or_path = "snapshot-tokenizer"
+            chat_template = "template"
+
+        def copy_array(value):
+            return Array(value.value)
+
+        config = {"family": "mellum", "backend": "mlx_lm", "prompt_cache": True,
+                  "state_snapshot_cache": True, "model": "/weights", "max_context_size": 64}
+        manager = server.DynamicMLXModelManager({"test/mellum": config})
+        manager.state_snapshot_cache.array_copy = copy_array
+        manager.loaded_models["test/mellum"] = {"model": Model(), "weights_identity": "weights-v1"}
+        processor = Processor()
+        with patch.object(server, "make_prompt_cache", side_effect=lambda *_a, **_kw: [RotatingKVCache()]):
+            first = manager.prepare_prefix_cache("test/mellum", "session", [1, 2, 3], processor, {})
+            first["cache"][0].offset = 3
+            self.assertEqual(first["cache_status"], "miss")
+            self.assertTrue(manager.save_prefix_cache(first, [1, 2, 3]))
+            hit = manager.prepare_prefix_cache("test/mellum", "session", [1, 2, 3, 4], processor, {})
+        self.assertEqual(hit["cache_status"], "hit")
+        self.assertEqual(hit["prompt_suffix"], (4,))
+        self.assertEqual(hit["cache"][0].offset, 3)
+        self.assertEqual(hit["cache"][0].max_size, 4)
 
 
 if __name__ == "__main__":

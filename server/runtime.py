@@ -144,6 +144,54 @@ def cache_bytes(cache: Any) -> int:
     return total
 
 
+def _copy_cache_state(value: Any, array_copy):
+    if isinstance(value, tuple):
+        return tuple(_copy_cache_state(item, array_copy) for item in value)
+    if isinstance(value, list):
+        return [_copy_cache_state(item, array_copy) for item in value]
+    if isinstance(value, dict):
+        return {key: _copy_cache_state(item, array_copy) for key, item in value.items()}
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return value
+    if hasattr(value, "shape") and hasattr(value, "nbytes"):
+        return array_copy(value)
+    raise TypeError(f"unsupported prompt-cache state value: {type(value).__name__}")
+
+
+def supports_state_snapshot_cache(cache: Any, module_prefixes=("mlx_lm.models.cache",)) -> bool:
+    """Allow only installed mlx-lm full and rotating KV cache state snapshots."""
+    if hasattr(cache, "caches"):
+        return False
+    if isinstance(cache, (list, tuple)):
+        layers = list(cache)
+        if any(isinstance(layer, (list, tuple)) or hasattr(layer, "caches") for layer in layers):
+            return False
+    else:
+        layers = [cache]
+    return bool(layers) and all(
+        type(layer).__name__ in ("KVCache", "RotatingKVCache")
+        and any(type(layer).__module__.startswith(prefix) for prefix in module_prefixes)
+        and isinstance(getattr(layer, "offset", None), int)
+        and hasattr(type(layer), "state")
+        and callable(getattr(type(layer), "from_state", None))
+        for layer in layers
+    )
+
+
+def clone_state_snapshot_cache(cache: Any, array_copy, module_prefixes=("mlx_lm.models.cache",)):
+    """Copy cache layer metadata and MLX tensor state without trimming any layer."""
+    if not supports_state_snapshot_cache(cache, module_prefixes):
+        return None
+    copied = []
+    for layer in _cache_layers(cache):
+        try:
+            state = _copy_cache_state(layer.state, array_copy)
+            copied.append(type(layer).from_state(state))
+        except (AttributeError, TypeError, ValueError):
+            return None
+    return copied
+
+
 @dataclass
 class PrefixCacheEntry:
     tokens: tuple[int, ...]
@@ -217,6 +265,65 @@ class ExactPrefixCache:
         key = (identity, session_id)
         self.invalidate(identity, session_id)
         self.entries[key] = PrefixCacheEntry(tuple(int(token) for token in tokens), cache, size)
+        self.resident_bytes += size
+        while self.resident_bytes > self.byte_budget and self.entries:
+            _, evicted = self.entries.popitem(last=False)
+            self.resident_bytes -= evicted.nbytes
+        return key in self.entries
+
+
+class StateSnapshotPrefixCache(ExactPrefixCache):
+    """Exact append-only cache for detached full/rotating mlx-lm snapshots."""
+
+    def __init__(self, byte_budget: int = 256 * 1024 * 1024,
+                 array_copy=None, module_prefixes=("mlx_lm.models.cache",)):
+        super().__init__(byte_budget)
+        self.array_copy = array_copy
+        self.module_prefixes = module_prefixes
+
+    def take(self, identity: Hashable, session_id: Optional[str], prompt_tokens: Sequence[int]) -> Optional[PrefixCachePlan]:
+        if not session_id:
+            return None
+        key = (identity, session_id)
+        entry = self.entries.pop(key, None)
+        if entry is None:
+            return None
+        self.resident_bytes -= entry.nbytes
+        offsets = cache_offsets(entry.cache)
+        if (not entry.tokens or len(entry.tokens) >= len(prompt_tokens)
+                or tuple(prompt_tokens[:len(entry.tokens)]) != entry.tokens
+                or not supports_state_snapshot_cache(entry.cache, self.module_prefixes)
+                or offsets is None or not offsets
+                or any(offset != len(entry.tokens) for offset in offsets)):
+            return None
+        return PrefixCachePlan(
+            # The entry was removed from the LRU above, so its detached state
+            # is now exclusively owned by this request and can be mutated.
+            cache=entry.cache,
+            prompt_suffix=tuple(prompt_tokens[len(entry.tokens):]),
+            identity=identity,
+            session_id=session_id,
+            hit_tokens=len(entry.tokens),
+            status="hit",
+        )
+
+    def put(self, identity: Hashable, session_id: Optional[str], tokens: Sequence[int], cache: Any) -> bool:
+        if (not session_id or not tokens or self.byte_budget <= 0 or self.array_copy is None
+                or not supports_state_snapshot_cache(cache, self.module_prefixes)):
+            return False
+        offsets = cache_offsets(cache)
+        if offsets is None or len(set(offsets)) != 1 or offsets[0] != len(tokens):
+            return False
+        weight_bytes = cache_bytes(cache)
+        size = weight_bytes + len(tokens) * 8
+        if weight_bytes <= 0 or size > self.byte_budget:
+            return False
+        snapshot = clone_state_snapshot_cache(cache, self.array_copy, self.module_prefixes)
+        if snapshot is None:
+            return False
+        key = (identity, session_id)
+        self.invalidate(identity, session_id)
+        self.entries[key] = PrefixCacheEntry(tuple(int(token) for token in tokens), snapshot, size)
         self.resident_bytes += size
         while self.resident_bytes > self.byte_budget and self.entries:
             _, evicted = self.entries.popitem(last=False)

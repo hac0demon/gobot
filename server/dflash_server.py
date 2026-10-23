@@ -21,10 +21,10 @@ from pydantic import BaseModel, Field
 import uvicorn
 try:
     from .protocol import model_capabilities, normalize_messages, parse_model_output, template_messages, thinking_enabled
-    from .runtime import ExactPrefixCache, NativeWorker, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache
+    from .runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
 except ImportError:
     from protocol import model_capabilities, normalize_messages, parse_model_output, template_messages, thinking_enabled
-    from runtime import ExactPrefixCache, NativeWorker, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache
+    from runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
 
 import mlx.core as mx
 from mlx_vlm import load, generate
@@ -116,9 +116,11 @@ MODEL_REGISTRY = {
         "family": "gemma4",
         "backend": "mlx_vlm",
         "vision": True,
-        "prompt_cache": False,
         "tool_call_parser": "gemma",
         "speculation": "mtp",
+        # This route uses an MTP draft model; prefix reuse is disabled until
+        # the installed VLM speculative path exposes verified APC checkpoints.
+        "prompt_cache": False,
         "model": os.path.expanduser("~/moe/mlx-community/gemma-4-26B-A4B-it-qat-OptiQ-4bit"),
         "draft_model": os.path.expanduser("~/moe/mlx-community/gemma-4-26B-A4B-it-qat-assistant-8bit"),
         "draft_kind": "mtp",
@@ -131,7 +133,10 @@ MODEL_REGISTRY = {
         "family": "gemma4",
         "backend": "mlx_vlm",
         "vision": True,
+        # The configured Polar TurboQuant cache has not passed the native APC
+        # layout check, so this profile uses a fresh cache per request.
         "prompt_cache": False,
+        "apc_cache": False,
         "tool_call_parser": "gemma",
         "model": os.path.expanduser("~/moe/mlx-community/gemma-4-31B-it-qat-OptiQ-4bit"),
         "max_context_size": 96608,
@@ -171,7 +176,8 @@ MODEL_REGISTRY = {
         "backend": "mlx_lm",
         "tool_call_parser": "hermes",
         "default_reasoning": "high",
-        "prompt_cache": False,
+        "prompt_cache": True,
+        "state_snapshot_cache": True,
         "model": os.path.expanduser("~/moe/mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit"),
         "max_context_size": 131072,
         "chat_template": os.path.expanduser("~/moe/mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit/chat_template.jinja")
@@ -195,9 +201,23 @@ class DynamicMLXModelManager:
             cache_budget = int(os.environ.get("MLX_PREFIX_CACHE_BYTES", str(256 * 1024 * 1024)))
         except ValueError:
             cache_budget = 256 * 1024 * 1024
-        self.prefix_cache = ExactPrefixCache(cache_budget)
+        # Three route stores may coexist (full-prefix, detached hybrid-state,
+        # and VLM APC). Give each at most one third of the configured total so
+        # their combined resident KV state stays within MLX_PREFIX_CACHE_BYTES.
+        per_store_budget = max(0, cache_budget) // 3
+        self.prefix_cache = ExactPrefixCache(per_store_budget)
+        self.state_snapshot_cache = StateSnapshotPrefixCache(
+            per_store_budget, array_copy=self._copy_mlx_array
+        )
         self._request_events = {}
         self._request_cache_keys = {}
+        self.apc_manager = None
+
+    @staticmethod
+    def _copy_mlx_array(value):
+        copied = value + mx.zeros_like(value)
+        mx.eval(copied)
+        return copied
 
     def _dir_size(self, path):
         total_size = 0
@@ -251,6 +271,8 @@ class DynamicMLXModelManager:
         # Cache entries are identity-keyed, not name-prefixed. Clearing all is
         # safer when an entire model stack is evicted.
         self.prefix_cache.clear()
+        self.state_snapshot_cache.clear()
+        self.apc_manager = None
 
         del self.loaded_models[largest_key]
         gc.collect()
@@ -311,7 +333,8 @@ class DynamicMLXModelManager:
         """Return a cache and only the uncached token suffix when safe."""
         config = self.registry[friendly_name]
         backend = model_capabilities(config)["backend"]
-        base = {"cache_hit_tokens": 0, "cache_status": "disabled", "identity": None, "session_id": session_id}
+        base = {"cache_hit_tokens": 0, "cache_status": "disabled", "identity": None,
+                "session_id": session_id, "cache_store": self.prefix_cache}
         if friendly_name not in self.loaded_models:
             raise RuntimeError("Model must be loaded before preparing a prompt cache.")
         model = self.loaded_models[friendly_name]["model"]
@@ -329,6 +352,19 @@ class DynamicMLXModelManager:
         # prompt to a warmed cache.
         probe_cache = make_prompt_cache(target_lm)
         if not supports_exact_prefix_cache(probe_cache):
+            if (config.get("state_snapshot_cache") and backend == "mlx_lm"
+                    and supports_state_snapshot_cache(probe_cache)):
+                identity = self.cache_identity(friendly_name, processor, config_obj, probe_cache)
+                plan = self.state_snapshot_cache.take(identity, session_id, prompt_tokens)
+                if plan is not None:
+                    base.update(cache=plan.cache, prompt_suffix=plan.prompt_suffix,
+                                cache_hit_tokens=plan.hit_tokens, cache_status="hit",
+                                identity=identity, cache_store=self.state_snapshot_cache)
+                    return base
+                base.update(cache=probe_cache, prompt_suffix=tuple(prompt_tokens),
+                            cache_status="miss", identity=identity,
+                            cache_store=self.state_snapshot_cache)
+                return base
             base["cache_status"] = "unsupported_kv_layout"
             base["cache"] = make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
             base["prompt_suffix"] = tuple(prompt_tokens)
@@ -349,12 +385,60 @@ class DynamicMLXModelManager:
         with self.lock:
             event = self._request_events.get(request_id)
             if event is not None and event.is_set():
-                self.prefix_cache.invalidate(plan["identity"], plan.get("session_id"))
+                store = plan.get("cache_store", self.prefix_cache)
+                store.invalidate(plan["identity"], plan.get("session_id"))
                 return False
-            stored = self.prefix_cache.put(plan["identity"], plan.get("session_id"), consumed_tokens, plan["cache"])
+            store = plan.get("cache_store", self.prefix_cache)
+            stored = store.put(plan["identity"], plan.get("session_id"), consumed_tokens, plan["cache"])
         if not stored:
             plan["cache_status"] = "not_reusable"
+        plan["cache_stored"] = stored
         return stored
+
+    def get_apc_route(self, friendly_name, model, processor, config_obj, session_id):
+        """Return MLX-VLM's checked, bounded in-memory APC route when enabled."""
+        config = self.registry[friendly_name]
+        if not config.get("apc_cache") or not session_id:
+            return None, None, ("no_session" if not session_id else "disabled")
+        if config.get("kv_v_bits"):
+            return None, None, "unsupported_kv_layout"
+        if self.prefix_cache.byte_budget <= 0:
+            return None, None, "disabled"
+        bundle = self.loaded_models.get(friendly_name, {})
+        check = bundle.get("apc_check")
+        if check is None:
+            try:
+                from mlx_vlm.apc import self_check_model_apc
+                check = self_check_model_apc(model, kv_bits=config.get("kv_v_bits"), log=True)
+                bundle["apc_check"] = check
+            except Exception as exc:
+                logger.warning("APC self-check unavailable for %s: %s", friendly_name, exc)
+                bundle["apc_check"] = False
+                return None, None, "unsupported_kv_layout"
+        if check is False or not getattr(check, "ok", False):
+            return None, None, "unsupported_kv_layout"
+        if self.apc_manager is None:
+            try:
+                from mlx_vlm.apc import from_env
+                budget_gb = min(8.0, self.prefix_cache.byte_budget / float(1 << 30))
+                self.apc_manager = from_env(
+                    model_namespace="gobot",
+                    overrides={
+                        "enabled": True,
+                        "disk_enabled": False,
+                        "memory_max_gb": budget_gb,
+                        "num_blocks": 128,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("Could not initialize in-memory APC: %s", exc)
+                return None, None, "unsupported_route"
+        if self.apc_manager is None:
+            return None, None, "unsupported_route"
+        probe_cache = make_prompt_cache(getattr(model, "language_model", model))
+        identity = self.cache_identity(friendly_name, processor, config_obj, probe_cache)
+        tenant = hashlib.sha256(repr((identity, str(session_id))).encode()).hexdigest()
+        return self.apc_manager, tenant, "miss"
 
     def create_request(self):
         request_id = f"worker-{uuid.uuid4().hex}"
@@ -371,16 +455,16 @@ class DynamicMLXModelManager:
                 event.set()
                 cache_key = self._request_cache_keys.get(request_id)
                 if cache_key is not None:
-                    self.prefix_cache.invalidate(*cache_key)
+                    cache_key[0].invalidate(*cache_key[1:])
 
-    def track_request_cache(self, request_id, identity, session_id):
+    def track_request_cache(self, request_id, identity, session_id, store=None):
         if request_id and identity is not None and session_id:
             with self.lock:
                 event = self._request_events.get(request_id)
                 if event is None or event.is_set():
-                    self.prefix_cache.invalidate(identity, session_id)
+                    (store or self.prefix_cache).invalidate(identity, session_id)
                     return
-                self._request_cache_keys[request_id] = (identity, session_id)
+                self._request_cache_keys[request_id] = (store or self.prefix_cache, identity, session_id)
 
     def finish_request(self, request_id):
         if request_id:
@@ -388,7 +472,7 @@ class DynamicMLXModelManager:
                 cache_key = self._request_cache_keys.pop(request_id, None)
                 event = self._request_events.pop(request_id, None)
                 if event is not None and event.is_set() and cache_key is not None:
-                    self.prefix_cache.invalidate(*cache_key)
+                    cache_key[0].invalidate(*cache_key[1:])
 
     def request_cancelled(self, request_id):
         if not request_id:
@@ -807,7 +891,8 @@ def _sync_execute_generation_inner(
         cache_allowed=(config_data.get("prompt_cache", False) and not draft_model
                        and not config_data.get("kv_v_bits")),
     )
-    manager.track_request_cache(cancellation_id, cache_plan.get("identity"), cache_plan.get("session_id"))
+    manager.track_request_cache(cancellation_id, cache_plan.get("identity"), cache_plan.get("session_id"),
+                                cache_plan.get("cache_store"))
     prompt_cache = cache_plan["cache"]
 
     # --- TURBOQUANT KV CACHE COMPRESSION ---
@@ -848,11 +933,15 @@ def _sync_execute_generation_inner(
         generated_token_ids = []
         
         is_mtp = config_data.get("draft_kind") == "mtp"
+        apc_manager = None
+        apc_stats_before = None
+        apc_status = None
         
         # Track timing split
         prefill_tps = None
         gen_tps = None
         native_finish_reason = None
+        prefill_timing_tokens = None
 
         # Route 1: DFlash2
         if (draft_model and HAS_DFLASH and not is_mtp and top_k is None
@@ -916,6 +1005,20 @@ def _sync_execute_generation_inner(
                 }
                 if top_k is not None:
                     gen_kwargs["top_k"] = top_k
+
+                if config_data.get("apc_cache"):
+                    apc_manager, apc_tenant, apc_status = manager.get_apc_route(
+                        friendly_name, model, processor, config_obj, session_id
+                    )
+                    if apc_manager is not None:
+                        gen_kwargs["apc_manager"] = apc_manager
+                        gen_kwargs["apc_tenant"] = apc_tenant
+                        apc_stats_before = (
+                            apc_manager.stats.stores,
+                            apc_manager.stats.exact_stores,
+                        )
+                    else:
+                        cache_plan["cache_status"] = apc_status
                 
                 if draft_model and is_mtp:
                     gen_kwargs["draft_model"] = draft_model
@@ -924,6 +1027,11 @@ def _sync_execute_generation_inner(
 
                 generation_result = generate(**gen_kwargs)
                 if manager.request_cancelled(cancellation_id):
+                    if apc_manager is not None:
+                        # APC cannot observe cancellation inside buffered VLM
+                        # generation. Drop its snapshots before the native lease
+                        # is released, including any data committed in the call.
+                        manager.apc_manager = None
                     return None
                 response_text = generation_result.text
                 gen_tokens = getattr(generation_result, "generation_tokens", None)
@@ -932,10 +1040,20 @@ def _sync_execute_generation_inner(
                 reported_prompt_tokens = getattr(generation_result, "prompt_tokens", None)
                 if reported_prompt_tokens is not None:
                     prompt_tokens = int(reported_prompt_tokens)
+                    # mlx-vlm reports throughput using the complete prompt
+                    # length, including an APC-reused prefix.
+                    prefill_timing_tokens = prompt_tokens
                 
                 prefill_tps = getattr(generation_result, "prompt_tps", None)
                 gen_tps = getattr(generation_result, "generation_tps", None)
                 native_finish_reason = getattr(generation_result, "finish_reason", None)
+                if apc_manager is not None:
+                    cache_plan["cache_hit_tokens"] = int(getattr(generation_result, "cached_tokens", 0) or 0)
+                    cache_plan["cache_status"] = "hit" if cache_plan["cache_hit_tokens"] else apc_status
+                    cache_plan["cache_stored"] = (
+                        apc_manager.stats.stores > apc_stats_before[0]
+                        or apc_manager.stats.exact_stores > apc_stats_before[1]
+                    )
                 
             else:
                 # --- PURE TEXT ROUTE (TurboQuant, MoE & Standard Text Models) ---
@@ -989,6 +1107,28 @@ def _sync_execute_generation_inner(
                     
                 if prompt_cache:
                     step_kwargs["prompt_cache"] = prompt_cache
+
+                # Snapshot Mellum's cache at the completed prompt boundary.
+                # The generated assistant turn may be rendered differently
+                # on the next request (notably tool JSON), so a post-generation
+                # token sequence is not a reliable cache key for that history.
+                snapshot_prompt_cache = (
+                    cache_plan.get("cache_store") is manager.state_snapshot_cache
+                    and cache_plan.get("identity") is not None
+                )
+                checkpoint_saved = False
+                if snapshot_prompt_cache:
+                    def save_prompt_checkpoint(processed, total):
+                        nonlocal checkpoint_saved
+                        if processed != total or total <= 0 or checkpoint_saved:
+                            return
+                        if manager.request_cancelled(cancellation_id):
+                            return
+                        checkpoint_saved = manager.save_prefix_cache(
+                            cache_plan, prompt_token_ids, cancellation_id
+                        )
+
+                    step_kwargs["prompt_progress_callback"] = save_prompt_checkpoint
                 
                 # Do not inject prompt_lookup_num_tokens here:
                 # mlx_lm generate_step() strictly rejects external n-gram arguments.
@@ -1026,9 +1166,14 @@ def _sync_execute_generation_inner(
         # layer. stream_generate leaves the final sampled token unconsumed.
         cancelled = manager.request_cancelled(cancellation_id)
         cache_stored = False
-        if not cancelled and generated_token_ids and cache_plan.get("identity") is not None:
-            consumed_tokens = tuple(prompt_token_ids) + tuple(generated_token_ids[:-1])
-            cache_stored = manager.save_prefix_cache(cache_plan, consumed_tokens, cancellation_id)
+        if not cancelled and cache_plan.get("identity") is not None:
+            if cache_plan.get("cache_store") is manager.state_snapshot_cache:
+                # State snapshots are saved by the prompt-progress callback,
+                # before generated output can diverge from canonical history.
+                cache_stored = bool(cache_plan.get("cache_stored", False))
+            elif generated_token_ids:
+                consumed_tokens = tuple(prompt_token_ids) + tuple(generated_token_ids[:-1])
+                cache_stored = manager.save_prefix_cache(cache_plan, consumed_tokens, cancellation_id)
 
         # Refresh activity timestamp at completion
         model_last_accessed[friendly_name] = time.time()
@@ -1051,13 +1196,23 @@ def _sync_execute_generation_inner(
         for parse_error in parsed.errors:
             logger.warning("Tool-call parse error: %s", parse_error)
         actual_prefill_tokens = max(0, prompt_tokens - cache_plan["cache_hit_tokens"])
+        timing_prefill_tokens = (
+            prefill_timing_tokens if prefill_timing_tokens is not None else actual_prefill_tokens
+        )
+        if apc_manager is not None:
+            cache_resident_bytes = apc_manager.resident_bytes()
+            cache_budget_bytes = apc_manager.memory_max_bytes
+        else:
+            cache_store = cache_plan.get("cache_store", manager.prefix_cache)
+            cache_resident_bytes = cache_store.resident_bytes
+            cache_budget_bytes = cache_store.byte_budget
         metrics = {
             "cache_status": cache_plan["cache_status"],
             "cached_tokens": cache_plan["cache_hit_tokens"],
             "cache_hit": cache_plan["cache_hit_tokens"] > 0,
-            "cache_stored": cache_stored,
-            "cache_resident_bytes": manager.prefix_cache.resident_bytes,
-            "cache_budget_bytes": manager.prefix_cache.byte_budget,
+            "cache_stored": cache_plan.get("cache_stored", cache_stored),
+            "cache_resident_bytes": cache_resident_bytes,
+            "cache_budget_bytes": cache_budget_bytes,
             "prefill_step_size": safe_prefill,
             "prefill_tokens": actual_prefill_tokens,
             "prompt_per_second": prefill_tps,
@@ -1069,15 +1224,20 @@ def _sync_execute_generation_inner(
                 "cache_reuse": cache_plan["cache_hit_tokens"],
                 "prompt_per_second": prefill_tps,
                 "predicted_per_second": gen_tps,
-                "prompt_ms": (actual_prefill_tokens * 1000.0 / prefill_tps) if prefill_tps and prefill_tps > 0 else None,
+                "prompt_ms": (timing_prefill_tokens * 1000.0 / prefill_tps) if prefill_tps and prefill_tps > 0 else None,
                 "predicted_ms": (gen_tokens * 1000.0 / gen_tps) if gen_tokens is not None and gen_tps and gen_tps > 0 else None,
             },
         }
         return parsed.content, parsed.tool_calls, prompt_tokens, gen_tokens, parsed.reasoning, parsed.finish_reason, metrics
 
     except HTTPException:
+        if "apc_manager" in locals() and apc_manager is not None:
+            manager.apc_manager = None
         raise
     except Exception as e:
+        if "apc_manager" in locals() and apc_manager is not None:
+            # A failed native call may have left APC block ownership ambiguous.
+            manager.apc_manager = None
         logger.error(f"💥 Inference generation error:\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Inference execution failed: {str(e)}")
 
@@ -1423,6 +1583,8 @@ def unload_model(friendly_name: str):
       logger.info(f"⏳ Inactivity timeout (10 min) reached for '{friendly_name}'. Unloading...")
       manager.loaded_models.pop(friendly_name, None)
       manager.prefix_cache.clear()
+      manager.state_snapshot_cache.clear()
+      manager.apc_manager = None
       gc.collect()
       mx.clear_cache()
       model_last_accessed.pop(friendly_name, None)

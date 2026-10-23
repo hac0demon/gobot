@@ -6,10 +6,13 @@ import unittest
 from server.runtime import (
     ExactPrefixCache,
     NativeWorker,
+    StateSnapshotPrefixCache,
     cache_offsets,
+    clone_state_snapshot_cache,
     configured_prefill_step,
     effective_token_budget,
     supports_exact_prefix_cache,
+    supports_state_snapshot_cache,
     truncate_exact_cache,
 )
 
@@ -38,6 +41,66 @@ class RotatingKVCache(KVCache):
     def __init__(self, offset=0, resident_bytes=128):
         super().__init__(offset, resident_bytes)
         self.max_size = 4096
+
+
+class SnapshotArray:
+    def __init__(self, nbytes, value):
+        self.nbytes = nbytes
+        self.value = value
+        self.shape = (value,)
+
+
+class SnapshotKVCache:
+    __module__ = "mlx_lm.models.cache"
+
+    def __init__(self, offset=0, keys=None, values=None):
+        self.offset = offset
+        self.keys = keys or SnapshotArray(64, offset)
+        self.values = values or SnapshotArray(64, offset)
+
+    @property
+    def state(self):
+        return self.keys, self.values, self.offset
+
+    @state.setter
+    def state(self, state):
+        self.keys, self.values, self.offset = state
+
+    @classmethod
+    def from_state(cls, state):
+        return cls.__new_from_state(state)
+
+    @classmethod
+    def __new_from_state(cls, state):
+        obj = cls.__new__(cls)
+        obj.state = state
+        return obj
+
+
+class SnapshotRotatingKVCache(SnapshotKVCache):
+    __module__ = "mlx_lm.models.cache"
+
+    def __init__(self, offset=0, max_size=8, keys=None, values=None):
+        super().__init__(offset, keys, values)
+        self.max_size = max_size
+
+    @property
+    def state(self):
+        return self.keys, self.values, self.offset, self.max_size
+
+    @state.setter
+    def state(self, state):
+        self.keys, self.values, self.offset, self.max_size = state
+
+    @classmethod
+    def from_state(cls, state):
+        obj = cls.__new__(cls)
+        obj.state = state
+        return obj
+
+
+SnapshotKVCache.__name__ = "KVCache"
+SnapshotRotatingKVCache.__name__ = "RotatingKVCache"
 
 
 class ExactPrefixCacheTests(unittest.TestCase):
@@ -101,6 +164,63 @@ class ExactPrefixCacheTests(unittest.TestCase):
         self.assertNotIn(("m", "s2"), store.entries)
         self.assertLessEqual(store.resident_bytes, store.byte_budget)
         self.assertFalse(store.put("m", "too-big", [1], [KVCache(offset=1, resident_bytes=500)]))
+
+    def test_rotating_snapshot_reuses_only_exact_extension_without_trimming(self):
+        def copy_array(value):
+            return SnapshotArray(value.nbytes, value.value)
+
+        store = StateSnapshotPrefixCache(2048, array_copy=copy_array)
+        live_cache = [SnapshotKVCache(offset=3), SnapshotRotatingKVCache(offset=3)]
+        self.assertTrue(store.put("m", "session", [10, 11, 12], live_cache))
+        # Mutating the live layers cannot alter the saved snapshot.
+        live_cache[0].offset = 99
+        live_cache[1].offset = 99
+        plan = store.take("m", "session", [10, 11, 12, 13, 14])
+        self.assertEqual(plan.prompt_suffix, (13, 14))
+        self.assertEqual(plan.hit_tokens, 3)
+        self.assertEqual(cache_offsets(plan.cache), (3, 3))
+        self.assertEqual(plan.cache[1].max_size, 8)
+
+    def test_canonical_tool_history_mismatch_discards_generated_turn_snapshot(self):
+        def copy_array(value):
+            return SnapshotArray(value.nbytes, value.value)
+
+        store = StateSnapshotPrefixCache(2048, array_copy=copy_array)
+        generated_turn_tokens = (11, 12, 80, 81, 82)
+        self.assertTrue(store.put("m", "session", generated_turn_tokens,
+                                  [SnapshotKVCache(offset=len(generated_turn_tokens))]))
+
+        # The next request re-renders the same tool call with canonical JSON,
+        # producing a different token sequence. It must start cold.
+        canonicalized_history = (11, 12, 80, 91, 92, 93)
+        self.assertIsNone(store.take("m", "session", canonicalized_history))
+        self.assertEqual(store.resident_bytes, 0)
+
+    def test_snapshot_rejects_divergence_and_offset_mismatch(self):
+        def copy_array(value):
+            return SnapshotArray(value.nbytes, value.value)
+
+        store = StateSnapshotPrefixCache(2048, array_copy=copy_array)
+        cache = [SnapshotKVCache(offset=2), SnapshotRotatingKVCache(offset=2)]
+        self.assertTrue(store.put("m", "s", [1, 2], cache))
+        self.assertIsNone(store.take("m", "s", [1, 9, 3]))
+        self.assertEqual(store.resident_bytes, 0)
+        cache[1].offset = 1
+        self.assertFalse(store.put("m", "s", [1, 2], cache))
+
+    def test_snapshot_rejects_wrapped_layers_and_checks_budget_before_copy(self):
+        class Wrapped:
+            def __init__(self, caches):
+                self.caches = caches
+
+        cache = [SnapshotKVCache(offset=1)]
+        self.assertFalse(supports_state_snapshot_cache([Wrapped(cache)]))
+        copied = []
+        store = StateSnapshotPrefixCache(
+            100, array_copy=lambda array: copied.append(array) or array
+        )
+        self.assertFalse(store.put("m", "s", [1], cache))
+        self.assertEqual(copied, [])
 
     def test_prefill_and_context_limits_are_bounded(self):
         self.assertEqual(configured_prefill_step({"prefill_step_size": 16384}), 8192)
