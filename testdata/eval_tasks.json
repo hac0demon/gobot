@@ -1,0 +1,34 @@
+[
+  {
+    "id": "short_answer",
+    "messages": [
+      {"role": "system", "content": "Answer briefly."},
+      {"role": "user", "content": "Reply with the word ready."}
+    ],
+    "expected_substring": "ready",
+    "max_tokens": 64
+  },
+  {
+    "id": "safe_tool_call",
+    "messages": [
+      {"role": "system", "content": "Use the supplied tool to record the requested label."},
+      {"role": "user", "content": "Record the label alpha."}
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "record_label",
+          "description": "Return a label as structured arguments. This evaluation harness never executes the call.",
+          "parameters": {
+            "type": "object",
+            "properties": {"label": {"type": "string"}},
+            "required": ["label"]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "max_tokens": 128
+  }
+]
