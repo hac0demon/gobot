@@ -171,6 +171,14 @@ func TestSharedModelProtocolCorpus(t *testing.T) {
 	}
 }
 
+func TestReasoningChannelRequiresExactLabelBoundary(t *testing.T) {
+	input := "<|channel>thoughtful is plain text"
+	display, reasoning := ExtractModelReasoningContent(input)
+	if display != input || reasoning != "" {
+		t.Fatalf("display=%q reasoning=%q", display, reasoning)
+	}
+}
+
 func TestParseHermesToolCallsRequiresExplicitEnvelope(t *testing.T) {
 	const raw = `reason <tool_call>{"name":"shell_exec","arguments":{"command":"echo hi"}}</tool_call> done`
 	calls, visible := ParseHermesToolCalls(raw)
