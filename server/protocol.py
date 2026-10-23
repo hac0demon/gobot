@@ -5,7 +5,21 @@ from dataclasses import dataclass, field
 import json
 import re
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+try:
+    from .qwen_protocol import parse_qwen_output
+except ImportError:
+    from qwen_protocol import parse_qwen_output
+
+
+_QWEN_REASONING_PATTERNS = (
+    re.compile(r"<think>([\s\S]*?)</think>", re.IGNORECASE),
+    re.compile(r"<\|channel>thought\s*([\s\S]*?)\s*<channel\|>", re.IGNORECASE),
+    re.compile(r"<\|channel\|>(?:thought|analysis|reasoning)\s*([\s\S]*?)(?=<\|channel\||$)", re.IGNORECASE),
+)
+_QWEN_CHANNEL_CONTROL_PATTERN = re.compile(r"<\|channel(?:\|)?>[^\s]+\s*", re.IGNORECASE)
+_GEMMA_TOOL_START_PATTERN = re.compile(r"<\|tool_call>\s*call:(?:gobot:)?[\w.:-]+\s*")
 
 
 @dataclass(frozen=True)
@@ -192,6 +206,8 @@ class _NativeValueParser:
             if self.i >= len(self.source) or self.source[self.i] != ":":
                 raise ValueError("expected colon")
             self.i += 1
+            if key in out:
+                raise ValueError(f"duplicate object key {key!r}")
             out[key] = self.value()
             self.ws()
             if self.i < len(self.source) and self.source[self.i] == "}":
@@ -282,8 +298,94 @@ def _parse_call_object(raw: str) -> Dict[str, Any]:
 
 def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[int] = None,
                        generated_tokens: Optional[int] = None,
-                       finish_reason: Optional[str] = None) -> ParsedAssistant:
-    """Parse complete Gemma/Mellum/Hermes calls; malformed calls stay visible as errors."""
+                       finish_reason: Optional[str] = None,
+                       tools: Optional[Any] = None,
+                       reasoning_prefilled: bool = False) -> ParsedAssistant:
+    """Parse one declared model protocol; malformed calls stay visible as errors."""
+    if family.lower().startswith("qwen"):
+        if reasoning_prefilled:
+            opener = "<think>\n"
+            prefilled_text = opener + text
+            close_start = _find_unprotected_think_close(text)
+            if close_start < 0:
+                # The prompt supplied the opening token, but generation ended
+                # before its close. Treat the entire completion as reasoning.
+                return ParsedAssistant(
+                    content="",
+                    reasoning=text or None,
+                    finish_reason="length",
+                )
+            close_start += len(opener)
+            reasoning = prefilled_text[len(opener):close_start].strip()
+            suffix = prefilled_text[close_start + len("</think>"):]
+            parsed = parse_qwen_output(suffix, _tool_schemas(tools))
+            visible, suffix_reasoning = _extract_qwen_reasoning(parsed.content)
+            if suffix_reasoning:
+                reasoning = "\n".join(part for part in (reasoning, suffix_reasoning) if part)
+            if parsed.tool_calls:
+                result_finish_reason = "tool_calls"
+            elif finish_reason in ("stop", "length"):
+                result_finish_reason = finish_reason
+            elif max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
+                result_finish_reason = "length"
+            else:
+                result_finish_reason = "stop"
+            return ParsedAssistant(
+                content=visible,
+                tool_calls=parsed.tool_calls,
+                reasoning=reasoning or None,
+                finish_reason=result_finish_reason,
+                errors=parsed.errors,
+            )
+        parsed = parse_qwen_output(text, _tool_schemas(tools))
+        visible, reasoning = _extract_qwen_reasoning(parsed.content)
+        if parsed.tool_calls:
+            result_finish_reason = "tool_calls"
+        elif finish_reason in ("stop", "length"):
+            result_finish_reason = finish_reason
+        elif max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
+            result_finish_reason = "length"
+        else:
+            result_finish_reason = "stop"
+        return ParsedAssistant(
+            content=visible,
+            tool_calls=parsed.tool_calls,
+            reasoning=reasoning,
+            finish_reason=result_finish_reason,
+            errors=parsed.errors,
+        )
+
+    if reasoning_prefilled and family.lower().startswith("gemma"):
+        opener = "<|channel>thought\n"
+        prefilled_text = opener + text
+        close_start = _find_unprotected_gemma_thought_close(text)
+        if close_start < 0:
+            return ParsedAssistant(
+                content="",
+                reasoning=text or None,
+                finish_reason="length",
+            )
+        close_start += len(opener)
+        reasoning = prefilled_text[len(opener):close_start].strip()
+        suffix = prefilled_text[close_start + len("<channel|>"):]
+        parsed = parse_model_output(
+            suffix,
+            family=family,
+            max_tokens=max_tokens,
+            generated_tokens=generated_tokens,
+            finish_reason=finish_reason,
+            tools=tools,
+        )
+        if parsed.reasoning:
+            reasoning = "\n".join(part for part in (reasoning, parsed.reasoning) if part)
+        return ParsedAssistant(
+            content=parsed.content,
+            tool_calls=parsed.tool_calls,
+            reasoning=reasoning or None,
+            finish_reason=parsed.finish_reason,
+            errors=parsed.errors,
+        )
+
     calls: List[Dict[str, Any]] = []
     errors: List[str] = []
     consumed_spans = []
@@ -327,7 +429,7 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
         # Channel labels outside reasoning are protocol controls only when
         # they occur at top level. Markdown examples and tool payload strings
         # are skipped/consumed before reaching this branch.
-        channel_match = re.match(r"<\|channel\|>[^\s]+\s*", text[cursor:])
+        channel_match = re.match(r"<\|channel(?:\|)?>[^\s]+\s*", text[cursor:])
         if channel_match:
             end = cursor + channel_match.end()
             consumed_spans.append((cursor, end))
@@ -402,6 +504,150 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
     return ParsedAssistant(cleaned, calls, reason, finish, errors)
 
 
+def _tool_schemas(tools: Any) -> Mapping[str, Any]:
+    """Normalize OpenAI tool lists or name-to-schema maps for the Qwen parser."""
+    if isinstance(tools, Mapping):
+        return tools
+    schemas: Dict[str, Any] = {}
+    if not isinstance(tools, (list, tuple)):
+        return schemas
+    for tool in tools:
+        if not isinstance(tool, Mapping):
+            continue
+        function = tool.get("function")
+        if isinstance(function, Mapping):
+            name = function.get("name")
+            schema = function
+        else:
+            name = tool.get("name")
+            schema = tool
+        if isinstance(name, str) and name.strip():
+            schemas[name] = schema
+    return schemas
+
+
+def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
+    """Remove top-level reasoning after Qwen calls have been consumed.
+
+    Skipping markdown and malformed call regions protects literal protocol and
+    reasoning-looking text in examples and tool argument strings.
+    """
+    consumed: List[Tuple[int, int]] = []
+    reasoning: List[str] = []
+    cursor = 0
+    while cursor < len(text):
+        if text.startswith("```", cursor):
+            close = text.find("```", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
+        if text[cursor] == "`":
+            delimiter_end = cursor
+            while delimiter_end < len(text) and text[delimiter_end] == "`":
+                delimiter_end += 1
+            delimiter = text[cursor:delimiter_end]
+            close = text.find(delimiter, delimiter_end)
+            cursor = len(text) if close < 0 else close + len(delimiter)
+            continue
+
+        # Invalid or incomplete Qwen blocks stay visible and opaque here.
+        if text.startswith("<tool_call>", cursor):
+            close = text.find("</tool_call>", cursor + len("<tool_call>"))
+            cursor = len(text) if close < 0 else close + len("</tool_call>")
+            continue
+
+        match = None
+        for pattern in _QWEN_REASONING_PATTERNS:
+            match = pattern.match(text, cursor)
+            if match:
+                break
+        if match:
+            end = match.end()
+            consumed.append((cursor, end))
+            value = match.group(1).strip()
+            if value:
+                reasoning.append(value)
+            cursor = end
+            continue
+
+        channel = _QWEN_CHANNEL_CONTROL_PATTERN.match(text, cursor)
+        if channel:
+            end = channel.end()
+            consumed.append((cursor, end))
+            cursor = end
+            continue
+        cursor += 1
+
+    content_parts: List[str] = []
+    cursor = 0
+    for start, end in consumed:
+        if start < cursor:
+            continue
+        content_parts.append(text[cursor:start])
+        cursor = end
+    content_parts.append(text[cursor:])
+    visible = "".join(content_parts).strip()
+    return visible, "\n".join(reasoning) or None
+
+
+def _find_unprotected_think_close(text: str) -> int:
+    """Find a closing think marker outside Markdown and Qwen tool examples."""
+    cursor = 0
+    while cursor < len(text):
+        if text.startswith("```", cursor):
+            close = text.find("```", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
+        if text[cursor] == "`":
+            delimiter_end = cursor
+            while delimiter_end < len(text) and text[delimiter_end] == "`":
+                delimiter_end += 1
+            delimiter = text[cursor:delimiter_end]
+            close = text.find(delimiter, delimiter_end)
+            cursor = len(text) if close < 0 else close + len(delimiter)
+            continue
+        if text.startswith("<tool_call>", cursor):
+            close = text.find("</tool_call>", cursor + len("<tool_call>"))
+            cursor = len(text) if close < 0 else close + len("</tool_call>")
+            continue
+        if text.startswith("</think>", cursor):
+            return cursor
+        cursor += 1
+    return -1
+
+
+def _find_unprotected_gemma_thought_close(text: str) -> int:
+    """Find Gemma's thought close outside Markdown and complete native calls."""
+    cursor = 0
+    while cursor < len(text):
+        if text.startswith("```", cursor):
+            close = text.find("```", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
+        if text[cursor] == "`":
+            delimiter_end = cursor
+            while delimiter_end < len(text) and text[delimiter_end] == "`":
+                delimiter_end += 1
+            delimiter = text[cursor:delimiter_end]
+            close = text.find(delimiter, delimiter_end)
+            cursor = len(text) if close < 0 else close + len(delimiter)
+            continue
+        if text.startswith("<|tool_call>", cursor):
+            call_start = _GEMMA_TOOL_START_PATTERN.match(text, cursor)
+            if not call_start:
+                return -1
+            brace = call_start.end()
+            object_end = _balanced_object_end(text, brace)
+            close = re.match(r"\s*<tool_call\|>", text[object_end:] if object_end is not None else "")
+            if object_end is None or close is None:
+                return -1
+            cursor = object_end + close.end()
+            continue
+        if text.startswith("<channel|>", cursor):
+            return cursor
+        cursor += 1
+    return -1
+
+
 def model_capabilities(config: Dict[str, Any]) -> Dict[str, Any]:
     """Expose declared backend/model features; absent optimizations stay disabled."""
     speculation = config.get("speculation")
@@ -440,3 +686,62 @@ def thinking_enabled(value: Any, default: Optional[bool] = None) -> Optional[boo
         if normalized in ("on", "true", "enabled", "high", "medium", "low", "1"):
             return True
     return default
+
+
+def resolve_chat_template_options(
+    family: str,
+    *,
+    thinking: Any = None,
+    preserve_thinking: Any = None,
+    chat_template_kwargs: Optional[Mapping[str, Any]] = None,
+    reasoning_effort: Optional[str] = None,
+    defaults: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Resolve template controls with explicit API fields taking precedence.
+
+    Values resolve in this order: top-level request fields, explicit
+    ``chat_template_kwargs``, model defaults. Family defaults are supplied for
+    Qwen 3.6-3.8 when no registry defaults are passed.
+    """
+    family_key = re.sub(r"[^a-z0-9]", "", family.strip().lower())
+    options: Dict[str, Any] = dict(chat_template_kwargs or {})
+    profile: Dict[str, Any] = {}
+    if family_key.startswith("qwen"):
+        profile.update({"enable_thinking": True, "preserve_thinking": False})
+        if family_key.startswith("qwen38"):
+            profile.update({"preserve_thinking": True, "reasoning_effort": "xhigh"})
+    if defaults:
+        profile.update(defaults)
+
+    top_enable = thinking_enabled(thinking) if thinking is not None else None
+    kw_enable = thinking_enabled(options.get("enable_thinking")) if "enable_thinking" in options else None
+    enabled = top_enable if top_enable is not None else kw_enable
+    if enabled is None:
+        enabled = thinking_enabled(profile.get("enable_thinking"))
+    if enabled is not None:
+        options["enable_thinking"] = enabled
+
+    top_preserve = thinking_enabled(preserve_thinking) if preserve_thinking is not None else None
+    kw_preserve = thinking_enabled(options.get("preserve_thinking")) if "preserve_thinking" in options else None
+    preserve = top_preserve if top_preserve is not None else kw_preserve
+    if preserve is None:
+        preserve = thinking_enabled(profile.get("preserve_thinking"))
+    if preserve is not None:
+        options["preserve_thinking"] = preserve
+
+    top_effort = reasoning_effort.strip().lower() if isinstance(reasoning_effort, str) and reasoning_effort.strip() else None
+    kw_effort = options.get("reasoning_effort")
+    kw_effort = kw_effort.strip().lower() if isinstance(kw_effort, str) and kw_effort.strip() else None
+    profile_effort = profile.get("reasoning_effort")
+    profile_effort = profile_effort.strip().lower() if isinstance(profile_effort, str) and profile_effort.strip() else None
+    effort = top_effort or kw_effort or profile_effort
+    if family_key.startswith("qwen38"):
+        if effort is not None and effort not in {"low", "medium", "xhigh"}:
+            raise ValueError("Qwen 3.8 reasoning_effort must be low, medium, or xhigh")
+    elif family_key.startswith("qwen") and effort is not None:
+        raise ValueError("reasoning_effort is supported only by the Qwen 3.8 profile")
+    if effort is not None:
+        options["reasoning_effort"] = effort
+    else:
+        options.pop("reasoning_effort", None)
+    return options

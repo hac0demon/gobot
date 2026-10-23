@@ -4,7 +4,13 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-from protocol import model_capabilities, normalize_messages, parse_model_output, template_messages
+from protocol import (
+    model_capabilities,
+    normalize_messages,
+    parse_model_output,
+    resolve_chat_template_options,
+    template_messages,
+)
 
 
 class NormalizeMessagesTests(unittest.TestCase):
@@ -74,6 +80,110 @@ class ParserTests(unittest.TestCase):
     def test_gemma_single_quoted_text_keeps_unicode_and_escapes(self):
         result = parse_model_output('<|tool_call>call:search{query:<|"|>café\'s<|"|>}<tool_call|>', family="gemma4")
         self.assertEqual(json.loads(result.tool_calls[0]["function"]["arguments"]), {"query": "café's"})
+
+    def test_gemma_duplicate_native_keys_fail_closed(self):
+        text = '<|tool_call>call:lookup{query:<|"|>first<|"|>, query:<|"|>second<|"|>}<tool_call|>'
+        result = parse_model_output(text, family="gemma4")
+        self.assertEqual(result.tool_calls, [])
+        self.assertEqual(result.content, text)
+        self.assertTrue(result.errors)
+
+    def test_qwen_calls_use_registered_schema_and_extract_reasoning_after_calls(self):
+        text = (
+            "<|channel|>analysis\nKeep this private.\n<|channel|>final\n"
+            "Done."
+            "<tool_call><function=submit>\n"
+            "<parameter=count>\n4\n</parameter>"
+            "<parameter=label>\nfour\n</parameter>"
+            "<parameter=literal>\n<think>literal</think>\n</parameter>"
+            "</function></tool_call>"
+        )
+        tools = [{"type": "function", "function": {"name": "submit", "parameters": {
+            "type": "object", "properties": {
+                "count": {"type": "integer"},
+                "label": {"type": "string"},
+                "literal": {"type": "string"},
+            },
+        }}}]
+        parsed = parse_model_output(text, family="qwen3.6", tools=tools)
+        self.assertEqual(parsed.content, "Done.")
+        self.assertEqual(parsed.reasoning, "Keep this private.")
+        self.assertEqual(len(parsed.tool_calls), 1)
+        self.assertEqual(json.loads(parsed.tool_calls[0]["function"]["arguments"]), {
+            "count": 4,
+            "label": "four",
+            "literal": "<think>literal</think>",
+        })
+
+    def test_qwen_malformed_call_and_reasoning_like_arguments_stay_visible(self):
+        text = "<tool_call><function=broken>\n<parameter=x>\n<think>literal</think>"
+        parsed = parse_model_output(text, family="qwen3.6")
+        self.assertEqual(parsed.tool_calls, [])
+        self.assertEqual(parsed.content, text)
+        self.assertIsNone(parsed.reasoning)
+        self.assertTrue(parsed.errors)
+
+    def test_qwen_prefilled_think_protects_reasoning_until_actual_close(self):
+        completion = (
+            "Plan first. <tool_call><function=delete>\n"
+            "<parameter=path>\n/tmp/important\n</parameter>"
+            "<parameter=note>\nliteral </think> in a string\n</parameter>"
+            "</function></tool_call>"
+            "<tool_call><function=delete_again>\n<parameter=path>\n/tmp/again\n</parameter></function></tool_call>"
+            "Continue planning. </think>Visible answer."
+            "<tool_call><function=lookup>\n<parameter=query>\nneedle\n</parameter></function></tool_call>"
+        )
+        tools = {"lookup": {"parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}}
+        parsed = parse_model_output(
+            completion, family="qwen3.8", tools=tools, reasoning_prefilled=True
+        )
+        self.assertEqual(parsed.content, "Visible answer.")
+        self.assertIn("/tmp/important", parsed.reasoning)
+        self.assertIn("literal </think> in a string", parsed.reasoning)
+        self.assertIn("delete_again", parsed.reasoning)
+        self.assertEqual([call["function"]["name"] for call in parsed.tool_calls], ["lookup"])
+        self.assertEqual(json.loads(parsed.tool_calls[0]["function"]["arguments"]), {"query": "needle"})
+
+    def test_qwen_prefilled_unclosed_think_stays_reasoning_and_is_truncated(self):
+        completion = (
+            "Still thinking. <tool_call><function=delete>\n"
+            "<parameter=path>\n/tmp/important\n</parameter></function></tool_call>"
+        )
+        parsed = parse_model_output(
+            completion, family="qwen3.8", reasoning_prefilled=True, finish_reason="stop"
+        )
+        self.assertEqual(parsed.content, "")
+        self.assertEqual(parsed.reasoning, completion)
+        self.assertEqual(parsed.tool_calls, [])
+        self.assertEqual(parsed.finish_reason, "length")
+
+    def test_gemma_prefilled_thought_protects_reasoning_until_native_close(self):
+        completion = (
+            'Plan first. <|tool_call>call:delete{filepath:<|"|>/tmp/important<|"|>, note:<|"|>literal <channel|> token<|"|>}<tool_call|>'
+            '<|tool_call>call:delete_again{path:<|"|>/tmp/again<|"|>}<tool_call|>'
+            "Continue planning. <channel|><|channel>final\nVisible answer."
+            '<|tool_call>call:lookup{query:<|"|>needle<|"|>}<tool_call|>'
+        )
+        parsed = parse_model_output(completion, family="gemma4", reasoning_prefilled=True)
+        self.assertEqual(parsed.content, "Visible answer.")
+        self.assertIn("/tmp/important", parsed.reasoning)
+        self.assertIn("literal <channel|> token", parsed.reasoning)
+        self.assertIn("delete_again", parsed.reasoning)
+        self.assertEqual([call["function"]["name"] for call in parsed.tool_calls], ["lookup"])
+        self.assertEqual(json.loads(parsed.tool_calls[0]["function"]["arguments"]), {"query": "needle"})
+
+    def test_gemma_prefilled_unclosed_thought_stays_reasoning_and_is_truncated(self):
+        completion = (
+            'Still thinking. <|tool_call>call:delete{filepath:<|"|>/tmp/important<|"|>}'
+            "<tool_call|>"
+        )
+        parsed = parse_model_output(
+            completion, family="gemma4", reasoning_prefilled=True, finish_reason="stop"
+        )
+        self.assertEqual(parsed.content, "")
+        self.assertEqual(parsed.reasoning, completion)
+        self.assertEqual(parsed.tool_calls, [])
+        self.assertEqual(parsed.finish_reason, "length")
 
     def test_gemma_multiple_calls_skip_reasoning_and_markdown_examples(self):
         text = (
@@ -151,6 +261,44 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(thinking_enabled({"type": "enabled"}))
         self.assertFalse(thinking_enabled("off", default=True))
         self.assertTrue(thinking_enabled(None, default=True))
+
+    def test_chat_template_options_respect_top_level_kwargs_and_profile_precedence(self):
+        supplied = {"enable_thinking": True, "preserve_thinking": False, "custom": "kept"}
+        options = resolve_chat_template_options(
+            "qwen3.8",
+            thinking=False,
+            preserve_thinking=True,
+            chat_template_kwargs=supplied,
+            reasoning_effort="low",
+        )
+        self.assertEqual(options, {
+            "enable_thinking": False,
+            "preserve_thinking": True,
+            "reasoning_effort": "low",
+            "custom": "kept",
+        })
+        self.assertEqual(supplied, {"enable_thinking": True, "preserve_thinking": False, "custom": "kept"})
+
+        kwargs_only = resolve_chat_template_options(
+            "qwen3.8", chat_template_kwargs={"enable_thinking": False, "reasoning_effort": "medium"}
+        )
+        self.assertEqual(kwargs_only["enable_thinking"], False)
+        self.assertEqual(kwargs_only["preserve_thinking"], True)
+        self.assertEqual(kwargs_only["reasoning_effort"], "medium")
+
+        defaults = resolve_chat_template_options("qwen3.6")
+        self.assertEqual(defaults["enable_thinking"], True)
+        self.assertEqual(defaults["preserve_thinking"], False)
+        qwen38_defaults = resolve_chat_template_options("qwen3.8")
+        self.assertEqual(qwen38_defaults["preserve_thinking"], True)
+        self.assertEqual(qwen38_defaults["reasoning_effort"], "xhigh")
+
+        mellum = resolve_chat_template_options("mellum", thinking=False, defaults={"enable_thinking": True})
+        self.assertEqual(mellum["enable_thinking"], False)
+
+    def test_qwen38_rejects_unsupported_reasoning_effort(self):
+        with self.assertRaises(ValueError):
+            resolve_chat_template_options("qwen3.8", reasoning_effort="high")
 
 
 class BundledGemmaTemplateTests(unittest.TestCase):
