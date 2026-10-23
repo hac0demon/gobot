@@ -36,14 +36,22 @@ func TestTerminalEditorPTYHelper(t *testing.T) {
 		controller := newTurnController(nil, os.Stdout)
 		loopCtx := &agent.LoopContext{Messages: &messages, MaxContextLength: 8192, Security: security}
 		loopCtx.AtSafePoint = controller.AtSafePoint
-		loopErr, pending := runInteractiveLoop(ptyActiveLoop{mode: active}, loopCtx, bufio.NewReader(os.Stdin), security, controller)
+		var loopErr error
+		var pending []string
+		var questionRuns int
+		if active == "question" {
+			loopErr, pending = runInteractiveTask(ptyQuestionLoop{runs: &questionRuns}, loopCtx, bufio.NewReader(os.Stdin), security, controller)
+		} else {
+			loopErr, pending = runInteractiveLoop(ptyActiveLoop{mode: active}, loopCtx, bufio.NewReader(os.Stdin), security, controller)
+		}
 		marker := struct {
 			Result           string          `json:"result"`
 			Error            string          `json:"error,omitempty"`
 			Pending          []string        `json:"pending,omitempty"`
 			Messages         []types.Message `json:"messages,omitempty"`
+			QuestionRuns     int             `json:"question_runs,omitempty"`
 			TerminalRestored bool            `json:"terminal_restored"`
-		}{Result: controller.TakeDraft(), Pending: pending, Messages: messages}
+		}{Result: controller.TakeDraft(), Pending: pending, Messages: messages, QuestionRuns: questionRuns}
 		if initialStateErr == nil {
 			finalState, finalStateErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA)
 			if finalStateErr == nil {
@@ -73,6 +81,56 @@ func TestTerminalEditorPTYHelper(t *testing.T) {
 }
 
 type ptyActiveLoop struct{ mode string }
+
+type ptyQuestionLoop struct{ runs *int }
+
+func (l ptyQuestionLoop) Run(ctx context.Context, loopCtx *agent.LoopContext) error {
+	*l.runs++
+	if *l.runs == 1 {
+		timer := time.NewTimer(700 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		return &agent.LoopOutcomeError{
+			State: agent.TaskNeedsInput,
+			Question: &agent.QuestionRequest{
+				ID:      "pty-question",
+				Prompt:  "PTY question: choose a target",
+				Options: []string{"first", "second"},
+			},
+		}
+	}
+	if *l.runs != 2 {
+		return fmt.Errorf("question loop ran %d times, want exactly two", *l.runs)
+	}
+	if loopCtx.PendingQuestion != nil {
+		return errors.New("question remained pending after answer")
+	}
+	answerCount := 0
+	for _, message := range *loopCtx.Messages {
+		if message.Role == "user" {
+			answerCount++
+			if message.Content != "2" {
+				return fmt.Errorf("question answer = %q, want exact answer %q", message.Content, "2")
+			}
+		}
+	}
+	if answerCount != 1 {
+		return fmt.Errorf("question history contains %d user answers, want one", answerCount)
+	}
+	timer := time.NewTimer(700 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	*loopCtx.Messages = append(*loopCtx.Messages, types.Message{Role: "assistant", Content: "question continuation completed"})
+	return nil
+}
 
 func (l ptyActiveLoop) Run(ctx context.Context, loopCtx *agent.LoopContext) error {
 	if l.mode != "wait" && l.mode != "approval" {
