@@ -90,3 +90,122 @@ func TestCallLLMPreservesResponseMetadataAndDistinguishesClientErrors(t *testing
 		}
 	})
 }
+
+func TestQwenProfileDefaultsAndExplicitZeroTemperature(t *testing.T) {
+	lctx := &LoopContext{SessionID: "session-q", UserID: "user-q"}
+	request := PrepareLoopRequest(lctx, types.ChatRequest{Model: "Qwen3.6-Local"})
+	if request.SessionID != "session-q" || request.UserID != "user-q" || request.RequestID == "" {
+		t.Fatalf("request identity not populated: %+v", request)
+	}
+	second := PrepareLoopRequest(lctx, types.ChatRequest{Model: "Qwen3.6-Local"})
+	if second.RequestID == request.RequestID {
+		t.Fatalf("request ID reused across invocations: %q", request.RequestID)
+	}
+	if request.Temperature != 0.6 || request.TopP == nil || *request.TopP != 0.95 || request.TopK == nil || *request.TopK != 20 {
+		t.Fatalf("Qwen 3.6 profile defaults missing: %+v", request)
+	}
+	if request.Thinking == nil || !*request.Thinking || request.PreserveThinking == nil || *request.PreserveThinking {
+		t.Fatalf("Qwen 3.6 thinking defaults missing: %+v", request)
+	}
+	var kwargs map[string]any
+	encoded, err := json.Marshal(request.ChatTemplateKwargs)
+	if err != nil || json.Unmarshal(encoded, &kwargs) != nil || kwargs["enable_thinking"] != true || kwargs["preserve_thinking"] != false {
+		t.Fatalf("Qwen template kwargs missing: %s, err=%v", encoded, err)
+	}
+
+	request = PrepareLoopRequest(lctx, types.ChatRequest{Model: "Qwen3.8-Local", TemperatureSet: true})
+	if request.Temperature != 0 {
+		t.Fatalf("explicit zero temperature was replaced: %+v", request)
+	}
+	if request.ReasoningEffort != "xhigh" || request.ChatTemplateKwargs["reasoning_effort"] != "xhigh" {
+		t.Fatalf("Qwen 3.8 reasoning defaults missing: %+v", request)
+	}
+}
+
+func TestDirectQwenPayloadKeepsZeroTemperatureAndCarriesTemplateKwargs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["temperature"] != float64(0) {
+			t.Errorf("direct zero temperature changed: %#v", payload["temperature"])
+		}
+		kwargs, ok := payload["chat_template_kwargs"].(map[string]any)
+		if !ok || kwargs["enable_thinking"] != true || kwargs["preserve_thinking"] != true || kwargs["reasoning_effort"] != "xhigh" {
+			t.Errorf("Qwen 3.8 kwargs missing: %#v", payload["chat_template_kwargs"])
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+	if _, err := NewDefaultLLMClient(server.Client(), server.URL).CallLLM(context.Background(), types.ChatRequest{Model: "Qwen3.8"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCallLLMParsesQwenTextCallWithRegisteredSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["session_id"] != "session-http-qwen" || payload["request_id"] == "" {
+			t.Errorf("request identity missing: %#v", payload)
+		}
+		response := types.ChatResponse{Choices: []types.ChatChoice{{Message: types.Message{Role: "assistant", Content: "<tool_call>\n<function=fixture>\n<parameter=count>\n4\n</parameter>\n<parameter=label>\nfour\n</parameter>\n</function>\n</tool_call>"}, FinishReason: "tool_calls"}}}
+		encoded, _ := json.Marshal(response)
+		_, _ = w.Write(encoded)
+	}))
+	defer server.Close()
+	definitions := []map[string]any{{
+		"type": "function",
+		"function": map[string]any{
+			"name": "fixture",
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{
+				"count": map[string]any{"type": "integer"},
+				"label": map[string]any{"type": "string"},
+			}},
+		},
+	}}
+	response, err := NewDefaultLLMClient(server.Client(), server.URL).CallLLM(context.Background(), types.ChatRequest{
+		Model: "Qwen3.6-Local", SessionID: "session-http-qwen", Tools: definitions,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("text tool call not recovered: %+v", response.Choices[0].Message)
+	}
+	call := response.Choices[0].Message.ToolCalls[0]
+	var args map[string]any
+	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+		t.Fatal(err)
+	}
+	if call.Function.Name != "fixture" || args["count"] != float64(4) || args["label"] != "four" {
+		t.Fatalf("Qwen call schema types incorrect: %+v %#v", call, args)
+	}
+}
+
+func TestCallLLMStructuredToolCallsRemainAuthoritative(t *testing.T) {
+	textCall := "<tool_call>\n<function=fixture>\n<parameter=count>\n4\n</parameter>\n</function>\n</tool_call>"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := types.ChatResponse{Choices: []types.ChatChoice{{Message: types.Message{
+			Role: "assistant", Content: textCall,
+			ToolCalls: []types.ToolCall{{ID: "api-call", Type: "function", Function: types.ToolCallFunction{Name: "api", Arguments: `{"source":"structured"}`}}},
+		}, FinishReason: "tool_calls"}}}
+		encoded, _ := json.Marshal(response)
+		_, _ = w.Write(encoded)
+	}))
+	defer server.Close()
+	response, err := NewDefaultLLMClient(server.Client(), server.URL).CallLLM(context.Background(), types.ChatRequest{Model: "Qwen3.6-Local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := response.Choices[0].Message
+	if len(message.ToolCalls) != 1 || message.ToolCalls[0].ID != "api-call" || message.ToolCalls[0].Function.Name != "api" {
+		t.Fatalf("structured API call was replaced: %+v", message.ToolCalls)
+	}
+	if message.Content != "" {
+		t.Fatalf("recognized textual duplicate was not removed from visible content: %q", message.Content)
+	}
+}

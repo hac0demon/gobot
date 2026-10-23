@@ -2,9 +2,15 @@ package types
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
+	"time"
 )
+
+var requestFallbackCounter atomic.Uint64
 
 // --- OpenAI API Data Structures ---
 
@@ -40,10 +46,33 @@ type ChatRequest struct {
 	RequestID   string      `json:"request_id,omitempty"`
 	Tools       interface{} `json:"tools,omitempty"`
 	Temperature float64     `json:"temperature"`
-	MaxTokens   int         `json:"max_tokens,omitempty"`
-	TopP        *float64    `json:"top_p,omitempty"`
-	TopK        *int        `json:"top_k,omitempty"`
-	Thinking    *bool       `json:"thinking,omitempty"`
+	// TemperatureSet distinguishes an intentional zero from an unset value
+	// when a model profile supplies a sampling default.
+	TemperatureSet     bool           `json:"-"`
+	MaxTokens          int            `json:"max_tokens,omitempty"`
+	TopP               *float64       `json:"top_p,omitempty"`
+	TopK               *int           `json:"top_k,omitempty"`
+	Thinking           *bool          `json:"thinking,omitempty"`
+	PreserveThinking   *bool          `json:"preserve_thinking,omitempty"`
+	ReasoningEffort    string         `json:"reasoning_effort,omitempty"`
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+}
+
+type RequestIdentity struct {
+	SessionID string
+	UserID    string
+}
+
+// NewRequestID creates an opaque request identifier suitable for correlation
+// across clients and server logs. It never reuses a process-local counter.
+func NewRequestID() string {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err == nil {
+		return "req_" + hex.EncodeToString(bytes[:])
+	}
+	// The fallback remains unique enough for diagnostics if the OS random source
+	// fails; include a monotonically unique address-free timestamp component.
+	return fmt.Sprintf("req_fallback_%d_%d", time.Now().UnixNano(), requestFallbackCounter.Add(1))
 }
 
 type ChatChoice struct {

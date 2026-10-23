@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"gobot/pkg/config"
+	gobotTools "gobot/pkg/tools"
 	"gobot/pkg/types"
 )
 
@@ -27,8 +29,33 @@ func GetToolAdapter(modelID string) ToolAdapter {
 		return &HermesAdapter{}
 	case "oss":
 		return &Oss20bAdapter{}
+	case "qwen":
+		return &QwenAdapter{}
 	}
 	return &OpenAIAdapter{}
+}
+
+// ParseToolCallsForRequest uses tool schemas when the selected adapter supports
+// schema-aware parsing. Structured API tool_calls should remain authoritative;
+// callers use this only to recover calls encoded in message content.
+func ParseToolCallsForRequest(adapter ToolAdapter, content string, definitions []gobotTools.ToolDefinition) ([]types.ToolCall, string) {
+	if schemaAdapter, ok := adapter.(interface {
+		ParseToolCallsWithSchemas(string, map[string]json.RawMessage) ([]types.ToolCall, string)
+	}); ok {
+		schemas := make(map[string]json.RawMessage, len(definitions))
+		for _, definition := range definitions {
+			name := definition.Function.Name
+			if name == "" || definition.Function.Parameters == nil {
+				continue
+			}
+			encoded, err := json.Marshal(definition.Function.Parameters)
+			if err == nil && json.Valid(encoded) {
+				schemas[name] = encoded
+			}
+		}
+		return schemaAdapter.ParseToolCallsWithSchemas(content, schemas)
+	}
+	return adapter.ParseToolCalls(content)
 }
 
 // ----------------------------------------------------------------------
@@ -88,6 +115,37 @@ func (a *HermesAdapter) ParseToolCalls(content string) ([]types.ToolCall, string
 	return ParseHermesToolCalls(content)
 }
 func (a *HermesAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
+	return messages
+}
+
+// QwenAdapter handles the native XML-like function/parameter format used by
+// Qwen3.6, Qwen3.7, and Qwen3.8 model templates.
+type QwenAdapter struct{}
+
+func (a *QwenAdapter) SystemPromptInstructions() string {
+	return `### Tool Calling Format (Qwen Native XML)
+- Invoke tools only with the exact nested format below; do not use JSON, Hermes tags, Markdown fences, or suffix text after a call:
+<tool_call>
+<function=tool_name>
+<parameter=parameter_name>
+value
+</parameter>
+</function>
+</tool_call>
+- Put each argument in its own <parameter=name> block. Required parameters must be included.
+- Preserve literal strings and multiline file content exactly between the parameter tags. Use JSON literals only for schema-typed numbers, booleans, arrays, objects, or null.
+- Never turn examples, fenced snippets, or reasoning into tool calls. Put optional reasoning before the call.`
+}
+
+func (a *QwenAdapter) ParseToolCalls(content string) ([]types.ToolCall, string) {
+	return ParseQwenToolCalls(content)
+}
+
+func (a *QwenAdapter) ParseToolCallsWithSchemas(content string, schemas map[string]json.RawMessage) ([]types.ToolCall, string) {
+	return ParseQwenToolCallsWithSchemas(content, schemas)
+}
+
+func (a *QwenAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
 	return messages
 }
 

@@ -26,6 +26,8 @@ type LoopContext struct {
 	MaxContextLength  int
 	ModelsConfig      *config.ModelsConfig
 	SessionDir        string          // Path to active .sessions/<id> directory
+	SessionID         string          // Stable identifier shared by every request in this session
+	UserID            string          // Optional caller identity propagated to the model server
 	Emitter           *events.Emitter // Stream-JSON event emitter for headless mode
 	DisableEscalation bool
 }

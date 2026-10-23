@@ -116,9 +116,10 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		Model:       *lctx.ModelID,
 		Messages:    adapter.PrepareMessagesForRequest(*lctx.Messages),
 		Tools:       lctx.Registry.GetDefinitions(),
-		Temperature: 0.1,
+		Temperature: 0,
 		MaxTokens:   maxTokens,
 	}
+	reqPayload = PrepareLoopRequest(lctx, reqPayload)
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
 	if err != nil {
@@ -139,7 +140,8 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 
 	// --- USE THE DYNAMIC ADAPTER TO PARSE TOOLS ---
 	if len(assistantMsg.ToolCalls) == 0 {
-		extractedCalls, cleanedContent := adapter.ParseToolCalls(assistantMsg.Content)
+		definitions := requestToolDefinitions(reqPayload.Tools)
+		extractedCalls, cleanedContent := ParseToolCallsForRequest(adapter, assistantMsg.Content, definitions)
 		if len(extractedCalls) > 0 {
 			assistantMsg.ToolCalls = extractedCalls
 			assistantMsg.Content = cleanedContent

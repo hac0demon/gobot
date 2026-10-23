@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gobot/pkg/config"
 	"gobot/pkg/prompts"
 	"gobot/pkg/types"
 )
@@ -26,6 +27,7 @@ func (s *Summarizer) GenerateProtocol(
 	messages []types.Message,
 	tools interface{},
 	futureOutputReserve int,
+	identity ...types.RequestIdentity,
 ) ([]types.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -61,7 +63,18 @@ func (s *Summarizer) GenerateProtocol(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resp, err := client.CallLLM(ctx, types.ChatRequest{Model: modelID, Messages: summaryReqMessages, MaxTokens: maxTokens})
+	request := types.ChatRequest{Model: modelID, Messages: summaryReqMessages, MaxTokens: maxTokens, RequestID: types.NewRequestID()}
+	if len(identity) > 0 {
+		request.SessionID = identity[0].SessionID
+		request.UserID = identity[0].UserID
+	}
+	profile := config.ProfileForModel(modelID)
+	if profile.DefaultTemperature != 0 {
+		request.Temperature = profile.DefaultTemperature
+		request.TemperatureSet = true
+	}
+	request = config.ApplyRequestProfileDefaults(request)
+	resp, err := client.CallLLM(ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("LLM summarization failed: %w", err)
 	}

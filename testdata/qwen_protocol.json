@@ -1,0 +1,42 @@
+[
+  {
+    "name": "fenced native example remains visible",
+    "input": "Use this literal example:\n```xml\n<tool_call>\n<function=delete_file>\n<parameter=path>\nimportant.txt\n</parameter>\n</function>\n</tool_call>\n```\nNo call.",
+    "expected_content": "Use this literal example:\n```xml\n<tool_call>\n<function=delete_file>\n<parameter=path>\nimportant.txt\n</parameter>\n</function>\n</tool_call>\n```\nNo call.",
+    "expected_calls": []
+  },
+  {
+    "name": "think block is inert and later call executes",
+    "input": "<think>consider <tool_call>\n<function=fake>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call></think>\n<tool_call>\n<function=lookup>\n<parameter=query>\nhello\n</parameter>\n</function>\n</tool_call>",
+    "expected_content": "<think>consider <tool_call>\n<function=fake>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call></think>",
+    "expected_calls": [
+      {"name": "lookup", "arguments": {"query": "hello"}}
+    ]
+  },
+  {
+    "name": "multiline code and whitespace are preserved",
+    "input": "Saving source.\n<tool_call>\n<function=write_file>\n<parameter=path>\nsrc/main.go\n</parameter>\n<parameter=content>\npackage main\n\nfunc main() {\n    println(\"hi\")\n}\n\n</parameter>\n</function>\n</tool_call>",
+    "expected_content": "Saving source.",
+    "expected_calls": [
+      {"name": "write_file", "arguments": {"path": "src/main.go", "content": "package main\n\nfunc main() {\n    println(\"hi\")\n}\n"}}
+    ]
+  },
+  {
+    "name": "multiple calls and unambiguous structures",
+    "input": "<tool_call>\n<function=search>\n<parameter=filters>\n{\"tags\":[\"go\",\"agent\"],\"active\":true}\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=report>\n<parameter=title>\nReady\n</parameter>\n</function>\n</tool_call>",
+    "expected_content": "",
+    "expected_calls": [
+      {"name": "search", "arguments": {"filters": {"tags": ["go", "agent"], "active": true}}},
+      {"name": "report", "arguments": {"title": "Ready"}}
+    ]
+  },
+  {
+    "name": "literal reasoning and fence markers inside a parsed call do not mask later calls",
+    "input": "<tool_call>\n<function=record>\n<parameter=note>\nliteral <think> marker and ``` marker\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=lookup>\n<parameter=query>\nready\n</parameter>\n</function>\n</tool_call>",
+    "expected_content": "",
+    "expected_calls": [
+      {"name": "record", "arguments": {"note": "literal <think> marker and ``` marker"}},
+      {"name": "lookup", "arguments": {"query": "ready"}}
+    ]
+  }
+]

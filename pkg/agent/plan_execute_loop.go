@@ -181,9 +181,10 @@ Return ONLY a valid JSON object matching this schema:
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
 		Messages:    safeMessages,
-		Temperature: 0.1,
+		Temperature: 0,
 		MaxTokens:   maxTokens,
 	}
+	reqPayload = PrepareLoopRequest(lctx, reqPayload)
 
 	fmt.Printf("%s \033[36mGoBot Planner [%s] Generating Execution Plan...\033[0m\n", lctx.Security.GetMode().Emoji(), *lctx.ModelID)
 
@@ -250,8 +251,9 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 		}
 		reqPayload := types.ChatRequest{
 			Model: *lctx.ModelID, Messages: adapter.PrepareMessagesForRequest(*lctx.Messages),
-			Tools: toolsDef, Temperature: 0.1, MaxTokens: maxTokens,
+			Tools: toolsDef, Temperature: 0, MaxTokens: maxTokens,
 		}
+		reqPayload = PrepareLoopRequest(lctx, reqPayload)
 		chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
 		if err != nil {
 			return false, err
@@ -264,7 +266,8 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 		assistantMsg := chatResp.Choices[0].Message
 		finishReason := chatResp.Choices[0].FinishReason
 		if len(assistantMsg.ToolCalls) == 0 {
-			extractedCalls, cleanedContent := adapter.ParseToolCalls(assistantMsg.Content)
+			definitions := requestToolDefinitions(toolsDef)
+			extractedCalls, cleanedContent := ParseToolCallsForRequest(adapter, assistantMsg.Content, definitions)
 			if len(extractedCalls) > 0 {
 				assistantMsg.ToolCalls = extractedCalls
 				assistantMsg.Content = cleanedContent
@@ -352,9 +355,10 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
 		Messages:    safeMessages,
-		Temperature: 0.1,
+		Temperature: 0,
 		MaxTokens:   maxTokens,
 	}
+	reqPayload = PrepareLoopRequest(lctx, reqPayload)
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
 	if err != nil {

@@ -145,6 +145,26 @@ func TestGenerateProtocolUsesBoundedInputAndPreservesLatestGoal(t *testing.T) {
 	}
 }
 
+func TestGenerateProtocolPropagatesSessionAndQwenDefaults(t *testing.T) {
+	client := &summaryClient{response: &types.ChatResponse{Choices: []types.ChatChoice{{Message: types.Message{Role: "assistant", Content: "summary"}}}}}
+	summarizer := testSummarizer(t)
+	messages := []types.Message{{Role: "user", Content: "latest goal"}}
+	_, err := summarizer.GenerateProtocol(context.Background(), client, "Qwen3.8", 8192, messages, nil, 1024, types.RequestIdentity{SessionID: "session-summary", UserID: "user-summary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := client.request
+	if request.SessionID != "session-summary" || request.UserID != "user-summary" || request.RequestID == "" {
+		t.Fatalf("summary request identity missing: %+v", request)
+	}
+	if request.Temperature != 1 || request.TopP == nil || *request.TopP != 0.95 || request.TopK == nil || *request.TopK != 20 || request.ReasoningEffort != "xhigh" {
+		t.Fatalf("summary request profile defaults missing: %+v", request)
+	}
+	if request.ChatTemplateKwargs["enable_thinking"] != true || request.ChatTemplateKwargs["preserve_thinking"] != true || request.ChatTemplateKwargs["reasoning_effort"] != "xhigh" {
+		t.Fatalf("summary template kwargs missing: %#v", request.ChatTemplateKwargs)
+	}
+}
+
 func TestGenerateProtocolShrinksReserveForSmallWindowAndPreservesSystemVerbatim(t *testing.T) {
 	client := &summaryClient{response: &types.ChatResponse{Choices: []types.ChatChoice{{Message: types.Message{Role: "assistant", Content: "summary"}}}}}
 	system := "System instructions must remain byte-for-byte intact. " + strings.Repeat("rule ", 30)

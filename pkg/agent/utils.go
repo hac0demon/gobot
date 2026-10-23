@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"gobot/pkg/config"
+	"gobot/pkg/tools"
 	"gobot/pkg/types"
 	"io"
 	"net"
@@ -91,17 +92,20 @@ type OutboundMessage struct {
 }
 
 type OutboundChatRequest struct {
-	Model       string            `json:"model"`
-	Messages    []OutboundMessage `json:"messages"`
-	SessionID   string            `json:"session_id,omitempty"`
-	UserID      string            `json:"user_id,omitempty"`
-	RequestID   string            `json:"request_id,omitempty"`
-	MaxTokens   int               `json:"max_tokens,omitempty"`
-	Temperature float64           `json:"temperature"`
-	TopP        *float64          `json:"top_p,omitempty"`
-	TopK        *int              `json:"top_k,omitempty"`
-	Thinking    *bool             `json:"thinking,omitempty"`
-	Tools       any               `json:"tools,omitempty"`
+	Model              string            `json:"model"`
+	Messages           []OutboundMessage `json:"messages"`
+	SessionID          string            `json:"session_id,omitempty"`
+	UserID             string            `json:"user_id,omitempty"`
+	RequestID          string            `json:"request_id,omitempty"`
+	MaxTokens          int               `json:"max_tokens,omitempty"`
+	Temperature        float64           `json:"temperature"`
+	TopP               *float64          `json:"top_p,omitempty"`
+	TopK               *int              `json:"top_k,omitempty"`
+	Thinking           *bool             `json:"thinking,omitempty"`
+	PreserveThinking   *bool             `json:"preserve_thinking,omitempty"`
+	ReasoningEffort    string            `json:"reasoning_effort,omitempty"`
+	ChatTemplateKwargs map[string]any    `json:"chat_template_kwargs,omitempty"`
+	Tools              any               `json:"tools,omitempty"`
 }
 
 var ignoredDirs = map[string]bool{
@@ -196,12 +200,8 @@ func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient 
 }
 
 func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
+	req = ApplyModelProfileDefaults(req)
 	thinking := req.Thinking
-	profile := config.ProfileForModel(req.Model)
-	if thinking == nil && profile.SupportsThinking {
-		defaultThinking := profile.ThinkingDefault
-		thinking = &defaultThinking
-	}
 	outboundMsgs := make([]OutboundMessage, len(req.Messages))
 
 	for i, msg := range req.Messages {
@@ -235,21 +235,75 @@ func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 	}
 
 	return OutboundChatRequest{
-		Model:       req.Model,
-		Messages:    outboundMsgs,
-		SessionID:   req.SessionID,
-		UserID:      req.UserID,
-		RequestID:   req.RequestID,
-		MaxTokens:   req.MaxTokens,
-		Temperature: req.Temperature,
-		TopP:        req.TopP,
-		TopK:        req.TopK,
-		Thinking:    thinking,
-		Tools:       req.Tools,
+		Model:              req.Model,
+		Messages:           outboundMsgs,
+		SessionID:          req.SessionID,
+		UserID:             req.UserID,
+		RequestID:          req.RequestID,
+		MaxTokens:          req.MaxTokens,
+		Temperature:        req.Temperature,
+		TopP:               req.TopP,
+		TopK:               req.TopK,
+		Thinking:           thinking,
+		PreserveThinking:   req.PreserveThinking,
+		ReasoningEffort:    req.ReasoningEffort,
+		ChatTemplateKwargs: req.ChatTemplateKwargs,
+		Tools:              req.Tools,
 	}
 }
 
+// ApplyModelProfileDefaults fills only unset sampling/thinking fields. An
+// explicit zero temperature in a loop request must set TemperatureSet so the
+// loop's unset-temperature default logic cannot replace it. Direct HTTP callers
+// retain zero as their explicit value regardless of this marker.
+func ApplyModelProfileDefaults(req types.ChatRequest) types.ChatRequest {
+	return config.ApplyRequestProfileDefaults(req)
+}
+
+// PrepareLoopRequest adds stable session and unique request identity before a
+// request reaches even a fake or alternate LLMClient implementation.
+func PrepareLoopRequest(lctx *LoopContext, req types.ChatRequest) types.ChatRequest {
+	if lctx != nil {
+		if req.SessionID == "" {
+			req.SessionID = loopSessionID(lctx)
+		}
+		if req.UserID == "" {
+			req.UserID = lctx.UserID
+		}
+	}
+	if req.RequestID == "" {
+		req.RequestID = types.NewRequestID()
+	}
+	if !req.TemperatureSet && req.Temperature == 0 {
+		profile := config.ProfileForModel(req.Model)
+		if profile.DefaultTemperature != 0 {
+			req.Temperature = profile.DefaultTemperature
+		} else {
+			req.Temperature = 0.1 // preserve the agent loop's existing default
+		}
+	}
+	req.TemperatureSet = true
+	return ApplyModelProfileDefaults(req)
+}
+
+func loopSessionID(lctx *LoopContext) string {
+	if lctx == nil {
+		return ""
+	}
+	if lctx.SessionID != "" {
+		return lctx.SessionID
+	}
+	if strings.TrimSpace(lctx.SessionDir) != "" {
+		return filepath.Base(filepath.Clean(lctx.SessionDir))
+	}
+	return ""
+}
+
 func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (*types.ChatResponse, error) {
+	if req.RequestID == "" {
+		req.RequestID = types.NewRequestID()
+	}
+	req = ApplyModelProfileDefaults(req)
 	outboundReq := PreparePayloadForGemmaTemplate(req)
 
 	jsonData, err := json.Marshal(outboundReq)
@@ -294,7 +348,9 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 			}
 			for i := range chatResp.Choices {
 				message := &chatResp.Choices[i].Message
-				extractedCalls, cleaned := GetToolAdapter(req.Model).ParseToolCalls(message.Content)
+				adapter := GetToolAdapter(req.Model)
+				definitions := requestToolDefinitions(req.Tools)
+				extractedCalls, cleaned := ParseToolCallsForRequest(adapter, message.Content, definitions)
 				if len(extractedCalls) > 0 {
 					if len(message.ToolCalls) == 0 {
 						message.ToolCalls = extractedCalls
@@ -342,6 +398,24 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 	}
 
 	return nil, fmt.Errorf("LLM call failed after %d attempts: %v", maxRetries, lastErr)
+}
+
+func requestToolDefinitions(value any) []tools.ToolDefinition {
+	if value == nil {
+		return nil
+	}
+	if definitions, ok := value.([]tools.ToolDefinition); ok {
+		return definitions
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var definitions []tools.ToolDefinition
+	if err := json.Unmarshal(encoded, &definitions); err != nil {
+		return nil
+	}
+	return definitions
 }
 
 func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMsg types.Message) {
@@ -766,7 +840,7 @@ func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
 		return fmt.Errorf("archive history before context compaction: %w", err)
 	}
 	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d prompt + %d output tokens exceeds %d; summarizing archived history.\033[0m\n", totalTokens, outputReserve, maxWindow)
-	compressedMessages, err := lctx.CtxManager.Summarize(ctx, lctx.LLMClient, *lctx.ModelID, maxWindow, *lctx.Messages, toolsDef, outputReserve)
+	compressedMessages, err := lctx.CtxManager.Summarize(ctx, lctx.LLMClient, *lctx.ModelID, maxWindow, *lctx.Messages, toolsDef, outputReserve, types.RequestIdentity{SessionID: loopSessionID(lctx), UserID: lctx.UserID})
 	if err != nil {
 		return fmt.Errorf("context summarization failed; original history retained: %w", err)
 	}

@@ -43,14 +43,19 @@ func scriptedCall(id, name, args string) types.ToolCall {
 }
 
 type functionalTestTool struct {
-	name  string
-	fn    func(json.RawMessage) (string, error)
-	calls int
+	name   string
+	schema map[string]any
+	fn     func(json.RawMessage) (string, error)
+	calls  int
 }
 
 func (t *functionalTestTool) Name() string { return t.name }
 func (t *functionalTestTool) Definition() tools.ToolDefinition {
-	return tools.ToolDefinition{Type: "function", Function: tools.FunctionDef{Name: t.name, Parameters: map[string]any{"type": "object"}}}
+	parameters := t.schema
+	if parameters == nil {
+		parameters = map[string]any{"type": "object"}
+	}
+	return tools.ToolDefinition{Type: "function", Function: tools.FunctionDef{Name: t.name, Parameters: parameters}}
 }
 func (t *functionalTestTool) Execute(_ context.Context, raw json.RawMessage) (string, error) {
 	t.calls++
@@ -92,6 +97,74 @@ func TestReActEmptyTerminalResponseIsFailure(t *testing.T) {
 	lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "do the task")
 	if err := NewReActLoop(4).Run(context.Background(), lctx); err == nil || !strings.Contains(err.Error(), "empty terminal") {
 		t.Fatalf("Run error=%v, want empty terminal response failure", err)
+	}
+}
+
+func TestReActPropagatesSessionAndQwenProfileToFakeClient(t *testing.T) {
+	llm := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("completed")}}
+	tool := &functionalTestTool{name: "fixture"}
+	lctx := newLoopContext(llm, tool, "do the task")
+	model := "Qwen3.8-Local"
+	lctx.ModelID = &model
+	lctx.SessionID = "session-loop"
+	lctx.UserID = "user-loop"
+	if err := NewReActLoop(4).Run(context.Background(), lctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(llm.requests) != 1 {
+		t.Fatalf("LLM calls=%d, want 1", len(llm.requests))
+	}
+	request := llm.requests[0]
+	if request.SessionID != "session-loop" || request.UserID != "user-loop" || request.RequestID == "" {
+		t.Fatalf("loop request identity missing: %+v", request)
+	}
+	if request.Temperature != 1 || request.TopP == nil || *request.TopP != 0.95 || request.TopK == nil || *request.TopK != 20 {
+		t.Fatalf("Qwen 3.8 sampling defaults missing: %+v", request)
+	}
+	if request.ReasoningEffort != "xhigh" || request.ChatTemplateKwargs["reasoning_effort"] != "xhigh" {
+		t.Fatalf("Qwen 3.8 template defaults missing: %+v", request)
+	}
+}
+
+func TestReActParsesQwenTextToolCallUsingRegisteredSchema(t *testing.T) {
+	var received map[string]any
+	tool := &functionalTestTool{
+		name: "fixture",
+		schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"count": map[string]any{"type": "integer"},
+				"label": map[string]any{"type": "string"},
+			},
+		},
+		fn: func(raw json.RawMessage) (string, error) {
+			if err := json.Unmarshal(raw, &received); err != nil {
+				return "", err
+			}
+			return "tool succeeded", nil
+		},
+	}
+	llm := &scriptedLLM{responses: []*types.ChatResponse{
+		scriptedResponse("<tool_call>\n<function=fixture>\n<parameter=count>\n3\n</parameter>\n<parameter=label>\nthree\n</parameter>\n</function>\n</tool_call>"),
+		scriptedResponse("completed"),
+	}}
+	lctx := newLoopContext(llm, tool, "run fixture with count three")
+	model := "Qwen3.6-Local"
+	lctx.ModelID = &model
+	lctx.SessionID = "session-qwen-tool"
+	if err := NewReActLoop(4).Run(context.Background(), lctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(llm.requests) != 2 || tool.calls != 1 {
+		t.Fatalf("LLM requests=%d tool calls=%d; want two and one", len(llm.requests), tool.calls)
+	}
+	if received["count"] != float64(3) || received["label"] != "three" {
+		t.Fatalf("Qwen schema did not preserve typed arguments: %#v", received)
+	}
+	for _, request := range llm.requests {
+		if request.SessionID != "session-qwen-tool" || request.RequestID == "" {
+			t.Fatalf("follow-up request lost session identity: %+v", request)
+		}
 	}
 }
 
