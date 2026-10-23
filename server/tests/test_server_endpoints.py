@@ -392,10 +392,10 @@ class ServerEndpointTests(unittest.TestCase):
             bos_token = None
 
             def apply_chat_template(self, messages, **kwargs):
-                return "prompt"
+                return "prefix-generation" if kwargs["add_generation_prompt"] else "prefix"
 
             def encode(self, text, **kwargs):
-                return [31, 32, 33, 34]
+                return [31, 32, 33, 34] if text == "prefix-generation" else [31, 32, 33]
 
         class Model:
             def parameters(self):
@@ -435,7 +435,7 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertFalse(result[6]["cache_hit"])
         self.assertEqual(result[6]["timings"]["prompt_n"], 4)
 
-    def test_snapshot_cache_uses_first_yielded_token_at_matching_consumed_offset(self):
+    def test_snapshot_cache_uses_last_stable_prefill_boundary(self):
         server = self.server
         saved = []
         snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
@@ -445,10 +445,10 @@ class ServerEndpointTests(unittest.TestCase):
             bos_token = None
 
             def apply_chat_template(self, messages, **kwargs):
-                return "prompt"
+                return "prefix-generation" if kwargs["add_generation_prompt"] else "prefix"
 
             def encode(self, text, **kwargs):
-                return [31, 32, 33, 34]
+                return [31, 32, 33, 34] if text == "prefix-generation" else [31, 32, 33]
 
         class Model:
             def parameters(self):
@@ -456,10 +456,14 @@ class ServerEndpointTests(unittest.TestCase):
 
         def stream_generate(**kwargs):
             def responses():
-                # mlx-lm's callback is invoked after _step(y), where the
-                # first lookahead token has already reached the KV cache.
+                callback = kwargs["prompt_progress_callback"]
+                callback(0, 4)
+                cache.offset = 3
+                callback(3, 4)
+                # generate_step then consumes the final prompt token and its
+                # lookahead token before the first response is yielded.
                 cache.offset = 5
-                kwargs["prompt_progress_callback"](4, 4)
+                callback(4, 4)
                 yield SimpleNamespace(text="<tool_call>...", token=81,
                                        generation_tokens=1, prompt_tps=20.0,
                                        generation_tps=10.0, finish_reason="stop")
@@ -476,16 +480,76 @@ class ServerEndpointTests(unittest.TestCase):
                         with patch.object(server.manager, "save_prefix_cache",
                                           side_effect=lambda _plan, tokens, _rid=None: saved.append((tuple(tokens), cache.offset)) or True):
                             with patch.object(server.stats_tracker, "record"):
-                                with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
-                                    result = server._sync_execute_generation(
-                                        model_name="test/mellum",
-                                        formatted_messages=[{"role": "user", "content": "hi"}],
-                                        has_image=False, tools=None, max_tokens=1, temperature=0.2,
-                                        top_p=0.9, session_id="s", thinking=False, request_id="r-snapshot",
-                                    )
-        self.assertEqual(saved, [((31, 32, 33, 34, 81), 5)])
+                                with patch.object(server, "_supports_prompt_progress_callback", return_value=True):
+                                    with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                        result = server._sync_execute_generation(
+                                            model_name="test/mellum",
+                                            formatted_messages=[{"role": "user", "content": "hi"}],
+                                            has_image=False, tools=None, max_tokens=1, temperature=0.2,
+                                            top_p=0.9, session_id="s", thinking=False, request_id="r-snapshot",
+                                        )
+        self.assertEqual(saved, [((31, 32, 33), 3)])
         self.assertEqual(result[5], "stop")
         self.assertTrue(result[6]["cache_stored"])
+
+    def test_snapshot_boundary_selects_last_full_prefill_chunk(self):
+        server = self.server
+        self.assertEqual(server._last_prefill_snapshot_boundary(0, 2807, 512, 2798), (2560, 2560))
+        self.assertEqual(server._last_prefill_snapshot_boundary(0, 2807, 2048, 2798), (2048, 2048))
+        self.assertEqual(server._last_prefill_snapshot_boundary(2560, 271, 512, 2822), (2560, 0))
+        self.assertIsNone(server._last_prefill_snapshot_boundary(0, 1, 512, 0))
+
+    def test_snapshot_cache_hit_callback_uses_suffix_progress_and_absolute_offset(self):
+        server = self.server
+        saved = []
+        snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
+        cache = SimpleNamespace(offset=3)
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return "prefix-generation" if kwargs["add_generation_prompt"] else "prefix"
+
+            def encode(self, text, **kwargs):
+                return [31, 32, 33, 34] if text == "prefix-generation" else [31, 32, 33]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        def stream_generate(**kwargs):
+            def responses():
+                callback = kwargs["prompt_progress_callback"]
+                callback(0, 1)  # suffix progress begins after the 3-token hit
+                cache.offset = 5
+                callback(1, 1)
+                yield SimpleNamespace(text="x", token=81, generation_tokens=1,
+                                      prompt_tps=20.0, generation_tps=10.0,
+                                      finish_reason="stop")
+            return responses()
+
+        plan = {"cache": [cache], "prompt_suffix": (34,), "identity": "id",
+                "session_id": "s", "cache_hit_tokens": 3, "cache_status": "hit",
+                "cache_store": snapshot_store}
+        config = {"family": "mellum", "backend": "mlx_lm", "max_context_size": 32}
+        with patch.dict(server.MODEL_REGISTRY, {"test/mellum": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                    with patch.object(server.manager, "state_snapshot_cache", snapshot_store):
+                        with patch.object(server.manager, "save_prefix_cache",
+                                          side_effect=lambda _plan, tokens, _rid=None: saved.append((tuple(tokens), cache.offset)) or True):
+                            with patch.object(server.stats_tracker, "record"):
+                                with patch.object(server, "_supports_prompt_progress_callback", return_value=True):
+                                    with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                        server._sync_execute_generation(
+                                            model_name="test/mellum",
+                                            formatted_messages=[{"role": "user", "content": "hi"}],
+                                            has_image=False, tools=None, max_tokens=1, temperature=0.2,
+                                            top_p=0.9, session_id="s", thinking=False,
+                                            request_id="r-snapshot-hit",
+                                        )
+        self.assertEqual(saved, [((31, 32, 33), 3)])
 
     def test_snapshot_cache_fails_closed_without_callback_or_exact_offset(self):
         server = self.server
@@ -496,10 +560,10 @@ class ServerEndpointTests(unittest.TestCase):
             bos_token = None
 
             def apply_chat_template(self, messages, **kwargs):
-                return "prompt"
+                return "prefix-generation" if kwargs["add_generation_prompt"] else "prefix"
 
             def encode(self, text, **kwargs):
-                return [31, 32, 33, 34]
+                return [31, 32, 33, 34] if text == "prefix-generation" else [31, 32, 33]
 
         class Model:
             def parameters(self):
@@ -520,7 +584,7 @@ class ServerEndpointTests(unittest.TestCase):
                     second_cache.offset = 4 if callback_mode == "mixed" else cache.offset
                     callback = kwargs.get("prompt_progress_callback")
                     if callback_mode != "missing" and callback:
-                        callback(4, 4)
+                        callback(3, 4)
                     yield SimpleNamespace(text="x", token=81, generation_tokens=1,
                                           prompt_tps=20.0, generation_tps=10.0,
                                           finish_reason="length")
@@ -534,14 +598,15 @@ class ServerEndpointTests(unittest.TestCase):
                             with patch.object(server.manager, "save_prefix_cache",
                                               side_effect=lambda *_args: saved.append(callback_mode) or True):
                                 with patch.object(server.stats_tracker, "record"):
-                                    with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
-                                        result = server._sync_execute_generation(
-                                            model_name="test/mellum",
-                                            formatted_messages=[{"role": "user", "content": "hi"}],
-                                            has_image=False, tools=None, max_tokens=1, temperature=0.2,
-                                            top_p=0.9, session_id="s", thinking=False,
-                                            request_id=f"r-snapshot-{callback_mode}",
-                                        )
+                                    with patch.object(server, "_supports_prompt_progress_callback", return_value=True):
+                                        with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                            result = server._sync_execute_generation(
+                                                model_name="test/mellum",
+                                                formatted_messages=[{"role": "user", "content": "hi"}],
+                                                has_image=False, tools=None, max_tokens=1, temperature=0.2,
+                                                top_p=0.9, session_id="s", thinking=False,
+                                                request_id=f"r-snapshot-{callback_mode}",
+                                            )
             statuses.append(result[6]["cache_status"])
         self.assertEqual(saved, [])
         self.assertEqual(statuses, ["not_reusable"] * 3)
@@ -550,16 +615,16 @@ class ServerEndpointTests(unittest.TestCase):
         server = self.server
         saved = []
         snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
-        cache = SimpleNamespace(offset=5)
+        cache = SimpleNamespace(offset=0)
 
         class Tokenizer:
             bos_token = None
 
             def apply_chat_template(self, messages, **kwargs):
-                return "prompt"
+                return "prefix-generation" if kwargs["add_generation_prompt"] else "prefix"
 
             def encode(self, text, **kwargs):
-                return [31, 32, 33, 34]
+                return [31, 32, 33, 34] if text == "prefix-generation" else [31, 32, 33]
 
         class Model:
             def parameters(self):
@@ -567,7 +632,9 @@ class ServerEndpointTests(unittest.TestCase):
 
         def stream_generate(**kwargs):
             def responses():
-                kwargs["prompt_progress_callback"](4, 4)
+                cache.offset = 3
+                kwargs["prompt_progress_callback"](3, 4)
+                cache.offset = 5
                 yield SimpleNamespace(text="x", token=81, generation_tokens=1,
                                       prompt_tps=20.0, generation_tps=10.0,
                                       finish_reason="length")
@@ -581,18 +648,19 @@ class ServerEndpointTests(unittest.TestCase):
             with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
                 with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
                     with patch.object(server.manager, "state_snapshot_cache", snapshot_store):
-                        with patch.object(server.manager, "request_cancelled", side_effect=[False, True]):
+                        with patch.object(server.manager, "request_cancelled", side_effect=[False, True, True]):
                             with patch.object(server.manager, "save_prefix_cache",
                                               side_effect=lambda *_args: saved.append(True) or True):
                                 with patch.object(server.stats_tracker, "record"):
-                                    with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
-                                        result = server._sync_execute_generation(
-                                            model_name="test/mellum",
-                                            formatted_messages=[{"role": "user", "content": "hi"}],
-                                            has_image=False, tools=None, max_tokens=1, temperature=0.2,
-                                            top_p=0.9, session_id="s", thinking=False,
-                                            request_id="r-snapshot-cancel",
-                                        )
+                                    with patch.object(server, "_supports_prompt_progress_callback", return_value=True):
+                                        with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                            result = server._sync_execute_generation(
+                                                model_name="test/mellum",
+                                                formatted_messages=[{"role": "user", "content": "hi"}],
+                                                has_image=False, tools=None, max_tokens=1, temperature=0.2,
+                                                top_p=0.9, session_id="s", thinking=False,
+                                                request_id="r-snapshot-cancel",
+                                            )
         self.assertIsNone(result)
         self.assertEqual(saved, [])
 

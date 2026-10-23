@@ -121,6 +121,58 @@ def _consumed_snapshot_tokens(prompt_tokens, generated_tokens, prompt_cache):
     return None
 
 
+def _mellum_stable_prefix_length(processor, conversation, tools, template_options,
+                                final_prompt, prompt_tokens, tokenizer):
+    """Return the no-generation-prompt token prefix only when exact and strict."""
+    try:
+        stable_prompt = processor.apply_chat_template(
+            conversation,
+            tokenize=False,
+            add_generation_prompt=False,
+            tools=tools,
+            **template_options,
+        )
+    except Exception:
+        return None
+    if not isinstance(stable_prompt, str) or not final_prompt.startswith(stable_prompt):
+        return None
+    try:
+        stable_tokens = encode_prompt(tokenizer, stable_prompt)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (not stable_tokens or len(stable_tokens) >= len(prompt_tokens)
+            or tuple(prompt_tokens[:len(stable_tokens)]) != stable_tokens):
+        return None
+    return len(stable_tokens)
+
+
+def _last_prefill_snapshot_boundary(base_offset, total_suffix_tokens, step_size,
+                                    stable_prefix_tokens):
+    """Choose the last generate_step prefill callback boundary within a stable prefix."""
+    if (not isinstance(base_offset, int) or base_offset < 0
+            or not isinstance(total_suffix_tokens, int) or total_suffix_tokens < 0
+            or not isinstance(step_size, int) or step_size < 1
+            or not isinstance(stable_prefix_tokens, int) or stable_prefix_tokens < 1):
+        return None
+    processed_points = [0]
+    processed = 0
+    while total_suffix_tokens - processed > 1:
+        processed += min(step_size, total_suffix_tokens - processed - 1)
+        processed_points.append(processed)
+    candidates = [
+        (base_offset + processed, processed)
+        for processed in processed_points
+        if 0 < base_offset + processed <= stable_prefix_tokens
+    ]
+    return max(candidates, default=None)
+
+
+def _supports_prompt_progress_callback(stream_generate):
+    """Check the actual generate_step API, since stream_generate takes **kwargs."""
+    step = getattr(stream_generate, "__globals__", {}).get("generate_step")
+    return step is not None and _supports_keyword(step, "prompt_progress_callback")
+
+
 
 # --- REGISTRY UPDATED WITH DFLASH PARAMS ---
 MODEL_REGISTRY = {
@@ -1201,25 +1253,57 @@ def _sync_execute_generation_inner(
                 if prompt_cache:
                     step_kwargs["prompt_cache"] = prompt_cache
 
-                # mlx-lm calls prompt_progress_callback after _step(y), so the
-                # cache can already include the first generated lookahead token
-                # when this callback fires. Wait for the consumer to receive
-                # that token, then match candidate token IDs against every
-                # cache layer's actual offset before snapshotting.
+                # Cache only the no-generation-prompt portion that is stable
+                # when this assistant turn is rendered as conversation history.
                 snapshot_prompt_cache = (
                     cache_plan.get("cache_store") is manager.state_snapshot_cache
                     and cache_plan.get("identity") is not None
                 )
-                prompt_prefill_complete = False
                 checkpoint_attempted = False
+                stable_prefix_length = None
+                snapshot_boundary = None
+                snapshot_boundary_expected = False
                 if snapshot_prompt_cache:
-                    def save_prompt_checkpoint(processed, total):
-                        nonlocal prompt_prefill_complete
-                        if processed != total or total <= 0:
-                            return
-                        prompt_prefill_complete = True
+                    stable_prefix_length = _mellum_stable_prefix_length(
+                        processor, conversation, tools, template_options,
+                        final_prompt, prompt_token_ids, tokenizer,
+                    )
+                    offsets = cache_offsets(prompt_cache)
+                    suffix_tokens = tuple(cache_plan["prompt_suffix"])
+                    if (stable_prefix_length is not None and offsets and len(set(offsets)) == 1
+                            and offsets[0] + len(suffix_tokens) == len(prompt_token_ids)):
+                        snapshot_boundary = _last_prefill_snapshot_boundary(
+                            offsets[0], len(suffix_tokens), safe_prefill, stable_prefix_length
+                        )
+                    progress_callback_supported = _supports_prompt_progress_callback(stream_generate)
+                    snapshot_boundary_expected = (
+                        snapshot_boundary is not None and progress_callback_supported
+                    )
 
-                    step_kwargs["prompt_progress_callback"] = save_prompt_checkpoint
+                    def save_prompt_checkpoint(processed, total):
+                        nonlocal checkpoint_attempted
+                        if (checkpoint_attempted or snapshot_boundary_expected is False
+                                or snapshot_boundary is None):
+                            return
+                        expected_offset, expected_processed = snapshot_boundary
+                        if total != len(suffix_tokens) or processed != expected_processed:
+                            return
+                        checkpoint_attempted = True
+                        current_offsets = cache_offsets(prompt_cache)
+                        if (current_offsets is None or not current_offsets
+                                or len(set(current_offsets)) != 1
+                                or current_offsets[0] != expected_offset
+                                or manager.request_cancelled(cancellation_id)):
+                            return
+                        consumed_prefix = tuple(prompt_token_ids[:expected_offset])
+                        if len(consumed_prefix) != expected_offset:
+                            return
+                        cache_plan["cache_stored"] = manager.save_prefix_cache(
+                            cache_plan, consumed_prefix, cancellation_id
+                        )
+
+                    if snapshot_boundary_expected:
+                        step_kwargs["prompt_progress_callback"] = save_prompt_checkpoint
                 
                 # Do not inject prompt_lookup_num_tokens here:
                 # mlx_lm generate_step() strictly rejects external n-gram arguments.
@@ -1240,22 +1324,21 @@ def _sync_execute_generation_inner(
                         token = getattr(response, "token", None)
                         if token is not None:
                             generated_token_ids.append(int(token))
-                            if snapshot_prompt_cache and prompt_prefill_complete and not checkpoint_attempted:
-                                # On mlx-lm 0.32.2, stream_generate's first
-                                # response.token is yielded after _step has
-                                # consumed it into prompt_cache. Save exactly
-                                # the prefix represented by the offsets. If a
-                                # runtime changes callback/yield ordering or
-                                # reports a mixed offset, this safely stays cold.
+                            if snapshot_prompt_cache and not checkpoint_attempted:
                                 checkpoint_attempted = True
-                                consumed_tokens = _consumed_snapshot_tokens(
-                                    prompt_token_ids, generated_token_ids, prompt_cache
-                                )
-                                if (consumed_tokens is not None
-                                        and not manager.request_cancelled(cancellation_id)):
-                                    cache_plan["cache_stored"] = manager.save_prefix_cache(
-                                        cache_plan, consumed_tokens, cancellation_id
+                                # If no exact prefill callback boundary exists,
+                                # permit a first-yield snapshot only when its
+                                # consumed token prefix is still wholly stable.
+                                if not snapshot_boundary_expected and stable_prefix_length is not None:
+                                    consumed_tokens = _consumed_snapshot_tokens(
+                                        prompt_token_ids, generated_token_ids, prompt_cache
                                     )
+                                    if (consumed_tokens is not None
+                                            and len(consumed_tokens) <= stable_prefix_length
+                                            and not manager.request_cancelled(cancellation_id)):
+                                        cache_plan["cache_stored"] = manager.save_prefix_cache(
+                                            cache_plan, consumed_tokens, cancellation_id
+                                        )
                 finally:
                     close = getattr(streamer, "close", None)
                     if callable(close):
@@ -1271,8 +1354,9 @@ def _sync_execute_generation_inner(
 
         # Persist only the exact prefix known to have entered every cache
         # layer. The ordinary full-KV route still excludes its final sampled
-        # token; state snapshots are committed at their checked callback/yield
-        # boundary above.
+        # token; state snapshots are committed at a verified stable prefill
+        # boundary, with a constrained first-yield fallback only when no such
+        # progress boundary is available.
         cancelled = manager.request_cancelled(cancellation_id)
         cache_stored = False
         if not cancelled and cache_plan.get("identity") is not None:
