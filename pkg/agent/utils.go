@@ -604,210 +604,77 @@ func extractToolDetail(fnName string, rawArgs json.RawMessage) string {
 }
 
 func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input string) string {
-	words := strings.Fields(input)
-	var appendedCode strings.Builder
-	seen := make(map[string]bool)
-
-	validExts := []string{
-		".go", ".md", ".json", ".yaml", ".yml", ".toml",
-		".ts", ".js", ".py", ".java", ".rs", ".sql", ".sh",
+	enriched, _, err := EnrichPromptWithFileContextChecked(ctx, lctx, input)
+	if err != nil {
+		return input + "\n\n[CONTEXT ATTACHMENT ERROR: " + err.Error() + "]"
 	}
+	return enriched
+}
 
-	for _, word := range words {
-		// 1. Strip XML tags (e.g. "<file>path/to/file.java</file>" -> "path/to/file.java")
-		cleanPath := xmlTagRe.ReplaceAllString(word, "")
-
-		// 2. Clean boundary punctuation
-		cleanPath = strings.Trim(cleanPath, "`'\",:;()[]{}<>")
-
-		// 3. Extract inner file path from parenthesized tokens (e.g. "method(BasePolicyPathUtil.java:453)" -> "BasePolicyPathUtil.java:453")
-		if openParen := strings.LastIndex(cleanPath, "("); openParen != -1 {
-			cleanPath = cleanPath[openParen+1:]
+// EnrichPromptWithFileContextChecked returns explicit attachment selection details and
+// fails when a requested or pinned range cannot be attached within the configured budget.
+func EnrichPromptWithFileContextChecked(ctx context.Context, lctx *LoopContext, input string) (string, ContextSelection, error) {
+	workspace := "."
+	budget := -1
+	if lctx != nil {
+		var err error
+		budget, err = contextAttachmentBudget(lctx, input)
+		if err != nil {
+			return input, ContextSelection{}, err
 		}
-
-		// 4. Strip trailing stack trace line numbers (e.g. "BasePolicyPathUtil.java:453" -> "BasePolicyPathUtil.java")
-		if idx := strings.LastIndex(cleanPath, ":"); idx != -1 {
-			suffix := cleanPath[idx+1:]
-			isLineNum := len(suffix) > 0
-			for _, r := range suffix {
-				if r < '0' || r > '9' {
-					isLineNum = false
-					break
-				}
+		if lctx.ContextState != nil {
+			if lctx.ContextState.Workspace != "" {
+				workspace = lctx.ContextState.Workspace
 			}
-			if isLineNum {
-				cleanPath = cleanPath[:idx]
+			selection, err := lctx.ContextState.SelectWithBudget(ctx, input, budget)
+			if err != nil {
+				return input, ContextSelection{}, err
 			}
+			return input + selection.Text, selection, nil
 		}
+	}
+	selection, err := SelectFileContext(ctx, workspace, input, nil, budget)
+	if err != nil {
+		return input, ContextSelection{}, err
+	}
+	return input + selection.Text, selection, nil
+}
 
-		cleanPath = filepath.Clean(cleanPath)
-		if cleanPath == "" || cleanPath == "." || seen[cleanPath] {
-			continue
-		}
-
-		targetDir := ""
-		if info, err := os.Stat(cleanPath); err == nil && info.IsDir() {
-			targetDir = cleanPath
-		} else if strings.Contains(word, "/") || strings.Contains(word, "\\") {
-			cleanPathSlash := filepath.ToSlash(cleanPath)
-			if strings.Count(cleanPathSlash, "/") >= 1 {
-				_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
-					if err != nil || !d.IsDir() {
-						return nil
-					}
-					if shouldSkipDir(d.Name()) {
-						return filepath.SkipDir
-					}
-					pSlash := filepath.ToSlash(path)
-					if strings.HasSuffix(pSlash, cleanPathSlash) {
-						targetDir = path
-						return filepath.SkipAll
-					}
-					return nil
-				})
-			}
-		}
-
-		if targetDir != "" && !seen[targetDir] {
-			var bundleFiles []string
-			var totalSize int64
-
-			_ = filepath.WalkDir(targetDir, func(p string, d os.DirEntry, err error) error {
-				if err != nil {
-					return nil
-				}
-				if d.IsDir() {
-					if shouldSkipDir(d.Name()) && p != targetDir {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-
-				fileNameLower := strings.ToLower(d.Name())
-				hasValidExt := false
-				for _, ext := range validExts {
-					if strings.HasSuffix(fileNameLower, ext) {
-						hasValidExt = true
-						break
-					}
-				}
-
-				if hasValidExt {
-					if fi, err := d.Info(); err == nil {
-						totalSize += fi.Size()
-						bundleFiles = append(bundleFiles, p)
-					}
-				}
-				return nil
-			})
-
-			if len(bundleFiles) > 0 {
-				seen[targetDir] = true
-				targetDirSlash := filepath.ToSlash(targetDir)
-
-				var mcpOutline string
-				if lctx != nil && lctx.Registry != nil {
-					toolNames := []string{"codegraph_explore", "explore", "get_outline"}
-					for _, tName := range toolNames {
-						if tool := lctx.Registry.Get(tName); tool != nil {
-							payloadBytes, _ := json.Marshal(map[string]string{
-								"query": targetDirSlash,
-								"path":  targetDirSlash,
-								"dir":   targetDirSlash,
-							})
-
-							res, err := lctx.Registry.Execute(ctx, tName, payloadBytes)
-							if err == nil && res != "" && !strings.Contains(strings.ToLower(res), "error") {
-								mcpOutline = res
-								break
-							}
-						}
-					}
-				}
-
-				if mcpOutline != "" {
-					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE OUTLINE (via CodeGraph MCP): %s]:\n```\n%s\n```", targetDirSlash, mcpOutline))
-					fmt.Printf("\033[35m⚡ [Auto-Context] Attached MCP CodeGraph outline for '%s'\033[0m\n", targetDirSlash)
-				} else if totalSize <= maxPackageBundleBytes {
-					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE BUNDLE: %s (%d files, %d bytes)]:", targetDirSlash, len(bundleFiles), totalSize))
-					for _, fp := range bundleFiles {
-						fpSlash := filepath.ToSlash(fp)
-						seen[fp] = true
-						seen[fpSlash] = true
-						seen[filepath.Base(fp)] = true
-						if data, err := os.ReadFile(fp); err == nil {
-							appendedCode.WriteString(fmt.Sprintf("\n\n--- File: %s ---\n```\n%s\n```", fpSlash, string(data)))
-						}
-					}
-					fmt.Printf("\033[35m⚡ [Auto-Context] Bundled package '%s' (%d files, %d KB)\033[0m\n", targetDirSlash, len(bundleFiles), totalSize/1024)
-				} else {
-					appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED PACKAGE FILES: %s (%d files)]:\n", targetDirSlash, len(bundleFiles)))
-					for _, fp := range bundleFiles {
-						appendedCode.WriteString(fmt.Sprintf("- %s\n", filepath.ToSlash(fp)))
-					}
-					appendedCode.WriteString("\n(Note: Raw file contents omitted to save context. Use 'read_local_file' or 'codegraph_explore' to inspect them.)\n")
-					fmt.Printf("\033[35m⚡ [Auto-Context] Attached file list for '%s' (%d files)\033[0m\n", targetDirSlash, len(bundleFiles))
-				}
-				continue
-			}
-		}
-
-		// Standalone file check
-		hasValidExt := false
-		fileNameLower := strings.ToLower(cleanPath)
-		for _, ext := range validExts {
-			if strings.HasSuffix(fileNameLower, ext) {
-				hasValidExt = true
+func contextAttachmentBudget(lctx *LoopContext, input string) (int, error) {
+	if lctx == nil || lctx.MaxContextLength <= 0 {
+		return -1, nil
+	}
+	window := lctx.MaxContextLength
+	base := 0
+	if lctx.Messages != nil {
+		base = EstimateMessageTokens(*lctx.Messages, nil)
+		found := false
+		for i := len(*lctx.Messages) - 1; i >= 0; i-- {
+			if (*lctx.Messages)[i].Role == "user" {
+				found = (*lctx.Messages)[i].Content == input
 				break
 			}
 		}
-
-		if !hasValidExt {
-			continue
+		if !found {
+			base += EstimateMessageTokens([]types.Message{{Role: "user", Content: input}}, nil)
 		}
-
-		targetFilePath := ""
-
-		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
-			targetFilePath = cleanPath
-		} else {
-			// Search for standalone source files even without slashes
-			cleanBase := filepath.Base(cleanPath)
-			_ = filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
-				if err != nil {
-					return nil
-				}
-				if d.IsDir() {
-					if shouldSkipDir(d.Name()) {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				if strings.EqualFold(d.Name(), cleanBase) {
-					targetFilePath = path
-					return filepath.SkipAll
-				}
-				return nil
-			})
-		}
-
-		// FIX: Check 'seen' and register after resolving targetFilePath
-		if targetFilePath != "" && !seen[targetFilePath] {
-			targetFilePathSlash := filepath.ToSlash(targetFilePath)
-			seen[cleanPath] = true
-			seen[targetFilePath] = true
-			seen[targetFilePathSlash] = true
-			if data, err := os.ReadFile(targetFilePath); err == nil && len(data) > 0 {
-				content := string(data)
-				if len(content) > 8000 {
-					content = content[:8000] + "\n... [File truncated for auto-injection] ..."
-				}
-				fmt.Printf("\033[35m⚡ [Auto-Context] Attached file: %s (%d bytes)\033[0m\n", targetFilePathSlash, len(content))
-				appendedCode.WriteString(fmt.Sprintf("\n\n[ATTACHED FILE CONTEXT: %s]:\n```\n%s\n```", targetFilePathSlash, content))
-			}
-		}
+	} else {
+		base = EstimateMessageTokens([]types.Message{{Role: "user", Content: input}}, nil)
 	}
-	return input + appendedCode.String()
+	var schema interface{}
+	if lctx.Registry != nil {
+		definitions, err := lctx.ToolDefinitions()
+		if err != nil {
+			return 0, err
+		}
+		schema = definitions
+	}
+	base += EstimateMessageTokens(nil, schema)
+	outputReserve := min(4096, window/3)
+	if outputReserve < 1 {
+		outputReserve = 1
+	}
+	return max(0, window-base-outputReserve), nil
 }
 
 func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.Message {

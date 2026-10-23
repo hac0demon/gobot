@@ -30,6 +30,11 @@ type LoopContext struct {
 	UserID            string          // Optional caller identity propagated to the model server
 	Emitter           *events.Emitter // Stream-JSON event emitter for headless mode
 	DisableEscalation bool
+	ContextState      *SessionContextState
+	Metrics           *SessionMetrics
+	ToolProfile       tools.ToolProfile
+	EnabledTools      []string
+	ToolProfileState  *tools.ToolProfileState
 }
 
 // AgentLoop defines the execution strategy for model-tool interactions

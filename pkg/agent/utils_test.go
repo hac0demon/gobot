@@ -14,7 +14,7 @@ import (
 	"gobot/pkg/types"
 )
 
-func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
+func TestEnrichPromptWithFileContext_DoesNotBundleDirectories(t *testing.T) {
 	tmpDir := t.TempDir()
 	origWd, _ := os.Getwd()
 	_ = os.Chdir(tmpDir)
@@ -37,24 +37,21 @@ func TestEnrichPromptWithFileContext_DirectoryBundling(t *testing.T) {
 
 	ctx := context.Background()
 
-	t.Run("Exact Directory Match Bundles Only Target Files", func(t *testing.T) {
+	t.Run("directory mention is left for explicit file selection", func(t *testing.T) {
 		prompt := "Look at platform/helm-charts/vmsp/nwf-upgrade-plugin/manifests for changes"
 		enriched := EnrichPromptWithFileContext(ctx, nil, prompt)
 
-		if !strings.Contains(enriched, "[ATTACHED PACKAGE BUNDLE: platform/helm-charts/vmsp/nwf-upgrade-plugin/manifests (2 files,") {
-			t.Errorf("expected bundle for targetDir with 2 files, got:\n%s", enriched)
-		}
-		if strings.Contains(enriched, "gen0.yaml") || strings.Contains(enriched, "wrong.yaml") {
-			t.Errorf("auto-context leaked files from ignored/unrelated directories:\n%s", enriched)
+		if enriched != prompt || strings.Contains(enriched, "ATTACHED PACKAGE") || strings.Contains(enriched, "package.yaml") {
+			t.Errorf("directory mentions must not trigger bulk attachment:\n%s", enriched)
 		}
 	})
 
-	t.Run("Fallback Matching Suffix Verification", func(t *testing.T) {
+	t.Run("directory suffix mention does not search and bundle", func(t *testing.T) {
 		prompt := "Look at vmsp/nwf-upgrade-plugin/manifests"
 		enriched := EnrichPromptWithFileContext(ctx, nil, prompt)
 
-		if !strings.Contains(enriched, "package.yaml") || !strings.Contains(enriched, "version.yaml") {
-			t.Errorf("fallback suffix matching failed to locate target manifests:\n%s", enriched)
+		if enriched != prompt {
+			t.Errorf("directory suffix unexpectedly attached files:\n%s", enriched)
 		}
 	})
 }
