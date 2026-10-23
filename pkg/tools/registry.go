@@ -33,8 +33,7 @@ func (r *Registry) Register(t Tool) {
 		},
 	}
 
-	r.entries[name] = entry
-	r.definitions = append(r.definitions, def)
+	r.registerEntry(name, entry)
 }
 
 // RegisterMulti registers all definitions exported by a MultiTool implementation
@@ -49,9 +48,20 @@ func (r *Registry) RegisterMulti(mt MultiTool) {
 			},
 		}
 
-		r.entries[name] = entry
-		r.definitions = append(r.definitions, def)
+		r.registerEntry(name, entry)
 	}
+}
+
+func (r *Registry) registerEntry(name string, entry ToolEntry) {
+	entry.Definition.Function.Name = name
+	r.entries[name] = entry
+	for i := range r.definitions {
+		if r.definitions[i].Function.Name == name {
+			r.definitions[i] = entry.Definition
+			return
+		}
+	}
+	r.definitions = append(r.definitions, entry.Definition)
 }
 
 func (r *Registry) Get(name string) *ToolEntry {
