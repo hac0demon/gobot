@@ -30,6 +30,7 @@ type LoopContext struct {
 	UserID            string          // Optional caller identity propagated to the model server
 	Emitter           *events.Emitter // Stream-JSON event emitter for headless mode
 	DisableEscalation bool
+	Hooks             *HookRunner
 	ContextState      *SessionContextState
 	Metrics           *SessionMetrics
 	ToolProfile       tools.ToolProfile
