@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -13,8 +12,6 @@ import (
 
 	"gobot/pkg/agent"
 	"gobot/pkg/types"
-
-	"golang.org/x/term"
 )
 
 // Direct CLI operation pattern matcher (Git, FS inspection, Test Runners, Formatters/Linter)
@@ -39,127 +36,13 @@ func disableBracketedPaste() {
 }
 
 func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		line, err := reader.ReadString('\n')
-		return strings.TrimSpace(line), err
-	}
-
-	// 1. Enable bracketed paste on stdout for this input session
-	enableBracketedPaste()
-	defer disableBracketedPaste()
-
-	// 2. Set terminal to raw mode
-	oldState, err := term.MakeRaw(fd)
-	if err != nil {
-		line, err := reader.ReadString('\n')
-		return strings.TrimSpace(line), err
-	}
-	defer term.Restore(fd, oldState)
-
-	var buf []byte
-	inputBuf := make([]byte, 8192)
-	inPaste := false
-
-	for {
-		n, err := os.Stdin.Read(inputBuf)
-		if err != nil || n == 0 {
-			break
-		}
-
-		i := 0
-		for i < n {
-			remaining := inputBuf[i:n]
-
-			// Lookahead: read extra bytes if escape sequence is truncated at buffer end
-			if remaining[0] == 27 && len(remaining) < 6 {
-				extraBuf := make([]byte, 6-len(remaining))
-				nExtra, _ := os.Stdin.Read(extraBuf)
-				if nExtra > 0 {
-					inputBuf = append(inputBuf[:n], extraBuf[:nExtra]...)
-					n += nExtra
-					remaining = inputBuf[i:n]
-				}
-			}
-
-			// Shift-Tab sequence (\x1b[Z) -> Cycle Security Mode
-			if bytes.HasPrefix(remaining, []byte("\x1b[Z")) {
-				security.CycleMode()
-				mode := security.GetMode()
-				fmt.Printf("\r\033[K%s > %s", mode.Emoji(), string(buf))
-				i += 3
-				continue
-			}
-
-			// Bracketed Paste Start (\x1b[200~)
-			if bytes.HasPrefix(remaining, []byte("\x1b[200~")) {
-				inPaste = true
-				i += 6
-				continue
-			}
-
-			// Bracketed Paste End (\x1b[201~)
-			if bytes.HasPrefix(remaining, []byte("\x1b[201~")) {
-				inPaste = false
-				i += 6
-				continue
-			}
-
-			b := remaining[0]
-			i++
-
-			// Handle Enter/Newline
-			if b == '\r' || b == '\n' {
-				if inPaste {
-					buf = append(buf, '\n')
-					fmt.Print("\r\n  ") // Visual indentation for pasted newlines
-					continue
-				}
-				fmt.Print("\r\n")
-				term.Restore(fd, oldState)
-				return strings.TrimSpace(string(buf)), nil
-			}
-
-			// Backspace / Delete
-			if b == 127 || b == 8 {
-				if len(buf) > 0 {
-					buf = buf[:len(buf)-1]
-					fmt.Print("\b \b")
-				}
-				continue
-			}
-
-			// Ctrl+C (Interrupt)
-			if b == 3 {
-				if time.Since(lastCtrlCTime) < 2*time.Second {
-					term.Restore(fd, oldState)
-					return "exit", nil
-				}
-				lastCtrlCTime = time.Now()
-
-				mode := security.GetMode()
-				fmt.Printf("\r\n\033[33m💡 Press Ctrl+C again within 2s to exit\033[0m\r\n%s > %s", mode.Emoji(), string(buf))
-				continue
-			}
-
-			// Ctrl+D (EOF)
-			if b == 4 {
-				term.Restore(fd, oldState)
-				return "exit", nil
-			}
-
-			// Printable ASCII characters or Tab
-			if b >= 32 || b == '\t' {
-				buf = append(buf, b)
-				os.Stdout.Write([]byte{b})
-			}
-		}
-	}
-
-	return strings.TrimSpace(string(buf)), nil
+	return readInputWithInitial(reader, security, "")
 }
 
 func tryDirectExecution(input string, security *agent.SecurityGuard) bool {
+	if strings.ContainsAny(input, "\r\n") {
+		return false
+	}
 	trimmed := strings.TrimSpace(input)
 	if !directCLIPattern.MatchString(trimmed) {
 		return false
