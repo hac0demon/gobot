@@ -1244,6 +1244,33 @@ async def _execute_generation(*args, **kwargs):
                                  _tracking_request_id=worker_request_id, **call_kwargs)
 
 
+async def _execute_generation_for_request(client_request: Optional[Request], *args, **kwargs):
+    """Cancel queued/native generation when the HTTP peer disconnects."""
+    if client_request is None:
+        return await _execute_generation(*args, **kwargs)
+    generation = asyncio.create_task(_execute_generation(*args, **kwargs))
+    try:
+        while not generation.done():
+            done, _ = await asyncio.wait((generation,), timeout=0.05)
+            if done:
+                break
+            if await client_request.is_disconnected():
+                generation.cancel()
+                try:
+                    await generation
+                except asyncio.CancelledError:
+                    pass
+                raise HTTPException(status_code=499, detail="Client disconnected.")
+        return await generation
+    except asyncio.CancelledError:
+        generation.cancel()
+        try:
+            await generation
+        except asyncio.CancelledError:
+            pass
+        raise
+
+
 async def _run_native(function, *args, _tracking_request_id=None, **kwargs):
     return await NATIVE_WORKER.run(
         function, *args,
@@ -1423,7 +1450,7 @@ async def ping():
     return Response(status_code=200)
 
 @app.post("/v1/chat/completions")
-async def chat_completions(request: ChatCompletionRequest):
+async def chat_completions(request: ChatCompletionRequest, client_request: Request = None):
     logger.info(f"📥 Received OPENAI request for '{request.model}' (stream={request.stream})")
     
     try:
@@ -1431,7 +1458,8 @@ async def chat_completions(request: ChatCompletionRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation(
+    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation_for_request(
+        client_request,
         model_name=request.model,
         formatted_messages=formatted_messages,
         has_image=has_image,
@@ -1482,7 +1510,7 @@ async def chat_completions(request: ChatCompletionRequest):
     }
 
 @app.post("/v1/messages")
-async def anthropic_messages(request: AnthropicMessagesRequest):
+async def anthropic_messages(request: AnthropicMessagesRequest, client_request: Request = None):
     logger.info(f"📥 Received ANTHROPIC request for '{request.model}' (stream={request.stream})")
     
     formatted_messages = []
@@ -1541,7 +1569,8 @@ async def anthropic_messages(request: AnthropicMessagesRequest):
 
     session_id = request.metadata.get("user_id") if request.metadata else None
 
-    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation(
+    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation_for_request(
+        client_request,
         model_name=request.model,
         formatted_messages=formatted_messages,
         has_image=has_image,
@@ -1655,7 +1684,7 @@ async def list_models_ollama():
     return {"models": models_data}
 
 @app.post("/api/chat")
-async def ollama_chat(request: OllamaChatRequest):
+async def ollama_chat(request: OllamaChatRequest, client_request: Request = None):
     logger.info(f"📥 Received OLLAMA CHAT request for '{request.model}' (stream={request.stream})")
     
     formatted_messages = []
@@ -1709,7 +1738,8 @@ async def ollama_chat(request: OllamaChatRequest):
     # Strip :latest to match your strict registry keys
     clean_model_name = request.model.replace(":latest", "")
     
-    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation(
+    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation_for_request(
+        client_request,
         model_name=clean_model_name,
         formatted_messages=formatted_messages,
         has_image=has_image,

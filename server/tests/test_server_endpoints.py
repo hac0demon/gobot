@@ -88,6 +88,50 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 400)
         execute.assert_not_awaited()
 
+    def test_http_disconnect_cancels_waiter_but_keeps_native_worker_leased(self):
+        server = self.server
+        entered = threading.Event()
+        release = threading.Event()
+        disconnected = threading.Event()
+        next_started = threading.Event()
+
+        class Request:
+            async def is_disconnected(self):
+                return disconnected.is_set()
+
+        def slow_generation(**kwargs):
+            entered.set()
+            release.wait(2)
+            return None
+
+        def next_native_job():
+            next_started.set()
+            return "next"
+
+        async def exercise():
+            with patch.object(server, "_sync_execute_generation_inner", side_effect=slow_generation):
+                first = asyncio.create_task(server._execute_generation_for_request(Request(), model_name="test"))
+                await asyncio.to_thread(entered.wait, 1)
+                self.assertTrue(entered.is_set())
+                disconnected.set()
+                with self.assertRaises(server.HTTPException) as raised:
+                    await first
+                self.assertEqual(raised.exception.status_code, 499)
+
+                second = asyncio.create_task(server.NATIVE_WORKER.run(next_native_job))
+                await asyncio.sleep(0.08)
+                self.assertFalse(next_started.is_set())
+                self.assertEqual(len(server.manager._request_events), 1)
+                release.set()
+                self.assertEqual(await second, "next")
+                await asyncio.sleep(0)
+                self.assertEqual(server.manager._request_events, {})
+
+        try:
+            asyncio.run(exercise())
+        finally:
+            release.set()
+
     def test_anthropic_thinking_text_and_tools_get_distinct_block_indices(self):
         async def collect():
             return [item async for item in self.server.anthropic_sse_generator(
