@@ -56,6 +56,16 @@ type ChatRequest struct {
 	PreserveThinking   *bool          `json:"preserve_thinking,omitempty"`
 	ReasoningEffort    string         `json:"reasoning_effort,omitempty"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	// OnDelta opts the HTTP client into streaming and receives display-safe
+	// content and reasoning deltas. It is deliberately excluded from JSON.
+	OnDelta func(StreamDelta) `json:"-"`
+}
+
+// StreamDelta is one user-displayable fragment received before generation ends.
+// Structured tool calls remain authoritative only in the completed response.
+type StreamDelta struct {
+	Content   string
+	Reasoning string
 }
 
 type RequestIdentity struct {

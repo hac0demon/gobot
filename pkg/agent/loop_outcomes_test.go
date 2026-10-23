@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"gobot/pkg/config"
+	"gobot/pkg/events"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
 )
@@ -123,6 +125,28 @@ func TestReActPropagatesSessionAndQwenProfileToFakeClient(t *testing.T) {
 	}
 	if request.ReasoningEffort != "xhigh" || request.ChatTemplateKwargs["reasoning_effort"] != "xhigh" {
 		t.Fatalf("Qwen 3.8 template defaults missing: %+v", request)
+	}
+}
+
+func TestReActDoesNotEmitTurnCompleteBeforeCompletionHookPasses(t *testing.T) {
+	project, session := t.TempDir(), t.TempDir()
+	writeHooksConfig(t, project, HookConfig{Hooks: []HookDefinition{{
+		Event: "before_complete", Command: []string{hookTestProgram(t, "false")}, TimeoutSeconds: 5,
+	}}})
+	llm := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("model response is complete")}}
+	lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "complete the task")
+	lctx.Hooks = NewHookRunner(project, session, approvedHookSecurity())
+	var output bytes.Buffer
+	lctx.Emitter = &events.Emitter{Format: "stream-json", Writer: &output}
+	err := NewReActLoop(4).Run(context.Background(), lctx)
+	if err == nil || !strings.Contains(err.Error(), "before_complete hook") {
+		t.Fatalf("Run error=%v, want completion-hook failure", err)
+	}
+	if len(llm.requests) != 1 || len(*lctx.Messages) != 2 || (*lctx.Messages)[1].Content != "model response is complete" {
+		t.Fatalf("expected complete model response before failing hook, requests=%d history=%#v", len(llm.requests), *lctx.Messages)
+	}
+	if strings.Contains(output.String(), string(events.EventTurnComplete)) {
+		t.Fatalf("failed completion hook emitted a successful turn completion: %s", output.String())
 	}
 }
 

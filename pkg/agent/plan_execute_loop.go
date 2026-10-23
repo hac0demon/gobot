@@ -294,9 +294,18 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 			Model: *lctx.ModelID, Messages: adapter.PrepareMessagesForRequest(*lctx.Messages),
 			Tools: toolsDef, Temperature: 0, MaxTokens: maxTokens,
 		}
+		var streamed streamDeltaCapture
+		reqPayload.OnDelta = streamed.onDelta(lctx.OnDelta)
 		reqPayload = PrepareLoopRequest(lctx, reqPayload)
 		chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
 		if err != nil {
+			if partial, ok := streamed.message(); ok {
+				*lctx.Messages = append(*lctx.Messages, partial)
+				if persistErr := p.persist(lctx); persistErr != nil {
+					return false, fmt.Errorf("persist incomplete streamed response: %w (generation failed: %v)", persistErr, err)
+				}
+				return false, err
+			}
 			return false, err
 		}
 		if chatResp == nil || len(chatResp.Choices) == 0 {
@@ -315,7 +324,7 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 			}
 		}
 		assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
-		if assistantMsg.Content != "" {
+		if assistantMsg.Content != "" && streamed.content.Len() == 0 {
 			emoji := "🤖"
 			if lctx.Security != nil {
 				emoji = lctx.Security.GetMode().Emoji()

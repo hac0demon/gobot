@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -106,6 +107,7 @@ type OutboundChatRequest struct {
 	ReasoningEffort    string            `json:"reasoning_effort,omitempty"`
 	ChatTemplateKwargs map[string]any    `json:"chat_template_kwargs,omitempty"`
 	Tools              any               `json:"tools,omitempty"`
+	Stream             bool              `json:"stream,omitempty"`
 }
 
 var ignoredDirs = map[string]bool{
@@ -249,6 +251,7 @@ func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 		ReasoningEffort:    req.ReasoningEffort,
 		ChatTemplateKwargs: req.ChatTemplateKwargs,
 		Tools:              req.Tools,
+		Stream:             req.OnDelta != nil,
 	}
 }
 
@@ -318,6 +321,13 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 	jsonData, err := json.Marshal(outboundReq)
 	if err != nil {
 		return nil, err
+	}
+	if req.OnDelta != nil {
+		baseURL := c.BaseURL
+		if baseURL == "" {
+			baseURL = GetBaseURL()
+		}
+		return c.callLLMStream(ctx, req, jsonData, baseURL+"/chat/completions")
 	}
 
 	maxRetries := 3
@@ -407,6 +417,312 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 	}
 
 	return nil, fmt.Errorf("LLM call failed after %d attempts: %v", maxRetries, lastErr)
+}
+
+// callLLMStream consumes an OpenAI-compatible SSE stream. Streaming requests
+// are never retried: after the first callback, a retry would duplicate output.
+func (c *DefaultLLMClient) callLLMStream(ctx context.Context, req types.ChatRequest, body []byte, endpoint string) (*types.ChatResponse, error) {
+	const (
+		maxStreamLineBytes  = 2 << 20
+		maxStreamEventBytes = 2 << 20
+		maxStreamBodyBytes  = 16 << 20
+		maxStreamToolCalls  = 64
+	)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	client := c.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("streaming LLM request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("LLM server returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+
+	type streamedTool struct {
+		id, kind, name string
+		arguments      strings.Builder
+	}
+	type streamChoice struct {
+		Index int `json:"index"`
+		Delta struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	}
+	type streamChunk struct {
+		ID                string             `json:"id"`
+		Object            string             `json:"object"`
+		Created           int64              `json:"created"`
+		Model             string             `json:"model"`
+		SystemFingerprint string             `json:"system_fingerprint"`
+		Choices           []streamChoice     `json:"choices"`
+		Usage             *types.Usage       `json:"usage"`
+		Timings           *types.Timings     `json:"timings"`
+		PromptCache       *types.PromptCache `json:"prompt_cache"`
+		Error             json.RawMessage    `json:"error"`
+	}
+
+	var (
+		response       = &types.ChatResponse{}
+		content        strings.Builder
+		reasoningText  strings.Builder
+		contentGate    strings.Builder
+		reasoningGate  strings.Builder
+		contentBlocked bool
+		toolsByIndex   = make(map[int]*streamedTool)
+		finishReason   string
+		gotDone        bool
+	)
+	emitContent := func(fragment string) {
+		if fragment == "" || req.OnDelta == nil || contentBlocked {
+			return
+		}
+		if marker := strings.IndexByte(fragment, '<'); marker >= 0 {
+			contentBlocked = true // Hold the remainder for the final strict protocol adapter.
+			fragment = fragment[:marker]
+		}
+		if fragment != "" {
+			contentGate.WriteString(fragment)
+			req.OnDelta(types.StreamDelta{Content: fragment})
+		}
+	}
+	reader := bufio.NewReader(resp.Body)
+	var dataLines []string
+	var lineBuffer []byte
+	var totalBytes, eventBytes int
+	processEvent := func() error {
+		if len(dataLines) == 0 {
+			return nil
+		}
+		data := strings.Join(dataLines, "\n")
+		dataLines = dataLines[:0]
+		if data == "[DONE]" {
+			gotDone = true
+			return nil
+		}
+		var chunk streamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return fmt.Errorf("invalid streaming LLM event: %w", err)
+		}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			return fmt.Errorf("LLM streaming error: %s", string(chunk.Error))
+		}
+		if response.ID == "" {
+			response.ID, response.Object, response.Created = chunk.ID, chunk.Object, chunk.Created
+			response.Model, response.SystemFingerprint = chunk.Model, chunk.SystemFingerprint
+		}
+		if chunk.Usage != nil {
+			response.Usage = chunk.Usage
+		}
+		if chunk.Timings != nil {
+			response.Timings = chunk.Timings
+		}
+		if chunk.PromptCache != nil {
+			response.PromptCache = chunk.PromptCache
+		}
+		if len(chunk.Choices) > 1 {
+			return fmt.Errorf("stream returned multiple choices; only one is supported")
+		}
+		for _, choice := range chunk.Choices {
+			if choice.Index != 0 {
+				return fmt.Errorf("stream returned unsupported choice index %d", choice.Index)
+			}
+			if len(response.Choices) == 0 {
+				response.Choices = append(response.Choices, types.ChatChoice{Index: 0})
+			}
+			out := &response.Choices[choice.Index]
+			out.Index = choice.Index
+			out.Message.Role = "assistant"
+			content.WriteString(choice.Delta.Content)
+			emitContent(choice.Delta.Content)
+			reasoning := choice.Delta.ReasoningContent
+			if reasoning == "" {
+				reasoning = choice.Delta.Reasoning
+			}
+			if reasoning != "" {
+				reasoningText.WriteString(reasoning)
+				reasoningGate.WriteString(reasoning)
+				if req.OnDelta != nil {
+					req.OnDelta(types.StreamDelta{Reasoning: reasoning})
+				}
+			}
+			for _, delta := range choice.Delta.ToolCalls {
+				if delta.Index < 0 || delta.Index >= maxStreamToolCalls {
+					return fmt.Errorf("stream returned unsupported tool call index %d", delta.Index)
+				}
+				t := toolsByIndex[delta.Index]
+				if t == nil {
+					t = &streamedTool{}
+					toolsByIndex[delta.Index] = t
+				}
+				if delta.ID != "" {
+					t.id = delta.ID
+				}
+				if delta.Type != "" {
+					t.kind = delta.Type
+				}
+				if delta.Function.Name != "" {
+					t.name += delta.Function.Name
+				}
+				t.arguments.WriteString(delta.Function.Arguments)
+			}
+			if choice.FinishReason != nil && *choice.FinishReason != "" {
+				if finishReason != "" && finishReason != *choice.FinishReason {
+					return fmt.Errorf("stream returned conflicting finish reasons")
+				}
+				finishReason = *choice.FinishReason
+				out.FinishReason = finishReason
+			}
+		}
+		return nil
+	}
+	for !gotDone {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fragment, readErr := reader.ReadSlice('\n')
+		totalBytes += len(fragment)
+		if totalBytes > maxStreamBodyBytes {
+			return nil, fmt.Errorf("streaming LLM response exceeded %d bytes", maxStreamBodyBytes)
+		}
+		lineBuffer = append(lineBuffer, fragment...)
+		if len(lineBuffer) > maxStreamLineBytes {
+			return nil, fmt.Errorf("streaming LLM line exceeded %d bytes", maxStreamLineBytes)
+		}
+		if readErr == bufio.ErrBufferFull {
+			continue
+		}
+		if readErr != nil && readErr != io.EOF {
+			return nil, fmt.Errorf("read streaming LLM response: %w", readErr)
+		}
+		line := string(lineBuffer)
+		lineBuffer = lineBuffer[:0]
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if len(line) > 0 {
+			eventBytes += len(line) + 1
+			if eventBytes > maxStreamEventBytes {
+				return nil, fmt.Errorf("streaming LLM event exceeded %d bytes", maxStreamEventBytes)
+			}
+		}
+		if line == "" {
+			if err := processEvent(); err != nil {
+				return nil, err
+			}
+			eventBytes = 0
+		} else if strings.HasPrefix(line, ":") {
+			// SSE comments are heartbeats and do not contribute to event data.
+		} else {
+			field, value, found := strings.Cut(line, ":")
+			if !found {
+				field, value = line, ""
+			} else {
+				value = strings.TrimPrefix(value, " ")
+			}
+			if field == "data" {
+				dataLines = append(dataLines, value)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+	}
+	if !gotDone {
+		return nil, fmt.Errorf("streaming LLM response ended before [DONE]")
+	}
+	if len(dataLines) > 0 {
+		if err := processEvent(); err != nil {
+			return nil, err
+		}
+	}
+	if len(response.Choices) == 0 {
+		return nil, fmt.Errorf("streaming LLM response contained no choices")
+	}
+	if finishReason == "" {
+		return nil, fmt.Errorf("streaming LLM response ended before a finish reason")
+	}
+	response.Choices[0].Message.Content = content.String()
+	response.Choices[0].Message.ReasoningContent = reasoningText.String()
+	seenIDs := make(map[string]struct{}, len(toolsByIndex))
+	for index := 0; index < len(toolsByIndex); index++ {
+		tool := toolsByIndex[index]
+		if tool == nil {
+			return nil, fmt.Errorf("stream ended with a missing tool call at index %d", index)
+		}
+		arguments := tool.arguments.String()
+		var argumentObject map[string]json.RawMessage
+		if tool.id == "" || tool.name == "" || tool.kind != "function" ||
+			json.Unmarshal([]byte(arguments), &argumentObject) != nil || argumentObject == nil {
+			return nil, fmt.Errorf("stream ended with an incomplete or invalid tool call at index %d", index)
+		}
+		if _, exists := seenIDs[tool.id]; exists {
+			return nil, fmt.Errorf("stream ended with duplicate tool call id %q", tool.id)
+		}
+		seenIDs[tool.id] = struct{}{}
+		for len(response.Choices[0].Message.ToolCalls) <= index {
+			response.Choices[0].Message.ToolCalls = append(response.Choices[0].Message.ToolCalls, types.ToolCall{})
+		}
+		response.Choices[0].Message.ToolCalls[index] = types.ToolCall{ID: tool.id, Type: tool.kind, Function: types.ToolCallFunction{Name: tool.name, Arguments: arguments}}
+	}
+	response.Choices[0].FinishReason = finishReason
+	// This remains the single authority for extracting explicit native protocol
+	// blocks, validating function arguments, and separating reasoning.
+	for i := range response.Choices {
+		message := &response.Choices[i].Message
+		adapter := GetToolAdapter(req.Model)
+		calls, cleaned := ParseToolCallsForRequest(adapter, message.Content, requestToolDefinitions(req.Tools))
+		if len(calls) > 0 {
+			if len(message.ToolCalls) == 0 {
+				message.ToolCalls = calls
+			}
+			message.Content = cleaned
+		}
+		display, reasoning := ExtractModelReasoningContent(message.Content)
+		message.Content = display
+		if reasoning != "" {
+			message.ReasoningContent = strings.TrimSpace(reasoning + "\n" + message.ReasoningContent)
+		}
+		if i == 0 {
+			shownContent := contentGate.String()
+			if !strings.HasPrefix(message.Content, shownContent) {
+				return nil, fmt.Errorf("streamed content disagrees with canonical protocol parsing")
+			}
+			if suffix := message.Content[len(shownContent):]; suffix != "" && req.OnDelta != nil {
+				req.OnDelta(types.StreamDelta{Content: suffix})
+			}
+			shownReasoning := reasoningGate.String()
+			if !strings.HasPrefix(message.ReasoningContent, shownReasoning) {
+				return nil, fmt.Errorf("streamed reasoning disagrees with canonical protocol parsing")
+			}
+			if suffix := message.ReasoningContent[len(shownReasoning):]; suffix != "" && req.OnDelta != nil {
+				req.OnDelta(types.StreamDelta{Reasoning: suffix})
+			}
+		}
+	}
+	return response, nil
 }
 
 func requestToolDefinitions(value any) []tools.ToolDefinition {
@@ -833,6 +1149,19 @@ func CleanModelResponseContent(content string) string {
 	var out strings.Builder
 	codeFence := false
 	for i := 0; i < len(content); {
+		if strings.HasPrefix(content[i:], "~~~") {
+			out.WriteString("~~~")
+			i += 3
+			for i < len(content) && !strings.HasPrefix(content[i:], "~~~") {
+				out.WriteByte(content[i])
+				i++
+			}
+			if i < len(content) {
+				out.WriteString("~~~")
+				i += 3
+			}
+			continue
+		}
 		if strings.HasPrefix(content[i:], "```") {
 			codeFence = !codeFence
 			out.WriteString("```")

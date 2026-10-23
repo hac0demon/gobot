@@ -82,11 +82,6 @@ func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) (runErr error) {
 		return err
 	}
 
-	if lctx.Emitter != nil {
-		lctx.Emitter.Emit(events.EventTurnComplete, map[string]string{
-			"status": "success",
-		})
-	}
 	if err := r.persist(lctx); err != nil {
 		return fmt.Errorf("persist session history: %w", err)
 	}
@@ -130,10 +125,21 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		Temperature: 0,
 		MaxTokens:   maxTokens,
 	}
+	var streamed streamDeltaCapture
+	reqPayload.OnDelta = streamed.onDelta(lctx.OnDelta)
 	reqPayload = PrepareLoopRequest(lctx, reqPayload)
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
 	if err != nil {
+		// A partial streamed assistant response is useful history, but is never
+		// considered complete and is never parsed for tool calls.
+		if partial, ok := streamed.message(); ok {
+			*lctx.Messages = append(*lctx.Messages, partial)
+			if persistErr := r.persist(lctx); persistErr != nil {
+				return fmt.Errorf("persist incomplete streamed response: %w (generation failed: %v)", persistErr, err)
+			}
+			return err
+		}
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && r.escalateAfterFailure(lctx) {
 			return r.step(ctx, lctx, depth)
 		}
@@ -190,7 +196,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	// ------------------------------------------------
 
 	// 2. Output turn header with context usage stats
-	if assistantMsg.Content != "" {
+	if assistantMsg.Content != "" && streamed.content.Len() == 0 {
 		fmt.Printf("\n%s \033[1mGoBot [%s]\033[0m %s: %s\n",
 			lctx.Security.GetMode().Emoji(), *lctx.ModelID, usageTag, assistantMsg.Content)
 	} else if len(assistantMsg.ToolCalls) > 0 {
