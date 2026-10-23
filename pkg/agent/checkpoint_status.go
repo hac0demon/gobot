@@ -16,6 +16,12 @@ type WorkspaceCheckpointStatus struct {
 	Issue     string   `json:"issue,omitempty"`
 }
 
+// ClearWorkspaceCheckpoint discards the process-local checkpoint after switching
+// to a different session so undo cannot target a previous session's edits.
+func ClearWorkspaceCheckpoint() {
+	clearWorkspaceCheckpoint()
+}
+
 // LastWorkspaceCheckpointStatus reports whether the latest captured mutation is
 // still unchanged and can be restored. Restore rechecks the same state before writing.
 func LastWorkspaceCheckpointStatus() WorkspaceCheckpointStatus {

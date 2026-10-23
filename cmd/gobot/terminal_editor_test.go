@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"reflect"
@@ -11,6 +14,8 @@ import (
 	"time"
 
 	"gobot/pkg/agent"
+	"gobot/pkg/types"
+	"golang.org/x/sys/unix"
 )
 
 func TestTerminalEditorPTYHelper(t *testing.T) {
@@ -25,6 +30,34 @@ func TestTerminalEditorPTYHelper(t *testing.T) {
 		activeTerminalHistory.entries = seeded
 	}
 	security := agent.NewSecurityGuard()
+	if active := os.Getenv("GOBOT_TERMINAL_TEST_ACTIVE"); active != "" {
+		initialState, initialStateErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA)
+		messages := []types.Message{{Role: "system", Content: "instructions"}}
+		controller := newTurnController(nil, os.Stdout)
+		loopCtx := &agent.LoopContext{Messages: &messages, MaxContextLength: 8192, Security: security}
+		loopCtx.AtSafePoint = controller.AtSafePoint
+		loopErr, pending := runInteractiveLoop(ptyActiveLoop{mode: active}, loopCtx, bufio.NewReader(os.Stdin), security, controller)
+		marker := struct {
+			Result           string          `json:"result"`
+			Error            string          `json:"error,omitempty"`
+			Pending          []string        `json:"pending,omitempty"`
+			Messages         []types.Message `json:"messages,omitempty"`
+			TerminalRestored bool            `json:"terminal_restored"`
+		}{Result: controller.TakeDraft(), Pending: pending, Messages: messages}
+		if initialStateErr == nil {
+			finalState, finalStateErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA)
+			if finalStateErr == nil {
+				initialState.Lflag &^= unix.PENDIN
+				finalState.Lflag &^= unix.PENDIN
+				marker.TerminalRestored = reflect.DeepEqual(initialState, finalState)
+			}
+		}
+		if loopErr != nil {
+			marker.Error = loopErr.Error()
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(marker)
+		os.Exit(0)
+	}
 	result, err := readInputWithInitial(bufio.NewReader(os.Stdin), security, initial)
 	marker := struct {
 		Result string `json:"result"`
@@ -37,6 +70,56 @@ func TestTerminalEditorPTYHelper(t *testing.T) {
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(marker)
 	os.Exit(0)
+}
+
+type ptyActiveLoop struct{ mode string }
+
+func (l ptyActiveLoop) Run(ctx context.Context, loopCtx *agent.LoopContext) error {
+	if l.mode != "wait" && l.mode != "approval" {
+		time.Sleep(150 * time.Millisecond)
+		fmt.Print("worker fixture line one\nworker fixture line two\n")
+		if loopCtx.OnDelta != nil {
+			loopCtx.OnDelta(types.StreamDelta{Content: "stream fixture "})
+			loopCtx.OnDelta(types.StreamDelta{Content: "content"})
+		}
+	}
+	if l.mode == "approval" {
+		loopCtx.Security.SetMode(agent.ModeManual)
+		time.Sleep(150 * time.Millisecond)
+		allowed, reason := loopCtx.Security.AuthorizeExecution("shell_exec", true, "echo review the complete command text")
+		if !allowed {
+			return errors.New(reason)
+		}
+		if loopCtx.AtSafePoint != nil {
+			if err := loopCtx.AtSafePoint(ctx, loopCtx); err != nil {
+				return err
+			}
+		}
+		*loopCtx.Messages = append(*loopCtx.Messages, types.Message{Role: "assistant", Content: "known active turn result"})
+		return nil
+	}
+	if l.mode == "wait" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	delay := 750 * time.Millisecond
+	if l.mode == "steer" {
+		delay = 1200 * time.Millisecond
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	if loopCtx.AtSafePoint != nil {
+		if err := loopCtx.AtSafePoint(ctx, loopCtx); err != nil {
+			return err
+		}
+	}
+	*loopCtx.Messages = append(*loopCtx.Messages, types.Message{Role: "assistant", Content: "known active turn result"})
+	return nil
 }
 
 func TestStreamDecoderFragmentedPasteAndUTF8(t *testing.T) {

@@ -130,6 +130,24 @@ func main() {
 		fmt.Println("ℹ️ Running in lightweight mode (All MCP servers detached).")
 	}
 	defer mcpManager.CloseAll()
+	cliRuntime, err := newCLISessionRuntime(projectRoot, sessionID, sessionDir, maxContextLength)
+	if err != nil {
+		fmt.Printf("\033[31mError initializing session runtime: %v\033[0m\n", err)
+		return
+	}
+	cliRuntime.registerTools(registry)
+	inspector := &inspectCommands{
+		workspace: projectRoot, sessionID: sessionID, model: modelID,
+		context: maxContextLength, messages: &messages, registry: registry,
+	}
+	cliRuntime.setInspector(inspector, os.Stdout)
+	defer func() {
+		if cliRuntime.jobs != nil {
+			if err := cliRuntime.jobs.Close(); err != nil {
+				fmt.Printf("\033[33mCould not close session jobs: %v\033[0m\n", err)
+			}
+		}
+	}()
 
 	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
 	sessionPromptPath, _ := promptManager.CreateSessionPrompt(sessionDir)
@@ -143,7 +161,7 @@ func main() {
 	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
 	fmt.Println(" ⚡ AUTO MODE      - Auto-approves safe tools; prompts for dangerous commands. ✏️  ACCEPT EDITS  - Auto-approves file edits")
 	fmt.Println(" 🔍 PLAN MODE (RO) - Read-Only mode; blocks/prompts for any mutative edits.    🛡️  MANUAL MODE   - Prompts for authorization on every single operation")
-	fmt.Println(" ↑/↓ history | Ctrl+R search | Ctrl+J newline | Enter submit | Ctrl+A/E start/end | Ctrl+W/U/K edit line")
+	fmt.Println(" ↑/↓ history | Ctrl+R search | Ctrl+J newline | Enter submit | Ctrl+A/E start/end | Ctrl+W/U/K edit line | Ctrl+C cancels active turn")
 	fmt.Println(" ✏️  Ctrl+G edits the current draft | /edit [text] edits a draft | /copy [code] copies the last answer | /last shows the last tool result")
 	fmt.Println("==================================================")
 
@@ -180,6 +198,7 @@ func main() {
 	agent.EnsureModelPrewarmed(client, agent.GetBaseURL(), modelID, messages[0])
 
 	var nextInputDraft string
+	var deferredInputs []string
 	for {
 		var activeLoop agent.AgentLoop
 		if security.GetMode() == agent.ModePlan {
@@ -190,8 +209,15 @@ func main() {
 
 		fmt.Printf("\033[1m%s > \033[0m", security.GetMode().Emoji())
 
-		input, err := readInputWithInitial(stdinReader, security, nextInputDraft)
-		nextInputDraft = ""
+		var input string
+		fromDeferred := false
+		if len(deferredInputs) > 0 {
+			input, deferredInputs, nextInputDraft, fromDeferred = popDeferredInput(deferredInputs, nextInputDraft)
+			fmt.Printf("\033[1m%s > \033[0m%s\n", security.GetMode().Emoji(), input)
+		} else {
+			input, err = readInputWithInitial(stdinReader, security, nextInputDraft)
+			nextInputDraft = ""
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				fmt.Println("\nSession terminated. Goodbye!")
@@ -203,20 +229,70 @@ func main() {
 		if strings.TrimSpace(input) == "" {
 			continue
 		}
-		if err := rememberTerminalInput(input); err != nil {
-			if !historyWarningShown {
-				fmt.Printf("\033[33m[Warning] Could not save input history: %v\033[0m\n", err)
-				historyWarningShown = true
+		if !fromDeferred {
+			if err := rememberTerminalInput(input); err != nil {
+				if !historyWarningShown {
+					fmt.Printf("\033[33m[Warning] Could not save input history: %v\033[0m\n", err)
+					historyWarningShown = true
+				}
 			}
 		}
 
 		disableEscalationState := *disableEscalationFlag
 		commandInput := strings.TrimSpace(input)
+		inspector.model = modelID
+		inspector.context = maxContextLength
+		if handled, inspectErr := inspector.handleInput(input, os.Stdout); handled {
+			if inspectErr != nil {
+				fmt.Printf("\033[31mCommand error: %v\033[0m\n", inspectErr)
+			}
+			continue
+		}
 
 		// --- SLASH COMMAND DISPATCHER ---
 		if strings.HasPrefix(commandInput, "/") {
 			parts := strings.Fields(commandInput)
 			cmd := strings.ToLower(parts[0])
+			if handled, branchErr := dispatchBranchCommand(commandInput, branchCommandHandlers{
+				fork: func(label string) error {
+					fork, forkErr := forkSession(context.Background(), baseSessionsDir, sessionDir, label, messages)
+					if forkErr != nil {
+						return fmt.Errorf("could not fork session: %w", forkErr)
+					}
+					copyMessages, cloneErr := cloneCanonicalMessages(messages)
+					if cloneErr != nil {
+						return fmt.Errorf("could not load fork history: %w", cloneErr)
+					}
+					if err := cliRuntime.switchToFork(projectRoot, fork, registry, inspector, os.Stdout); err != nil {
+						return fmt.Errorf("could not switch to fork: %w", err)
+					}
+					sessionID, sessionDir, messages = fork.ID, fork.Dir, copyMessages
+					sessionPromptPath = filepath.Join(sessionDir, "system_prompt.md")
+					inspector.messages = &messages
+					inspector.sessionID = sessionID
+					fmt.Printf("\033[32mForked session %s (%s).\033[0m\n", sessionID, fork.Label)
+					return nil
+				},
+				worktree: func(path string, options WorktreeOptions) error {
+					created, err := createGitWorktree(context.Background(), projectRoot, path, options)
+					if err != nil {
+						return fmt.Errorf("could not create worktree: %w", err)
+					}
+					fmt.Printf("\033[32mWorktree created at %s\033[0m\n", created.Path)
+					if created.Detached {
+						fmt.Println("Branch: detached HEAD")
+					} else {
+						fmt.Printf("Branch: %s\n", created.Branch)
+					}
+					fmt.Printf("Change directory with: cd %q\n", created.Path)
+					return nil
+				},
+			}); handled {
+				if branchErr != nil {
+					fmt.Printf("\033[31mCommand error: %v\033[0m\n", branchErr)
+				}
+				continue
+			}
 
 			if cmd == "/edit" {
 				if !isTerminalFD(int(os.Stdin.Fd())) || !isTerminalFD(int(os.Stdout.Fd())) {
@@ -237,7 +313,10 @@ func main() {
 			if cmd == "/help" {
 				fmt.Println("Ctrl+G edits the current draft. /edit [text] opens the editor and returns a draft for review; both require an interactive terminal.")
 				fmt.Println("/copy [code] copies the latest assistant answer or its last fenced code block. /last pages the complete latest tool result.")
+				fmt.Println("/diff, /context, /status inspect the current session. /pin @path[:L1-L2], /unpin, /pins manage context references.")
+				fmt.Println("/tools [full|compact|enable NAME|list], /fork [label], /worktree <path> [branch] or /worktree <path> --new <branch].")
 				fmt.Println("Up/Down: history | Ctrl+R: search | Ctrl+J: newline | Enter: submit | Ctrl+A/E: start/end | Ctrl+W/U/K: edit line")
+				fmt.Println("During a turn, submitted text is queued at the next completed tool batch. Ctrl+C cancels the current turn and keeps its history.")
 				continue
 			}
 
@@ -349,6 +428,10 @@ func main() {
 					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
+				if err := cliRuntime.attach(loopCtx); err != nil {
+					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
+					continue
+				}
 
 				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, taskPrompt, loopCtx)
 				fmt.Println()
@@ -396,6 +479,10 @@ func main() {
 					SessionDir:        sessionDir,
 					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
+				}
+				if err := cliRuntime.attach(loopCtx); err != nil {
+					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
+					continue
 				}
 				handleRunTasksCommand(context.Background(), loopCtx)
 				fmt.Println()
@@ -474,9 +561,18 @@ func main() {
 					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
+				if err := cliRuntime.attach(loopCtx); err != nil {
+					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
+					continue
+				}
 
-				if err := activeLoop.Run(context.Background(), loopCtx); err != nil {
-					fmt.Printf("\033[31mSkill Execution Error: %v\033[0m\n\n", err)
+				loopErr, pending := runInteractiveTask(activeLoop, loopCtx, stdinReader, security, cliRuntime.controller)
+				deferredInputs = append(deferredInputs, pending...)
+				if draft := cliRuntime.controller.TakeDraft(); draft != "" {
+					nextInputDraft = draft
+				}
+				if loopErr != nil {
+					fmt.Printf("\033[31mSkill Execution Error: %v\033[0m\n\n", loopErr)
 				}
 				continue
 			}
@@ -528,6 +624,10 @@ func main() {
 					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
+				if err := cliRuntime.attach(loopCtx); err != nil {
+					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
+					continue
+				}
 
 				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, input, loopCtx)
 				fmt.Println()
@@ -572,9 +672,18 @@ func main() {
 			SessionID:         sessionID,
 			DisableEscalation: disableEscalationState,
 		}
+		if err := cliRuntime.attach(loopCtx); err != nil {
+			fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
+			continue
+		}
 
-		if err := activeLoop.Run(context.Background(), loopCtx); err != nil {
-			fmt.Printf("\033[31mLoop Execution Error: %v\033[0m\n\n", err)
+		loopErr, pending := runInteractiveTask(activeLoop, loopCtx, stdinReader, security, cliRuntime.controller)
+		deferredInputs = append(deferredInputs, pending...)
+		if draft := cliRuntime.controller.TakeDraft(); draft != "" {
+			nextInputDraft = draft
+		}
+		if loopErr != nil {
+			fmt.Printf("\033[31mLoop Execution Error: %v\033[0m\n\n", loopErr)
 		}
 	}
 }

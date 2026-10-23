@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +19,17 @@ import (
 )
 
 const escapeTimeout = 100 * time.Millisecond
+
+var (
+	errTurnFinished    = errors.New("active turn finished")
+	errTurnInterrupted = errors.New("active turn interrupted")
+)
+
+type approvalPrompt struct {
+	request  agent.ApprovalRequest
+	response chan agent.ApprovalDecision
+	cancel   context.CancelFunc
+}
 
 type editKey struct {
 	kind string
@@ -454,6 +467,15 @@ func (e *lineEditor) handleSearch(k editKey) bool {
 }
 
 func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, initial string) (string, error) {
+	input, err, _ := readInputOptions(reader, security, initial, nil, nil)
+	return input, err
+}
+
+func readInputDuringTurn(reader *bufio.Reader, security *agent.SecurityGuard, initial string, done <-chan struct{}, approvals <-chan approvalPrompt) (string, error, *approvalPrompt) {
+	return readInputOptions(reader, security, initial, done, approvals)
+}
+
+func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initial string, done <-chan struct{}, approvals <-chan approvalPrompt) (string, error, *approvalPrompt) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		line, err := reader.ReadString('\n')
@@ -462,12 +484,12 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 			if len(line) > 0 && line[len(line)-1] == '\r' {
 				line = line[:len(line)-1]
 			}
-			return line, nil
+			return line, nil, nil
 		}
 		if err == io.EOF && line != "" {
-			return line, nil
+			return line, nil, nil
 		}
-		return line, err
+		return line, err, nil
 	}
 	enableBracketedPaste()
 	defer disableBracketedPaste()
@@ -479,14 +501,17 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 			if len(line) > 0 && line[len(line)-1] == '\r' {
 				line = line[:len(line)-1]
 			}
-			return line, nil
+			return line, nil, nil
 		}
 		if e == io.EOF && line != "" {
-			return line, nil
+			return line, nil, nil
 		}
-		return line, e
+		return line, e, nil
 	}
 	defer term.Restore(fd, old)
+	if done != nil {
+		enableTerminalOutputProcessing(fd)
+	}
 	// Poll lets a lone Escape expire without a blocking lookahead read.
 	e := newLineEditor(initial)
 	dec := streamDecoder{}
@@ -514,6 +539,52 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 	}
 	prompt()
 	for {
+		if done != nil {
+			select {
+			case <-done:
+				fmt.Print("\r\n")
+				return e.value(), errTurnFinished, nil
+			default:
+			}
+		}
+		if approvals != nil {
+			select {
+			case request := <-approvals:
+				term.Restore(fd, old)
+				disableBracketedPaste()
+				fmt.Printf("\r\n\033[31mPermission requested [%s]\033[0m\nTool: %s\nDetail:\n%s\nNotice: %s\n1. Allow in this session\n2. Allow for this project\n3. Allow once\n4. Deny\nChoice [1-4] (default deny): ", request.request.Mode.String(), request.request.ToolName, request.request.Detail, request.request.SafeguardReason)
+				answer, readErr, _ := readInputOptions(reader, security, "", done, nil)
+				decision := agent.ApprovalDeny
+				if errors.Is(readErr, errTurnInterrupted) && request.cancel != nil {
+					request.cancel()
+				}
+				if readErr == nil {
+					switch strings.TrimSpace(answer) {
+					case "1":
+						decision = agent.ApprovalAllowSession
+					case "2":
+						decision = agent.ApprovalAllowProject
+					case "3":
+						decision = agent.ApprovalAllowOnce
+					}
+				}
+				request.response <- decision
+				if readErr != nil {
+					return e.value(), readErr, nil
+				}
+				old, err = term.MakeRaw(fd)
+				if err != nil {
+					return e.value(), err, nil
+				}
+				if done != nil {
+					enableTerminalOutputProcessing(fd)
+				}
+				enableBracketedPaste()
+				prompt()
+				continue
+			default:
+			}
+		}
 		changed := false
 		for {
 			k, ok := dec.next(time.Now(), e.inPaste)
@@ -535,6 +606,10 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 			if k.kind == "ctrl_c" && !e.search && time.Since(lastCtrlCTime) >= 2*time.Second {
 				fmt.Print("\r\n[Press Ctrl+C again within 2s to exit]\r\n")
 			}
+			if done != nil && k.kind == "ctrl_c" && !e.search {
+				fmt.Print("\r\nCanceling the active turn...\r\n")
+				return e.value(), errTurnInterrupted, nil
+			}
 			if e.search && k.kind == "escape" {
 				e.handle(k)
 				prompt()
@@ -555,7 +630,10 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 				enableBracketedPaste()
 				old, err = term.MakeRaw(fd)
 				if err != nil {
-					return e.value(), err
+					return e.value(), err, nil
+				}
+				if done != nil {
+					enableTerminalOutputProcessing(fd)
 				}
 				prompt()
 				continue
@@ -563,11 +641,11 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 			done, exit := e.handle(k)
 			if exit {
 				fmt.Print("\r\n")
-				return "", io.EOF
+				return "", io.EOF, nil
 			}
 			if done {
 				fmt.Print("\r\n")
-				return e.value(), nil
+				return e.value(), nil, nil
 			}
 			changed = true
 		}
@@ -584,25 +662,36 @@ func readInputWithInitial(reader *bufio.Reader, security *agent.SecurityGuard, i
 			continue
 		}
 		if perr != nil {
-			return e.value(), perr
+			return e.value(), perr, nil
 		}
 		if n == 0 {
 			continue
 		}
 		if fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-			return e.value(), io.EOF
+			return e.value(), io.EOF, nil
 		}
 		count, rerr := os.Stdin.Read(buf)
 		if count > 0 {
 			dec.feed(buf[:count])
 		}
 		if rerr != nil {
-			return e.value(), rerr
+			return e.value(), rerr, nil
 		}
 		if count == 0 {
-			return e.value(), io.EOF
+			return e.value(), io.EOF, nil
 		}
 	}
+}
+
+// MakeRaw disables output post-processing. While the model writes concurrently,
+// keep the terminal's normal newline handling so its output remains readable.
+func enableTerminalOutputProcessing(fd int) {
+	state, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
+	if err != nil {
+		return
+	}
+	state.Oflag |= unix.OPOST
+	_ = unix.IoctlSetTermios(fd, unix.TIOCSETA, state)
 }
 
 func renderEditor(e *lineEditor) string {
