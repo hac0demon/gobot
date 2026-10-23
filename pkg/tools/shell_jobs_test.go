@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func newTestShellJobs(t *testing.T) (*ShellJobTools, string) {
@@ -92,6 +94,149 @@ func TestShellJobStdinAndReadPaging(t *testing.T) {
 	if second["data"] != ":answer" {
 		t.Fatalf("bad second page: %#v", second)
 	}
+}
+
+func TestShellJobReadPagesPreserveUTF8AndByteOffsets(t *testing.T) {
+	m, root := newTestShellJobs(t)
+	started := callJob(t, m, "shell_job_start", map[string]any{"command": "printf 'aé🙂z'", "cwd": root, "background": true})
+	id := started["job_id"].(string)
+	waitJob(t, m, id)
+	offset := int64(0)
+	var got strings.Builder
+	var offsets []int64
+	for offset < 8 {
+		page := callJob(t, m, "shell_job_read", map[string]any{"job_id": id, "offset_bytes": offset, "limit_bytes": 1})
+		data := page["data"].(string)
+		if !utf8.ValidString(data) {
+			t.Fatalf("invalid UTF-8 page: %q", data)
+		}
+		pageOffset := int64(page["offset_bytes"].(float64))
+		if pageOffset < offset {
+			t.Fatalf("offset moved backwards: input=%d returned=%d", offset, pageOffset)
+		}
+		offsets = append(offsets, pageOffset)
+		got.WriteString(data)
+		next := int64(page["next_offset_bytes"].(float64))
+		if next <= offset {
+			t.Fatalf("page made no progress: %#v", page)
+		}
+		offset = next
+	}
+	if got.String() != "aé🙂z" {
+		t.Fatalf("paged output lost bytes: %q", got.String())
+	}
+	if len(offsets) != 4 || offsets[0] != 0 || offsets[1] != 1 || offsets[2] != 3 || offsets[3] != 7 {
+		t.Fatalf("unexpected byte offsets: %v", offsets)
+	}
+	insideRune := callJob(t, m, "shell_job_read", map[string]any{"job_id": id, "offset_bytes": 2, "limit_bytes": 1})
+	if insideRune["offset_bytes"].(float64) != 3 || insideRune["data"] != "🙂" {
+		t.Fatalf("continuation offset was not advanced safely: %#v", insideRune)
+	}
+}
+
+func TestShellJobWriteCancellationSerializationAndClose(t *testing.T) {
+	t.Run("canceled before write has no side effect", func(t *testing.T) {
+		m, root := newTestShellJobs(t)
+		started := callJob(t, m, "shell_job_start", map[string]any{"command": "read value; printf 'got:%s' \"$value\"", "cwd": root, "background": true})
+		id := started["job_id"].(string)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := m.ExecuteTool(ctx, "shell_job_write", mustJSON(t, map[string]any{"job_id": id, "input": "wrong\n"})); err == nil {
+			t.Fatal("accepted canceled write")
+		}
+		callJob(t, m, "shell_job_write", map[string]any{"job_id": id, "input": "right\n", "close_stdin": true})
+		waitJob(t, m, id)
+		page := callJob(t, m, "shell_job_read", map[string]any{"job_id": id, "offset_bytes": 0, "limit_bytes": 128})
+		if page["data"] != "got:right" {
+			t.Fatalf("canceled write had an effect: %#v", page)
+		}
+	})
+	t.Run("concurrent writers are serialized", func(t *testing.T) {
+		m, root := newTestShellJobs(t)
+		started := callJob(t, m, "shell_job_start", map[string]any{"command": "cat", "cwd": root, "background": true})
+		id := started["job_id"].(string)
+		inputs := []string{strings.Repeat("A", 32*1024), strings.Repeat("B", 32*1024)}
+		var wg sync.WaitGroup
+		errs := make(chan error, len(inputs))
+		for _, input := range inputs {
+			wg.Add(1)
+			go func(input string) {
+				defer wg.Done()
+				_, err := m.ExecuteTool(context.Background(), "shell_job_write", mustJSON(t, map[string]any{"job_id": id, "input": input}))
+				errs <- err
+			}(input)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		callJob(t, m, "shell_job_write", map[string]any{"job_id": id, "close_stdin": true})
+		waitJob(t, m, id)
+		page := callJob(t, m, "shell_job_read", map[string]any{"job_id": id, "offset_bytes": 0, "limit_bytes": shellJobReadLimit})
+		data := page["data"].(string)
+		wantA, wantB := strings.Repeat("A", 32*1024), strings.Repeat("B", 32*1024)
+		if data != wantA+wantB && data != wantB+wantA {
+			t.Fatal("concurrent stdin writes interleaved")
+		}
+	})
+	t.Run("blocked write is cancelable and close stays responsive", func(t *testing.T) {
+		m, root := newTestShellJobs(t)
+		started := callJob(t, m, "shell_job_start", map[string]any{"command": "sleep 30", "cwd": root, "background": true})
+		id := started["job_id"].(string)
+		payload := strings.Repeat("x", shellJobInputLimit)
+		job, err := m.lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fill without assuming a platform's pipe capacity. Leave stdin open so
+		// the tool's cancellation and concurrent Close paths can be exercised.
+		if err := job.stdin.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			if _, err := job.stdin.Write([]byte(strings.Repeat("x", 1024))); err != nil {
+				break
+			}
+		}
+		if err := job.stdin.SetWriteDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		blocked, err := m.ExecuteTool(ctx, "shell_job_write", mustJSON(t, map[string]any{"job_id": id, "input": payload}))
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("canceled write must fail the tool call: %v", err)
+		}
+		var blockedResult map[string]any
+		_ = json.Unmarshal([]byte(blocked), &blockedResult)
+		if blockedResult["write_error"] == nil || blockedResult["written_bytes"].(float64) != 0 {
+			t.Fatalf("blocked write result: %s", blocked)
+		}
+		writeDone := make(chan struct{})
+		go func() {
+			defer close(writeDone)
+			_, _ = m.ExecuteTool(context.Background(), "shell_job_write", mustJSON(t, map[string]any{"job_id": id, "input": payload}))
+		}()
+		time.Sleep(25 * time.Millisecond)
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- m.Close() }()
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("manager close blocked behind stdin write")
+		}
+		select {
+		case <-writeDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stdin write did not unblock after close")
+		}
+	})
 }
 
 func TestShellJobLargeOutputIsCappedAndReadBounded(t *testing.T) {

@@ -16,27 +16,31 @@ import (
 )
 
 const (
-	shellJobLogLimit  = int64(16 << 20)
-	shellJobReadLimit = 64 << 10
+	shellJobLogLimit     = int64(16 << 20)
+	shellJobReadLimit    = 64 << 10
+	shellJobInputLimit   = 64 << 10
+	shellJobWriteTimeout = 5 * time.Second
 )
 
 type shellJob struct {
-	id         string
-	command    string
-	cwd        string
-	logPath    string
-	stdin      io.WriteCloser
-	process    *os.Process
-	startedAt  time.Time
-	finishedAt time.Time
-	exitCode   *int
-	status     string
-	done       chan struct{}
-	captureErr string
-	logBytes   int64
-	totalBytes int64
-	truncated  bool
-	mu         sync.Mutex
+	id          string
+	command     string
+	cwd         string
+	logPath     string
+	stdin       *os.File
+	stdinGate   chan struct{}
+	stdinClosed bool
+	process     *os.Process
+	startedAt   time.Time
+	finishedAt  time.Time
+	exitCode    *int
+	status      string
+	done        chan struct{}
+	captureErr  string
+	logBytes    int64
+	totalBytes  int64
+	truncated   bool
+	mu          sync.Mutex
 }
 
 // ShellJobTools manages subprocesses scoped to one session. Logs are capped
@@ -81,7 +85,7 @@ func (t *ShellJobTools) Definitions() []ToolDefinition {
 		jobDefinition("shell_job_start", "Start a shell command in the session workspace. Background jobs survive request cancellation and stop when the session manager closes.", `{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":0},"background":{"type":"boolean"}},"required":["command","cwd"]}`),
 		jobDefinition("shell_job_poll", "Check job status and exit code.", `{"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"]}`),
 		jobDefinition("shell_job_read", "Read a bounded byte range of a job log.", `{"type":"object","properties":{"job_id":{"type":"string"},"offset_bytes":{"type":"integer","minimum":0},"limit_bytes":{"type":"integer","minimum":1}},"required":["job_id"]}`),
-		jobDefinition("shell_job_write", "Write text to a running job's standard input.", `{"type":"object","properties":{"job_id":{"type":"string"},"input":{"type":"string"},"close_stdin":{"type":"boolean"}},"required":["job_id"]}`),
+		jobDefinition("shell_job_write", "Write up to 64 KiB to a running job's standard input. Writes have a five second timeout and can be canceled.", `{"type":"object","properties":{"job_id":{"type":"string"},"input":{"type":"string","maxLength":65536},"close_stdin":{"type":"boolean"}},"required":["job_id"]}`),
 		jobDefinition("shell_job_stop", "Stop a job and its process group.", `{"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"]}`),
 		jobDefinition("shell_job_list", "List jobs in this session.", `{"type":"object","properties":{}}`),
 	}
@@ -110,7 +114,7 @@ func (t *ShellJobTools) ExecuteTool(ctx context.Context, name string, raw json.R
 	case "shell_job_read":
 		return t.read(raw)
 	case "shell_job_write":
-		return t.write(raw)
+		return t.write(ctx, raw)
 	case "shell_job_stop":
 		return t.stop(raw)
 	case "shell_job_list":
@@ -160,16 +164,18 @@ func (t *ShellJobTools) start(ctx context.Context, raw json.RawMessage) (string,
 	}
 	cmd := exec.Command("/bin/sh", "-lc", args.Command)
 	cmd.Dir = cwd
-	stdin, err := cmd.StdinPipe()
+	stdinReader, stdinWriter, err := os.Pipe()
 	if err != nil {
 		_ = logFile.Close()
 		t.mu.Unlock()
 		return "", err
 	}
+	cmd.Stdin = stdinReader
 	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		_ = logFile.Close()
-		_ = stdin.Close()
+		_ = stdinReader.Close()
+		_ = stdinWriter.Close()
 		t.mu.Unlock()
 		return "", err
 	}
@@ -178,7 +184,8 @@ func (t *ShellJobTools) start(ctx context.Context, raw json.RawMessage) (string,
 	configureProcessGroup(cmd)
 	if err := ctx.Err(); err != nil {
 		_ = logFile.Close()
-		_ = stdin.Close()
+		_ = stdinReader.Close()
+		_ = stdinWriter.Close()
 		_ = stdout.Close()
 		_ = stdoutWriter.Close()
 		t.mu.Unlock()
@@ -186,14 +193,16 @@ func (t *ShellJobTools) start(ctx context.Context, raw json.RawMessage) (string,
 	}
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		_ = stdin.Close()
+		_ = stdinReader.Close()
+		_ = stdinWriter.Close()
 		_ = stdout.Close()
 		_ = stdoutWriter.Close()
 		t.mu.Unlock()
 		return "", fmt.Errorf("start command: %w", err)
 	}
+	_ = stdinReader.Close()
 	_ = stdoutWriter.Close()
-	job := &shellJob{id: id, command: args.Command, cwd: cwd, logPath: logPath, stdin: stdin, process: cmd.Process, startedAt: time.Now(), status: "running", done: make(chan struct{})}
+	job := &shellJob{id: id, command: args.Command, cwd: cwd, logPath: logPath, stdin: stdinWriter, stdinGate: make(chan struct{}, 1), process: cmd.Process, startedAt: time.Now(), status: "running", done: make(chan struct{})}
 	t.jobs[id] = job
 	t.mu.Unlock()
 	captureDone := make(chan error, 1)
@@ -317,6 +326,7 @@ func (t *ShellJobTools) wait(job *shellJob, cmd *exec.Cmd, captureDone <-chan er
 	captureErr := <-captureDone
 	_ = job.stdin.Close()
 	job.mu.Lock()
+	job.stdinClosed = true
 	job.finishedAt = time.Now()
 	if err == nil && captureErr == nil && groupErr == nil {
 		code := 0
@@ -401,25 +411,48 @@ func (t *ShellJobTools) read(raw json.RawMessage) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	j.mu.Lock()
+	available := j.logBytes
+	totalBytes, truncated := j.totalBytes, j.truncated
+	j.mu.Unlock()
+	if a.Offset > available {
+		return "", fmt.Errorf("offset_bytes exceeds available log bytes")
+	}
 	f, e := os.Open(j.logPath)
 	if e != nil {
 		return "", e
 	}
 	defer f.Close()
-	buf := make([]byte, a.Limit)
+	readLimit := a.Limit + 4
+	remaining := available - a.Offset
+	if remaining < int64(readLimit) {
+		readLimit = int(remaining)
+	}
+	buf := make([]byte, readLimit)
 	n, e := f.ReadAt(buf, a.Offset)
 	if e != nil && e != io.EOF {
 		return "", e
 	}
-	j.mu.Lock()
-	end := a.Offset + int64(n)
-	meta := map[string]any{"job_id": j.id, "offset_bytes": a.Offset, "next_offset_bytes": end, "log_bytes": j.logBytes, "total_bytes": j.totalBytes, "log_truncated": j.truncated, "data": string(buf[:n])}
-	j.mu.Unlock()
+	data := buf[:n]
+	pageOffset := a.Offset
+	if pageOffset > 0 {
+		before := len(data)
+		data = dropUTF8ContinuationPrefix(data)
+		pageOffset += int64(before - len(data))
+	}
+	page, consumed := boundedArtifactPage(data, a.Limit)
+	meta := map[string]any{"job_id": j.id, "offset_bytes": pageOffset, "next_offset_bytes": pageOffset + int64(consumed), "log_bytes": available, "total_bytes": totalBytes, "log_truncated": truncated, "data": page}
 	b, _ := json.Marshal(meta)
 	return string(b), nil
 }
 
-func (t *ShellJobTools) write(raw json.RawMessage) (string, error) {
+func (t *ShellJobTools) write(ctx context.Context, raw json.RawMessage) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("stdin write canceled before starting: %w", err)
+	}
 	var a struct {
 		ID    string `json:"job_id"`
 		Input string `json:"input"`
@@ -428,26 +461,82 @@ func (t *ShellJobTools) write(raw json.RawMessage) (string, error) {
 	if e := json.Unmarshal(raw, &a); e != nil {
 		return "", e
 	}
+	if len(a.Input) > shellJobInputLimit {
+		return "", fmt.Errorf("stdin input exceeds %d bytes", shellJobInputLimit)
+	}
 	j, e := t.lookup(a.ID)
 	if e != nil {
 		return "", e
 	}
+	select {
+	case j.stdinGate <- struct{}{}:
+		defer func() { <-j.stdinGate }()
+	case <-ctx.Done():
+		return "", fmt.Errorf("stdin write canceled while waiting for another write: %w", ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("stdin write canceled before starting: %w", err)
+	}
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	if j.status != "running" {
+		j.mu.Unlock()
 		return "", errors.New("job is not running")
 	}
+	if j.stdinClosed {
+		j.mu.Unlock()
+		return "", errors.New("job stdin is closed")
+	}
+	stdin := j.stdin
+	j.mu.Unlock()
+
+	deadline := time.Now().Add(shellJobWriteTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := stdin.SetWriteDeadline(deadline); err != nil {
+		return "", fmt.Errorf("set stdin write deadline: %w", err)
+	}
+	watchStop := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			_ = stdin.SetWriteDeadline(time.Now())
+		case <-watchStop:
+		}
+	}()
+	written, writeErr := 0, error(nil)
 	if a.Input != "" {
-		if _, e := io.WriteString(j.stdin, a.Input); e != nil {
-			return "", e
-		}
+		written, writeErr = stdin.Write([]byte(a.Input))
 	}
-	if a.Close {
-		if e := j.stdin.Close(); e != nil {
-			return "", e
-		}
+	close(watchStop)
+	<-watchDone
+	resetErr := stdin.SetWriteDeadline(time.Time{})
+	closeStdin := a.Close || writeErr != nil && written > 0
+	var closeErr error
+	if closeStdin {
+		closeErr = stdin.Close()
 	}
-	return t.jobJSONUnlocked(j), nil
+	j.mu.Lock()
+	if closeStdin {
+		j.stdinClosed = true
+	}
+	status := j.status
+	stdinClosed := j.stdinClosed
+	j.mu.Unlock()
+	writeErr = errors.Join(writeErr, resetErr, closeErr)
+	if writeErr != nil && ctx.Err() != nil {
+		writeErr = errors.Join(writeErr, ctx.Err())
+	} else if ctxDeadline, ok := ctx.Deadline(); writeErr != nil && ok && !time.Now().Before(ctxDeadline) {
+		writeErr = errors.Join(writeErr, context.DeadlineExceeded)
+	}
+	result := map[string]any{"job_id": j.id, "status": status, "input_bytes": len(a.Input), "written_bytes": written, "stdin_closed": stdinClosed}
+	if writeErr != nil {
+		result["write_error"] = writeErr.Error()
+	}
+	b, _ := json.Marshal(result)
+	return string(b), writeErr
 }
 
 func (t *ShellJobTools) jobJSONUnlocked(j *shellJob) string {
