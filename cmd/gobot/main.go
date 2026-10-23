@@ -213,7 +213,7 @@ func main() {
 		fromDeferred := false
 		if len(deferredInputs) > 0 {
 			input, deferredInputs, nextInputDraft, fromDeferred = popDeferredInput(deferredInputs, nextInputDraft)
-			fmt.Printf("\033[1m%s > \033[0m%s\n", security.GetMode().Emoji(), input)
+			fmt.Printf("%s\n", input)
 		} else {
 			input, err = readInputWithInitial(stdinReader, security, nextInputDraft)
 			nextInputDraft = ""

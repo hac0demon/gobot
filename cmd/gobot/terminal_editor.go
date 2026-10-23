@@ -603,7 +603,7 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 			if k.kind == "unknown" || k.kind == "control" {
 				continue
 			}
-			if k.kind == "ctrl_c" && !e.search && time.Since(lastCtrlCTime) >= 2*time.Second {
+			if done == nil && k.kind == "ctrl_c" && !e.search && time.Since(lastCtrlCTime) >= 2*time.Second {
 				fmt.Print("\r\n[Press Ctrl+C again within 2s to exit]\r\n")
 			}
 			if done != nil && k.kind == "ctrl_c" && !e.search {
