@@ -202,13 +202,18 @@ Hello world!`
 	}
 }
 
-func TestRepairToolCallArguments(t *testing.T) {
-	rawHallucinated := `{"filepaths": "single/file/path.go"}`
-	repaired := RepairToolCallArguments(rawHallucinated)
+func TestCleanModelResponseContentPreservesCodeAndThinkExamples(t *testing.T) {
+	input := "Example <think>literal</think>\n```text\n<|channel|>thought\nkeep this code\n<|channel|>\n```"
+	if got := CleanModelResponseContent(input); got != input {
+		t.Fatalf("code or literal tags were changed: %q", got)
+	}
+}
 
-	expected := `{"filepaths": ["single/file/path.go"]}`
-	if repaired != expected {
-		t.Errorf("expected '%s', got '%s'", expected, repaired)
+func TestRepairToolCallArgumentsPreservesCanonicalAndMalformedInput(t *testing.T) {
+	for _, input := range []string{` {"filepaths": "single/file/path.go"} `, `{"command":`} {
+		if got := RepairToolCallArguments(input); got != input {
+			t.Errorf("arguments changed from %q to %q", input, got)
+		}
 	}
 }
 

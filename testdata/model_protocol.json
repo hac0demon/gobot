@@ -1,0 +1,77 @@
+[
+  {
+    "name": "gemma_nested_multiline_and_multiple_calls",
+    "family": "gemma4",
+    "input": "before <|tool_call>call:write_file{path:<|\"|>main.go<|\"|>, count:2, enabled:true, absent:null, tags:[<|\"|>a<|\"|>, 3], meta:{<|\"|>brace{key}<|\"|>:{ok:false}}, content:<|\"|>func main() {\n  println(\"brace } and { literal\")\n}<|\"|>, note:<|\"|><think>literal</think> `<|tool_call>example`<|\"|>}<tool_call|><|tool_call>call:read_file{path:<|\"|>README.md<|\"|>}<tool_call|> after",
+    "expected_content": "before  after",
+    "expected_reasoning": "",
+    "expected_calls": [
+      {"name": "write_file", "arguments": {"path": "main.go", "count": 2, "enabled": true, "absent": null, "tags": ["a", 3], "meta": {"brace{key}": {"ok": false}}, "content": "func main() {\n  println(\"brace } and { literal\")\n}", "note": "<think>literal</think> `<|tool_call>example`"}},
+      {"name": "read_file", "arguments": {"path": "README.md"}}
+    ],
+    "expected_errors": false
+  },
+  {
+    "name": "mellum_hermes_nested",
+    "family": "mellum",
+    "input": "before <tool_call>{\"name\":\"lookup\",\"arguments\":{\"query\":\"two words\",\"limit\":3,\"meta\":{\"items\":[null,-2.5]},\"literal\":\"</tool_call> <think>safe</think>\"}}</tool_call> after",
+    "expected_content": "before  after",
+    "expected_reasoning": "",
+    "expected_calls": [{"name": "lookup", "arguments": {"query": "two words", "limit": 3, "meta": {"items": [null, -2.5]}, "literal": "</tool_call> <think>safe</think>"}}],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma_thought_and_protocol_example",
+    "family": "gemma4",
+    "input": "<|channel>thought\nExample: <|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n<channel|>answer",
+    "expected_content": "answer",
+    "expected_reasoning": "Example: <|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma_truncated_arguments",
+    "family": "gemma4",
+    "input": "<|tool_call>call:write_file{path:<|\"|>x<|\"|>, content:<|\"|>unfinished",
+    "expected_content": "<|tool_call>call:write_file{path:<|\"|>x<|\"|>, content:<|\"|>unfinished",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": true
+  },
+  {
+    "name": "gemma_missing_terminator",
+    "family": "gemma4",
+    "input": "<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}",
+    "expected_content": "<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": true
+  },
+  {
+    "name": "gemma_fenced_example",
+    "family": "gemma4",
+    "input": "```text\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n```",
+    "expected_content": "```text\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n```",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "bare_json_is_text",
+    "family": "generic",
+    "input": "{\"command\":\"echo unsafe\"}",
+    "expected_content": "{\"command\":\"echo unsafe\"}",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "prose_shell_example_is_text",
+    "family": "mellum",
+    "input": "Run this example: ```bash\necho unsafe\n```",
+    "expected_content": "Run this example: ```bash\necho unsafe\n```",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  }
+]

@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gobot/pkg/config"
 	"gobot/pkg/types"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -70,7 +72,7 @@ type ApiV1ModelsResponse struct {
 
 type OutboundFunctionCall struct {
 	Name      string `json:"name"`
-	Arguments any    `json:"arguments"`
+	Arguments string `json:"arguments"`
 }
 
 type OutboundToolCall struct {
@@ -80,18 +82,25 @@ type OutboundToolCall struct {
 }
 
 type OutboundMessage struct {
-	Role       string             `json:"role"`
-	Name       string             `json:"name,omitempty"`
-	Content    string             `json:"content"`
-	ToolCallID string             `json:"tool_call_id,omitempty"`
-	ToolCalls  []OutboundToolCall `json:"tool_calls,omitempty"`
+	Role             string             `json:"role"`
+	Name             string             `json:"name,omitempty"`
+	Content          string             `json:"content"`
+	ReasoningContent string             `json:"reasoning_content,omitempty"`
+	ToolCallID       string             `json:"tool_call_id,omitempty"`
+	ToolCalls        []OutboundToolCall `json:"tool_calls,omitempty"`
 }
 
 type OutboundChatRequest struct {
 	Model       string            `json:"model"`
 	Messages    []OutboundMessage `json:"messages"`
+	SessionID   string            `json:"session_id,omitempty"`
+	UserID      string            `json:"user_id,omitempty"`
+	RequestID   string            `json:"request_id,omitempty"`
 	MaxTokens   int               `json:"max_tokens,omitempty"`
-	Temperature float64           `json:"temperature,omitempty"`
+	Temperature float64           `json:"temperature"`
+	TopP        *float64          `json:"top_p,omitempty"`
+	TopK        *int              `json:"top_k,omitempty"`
+	Thinking    *bool             `json:"thinking,omitempty"`
 	Tools       any               `json:"tools,omitempty"`
 }
 
@@ -187,24 +196,26 @@ func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient 
 }
 
 func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
+	thinking := req.Thinking
+	profile := config.ProfileForModel(req.Model)
+	if thinking == nil && profile.SupportsThinking {
+		defaultThinking := profile.ThinkingDefault
+		thinking = &defaultThinking
+	}
 	outboundMsgs := make([]OutboundMessage, len(req.Messages))
 
 	for i, msg := range req.Messages {
 		outMsg := OutboundMessage{
-			Role:       msg.Role,
-			Name:       msg.Name,
-			Content:    msg.Content,
-			ToolCallID: msg.ToolCallID,
+			Role:             msg.Role,
+			Name:             msg.Name,
+			Content:          msg.Content,
+			ReasoningContent: msg.ReasoningContent,
+			ToolCallID:       msg.ToolCallID,
 		}
 
 		if len(msg.ToolCalls) > 0 {
 			outMsg.ToolCalls = make([]OutboundToolCall, len(msg.ToolCalls))
 			for j, tc := range msg.ToolCalls {
-				var parsedArgs map[string]any
-				if err := json.Unmarshal([]byte(tc.Function.Arguments), &parsedArgs); err != nil {
-					parsedArgs = map[string]any{}
-				}
-
 				toolType := tc.Type
 				if toolType == "" {
 					toolType = "function"
@@ -215,7 +226,7 @@ func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 					Type: toolType,
 					Function: OutboundFunctionCall{
 						Name:      tc.Function.Name,
-						Arguments: parsedArgs,
+						Arguments: tc.Function.Arguments,
 					},
 				}
 			}
@@ -226,8 +237,14 @@ func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 	return OutboundChatRequest{
 		Model:       req.Model,
 		Messages:    outboundMsgs,
+		SessionID:   req.SessionID,
+		UserID:      req.UserID,
+		RequestID:   req.RequestID,
 		MaxTokens:   req.MaxTokens,
 		Temperature: req.Temperature,
+		TopP:        req.TopP,
+		TopK:        req.TopK,
+		Thinking:    thinking,
 		Tools:       req.Tools,
 	}
 }
@@ -260,23 +277,55 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 		}
 		reqHttp.Header.Set("Content-Type", "application/json")
 
-		resp, err := c.HTTPClient.Do(reqHttp)
-		if err == nil && resp.StatusCode < 500 {
-			defer resp.Body.Close()
+		client := c.HTTPClient
+		if client == nil {
+			client = http.DefaultClient
+		}
+		resp, err := client.Do(reqHttp)
+		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			var chatResp types.ChatResponse
-			if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
-				return nil, fmt.Errorf("failed to decode response: %v", err)
+			decodeErr := json.NewDecoder(resp.Body).Decode(&chatResp)
+			resp.Body.Close()
+			if decodeErr != nil {
+				return nil, fmt.Errorf("failed to decode response: %w", decodeErr)
+			}
+			if len(chatResp.Choices) == 0 {
+				return nil, fmt.Errorf("LLM response contained no choices")
 			}
 			for i := range chatResp.Choices {
-				chatResp.Choices[i].Message.Content = CleanModelResponseContent(chatResp.Choices[i].Message.Content)
+				message := &chatResp.Choices[i].Message
+				extractedCalls, cleaned := GetToolAdapter(req.Model).ParseToolCalls(message.Content)
+				if len(extractedCalls) > 0 {
+					if len(message.ToolCalls) == 0 {
+						message.ToolCalls = extractedCalls
+					}
+					message.Content = cleaned
+				}
+				display, reasoning := ExtractModelReasoningContent(message.Content)
+				message.Content = display
+				if reasoning != "" {
+					if message.ReasoningContent == "" {
+						message.ReasoningContent = reasoning
+					} else {
+						message.ReasoningContent = reasoning + "\n" + message.ReasoningContent
+					}
+				}
 			}
 			return &chatResp, nil
 		}
 
 		lastErr = err
 		if resp != nil {
-			lastErr = fmt.Errorf("server returned status %d", resp.StatusCode)
+			status := resp.StatusCode
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
+			lastErr = fmt.Errorf("LLM server returned HTTP %d: %s", status, strings.TrimSpace(string(body)))
+			if status >= 400 && status < 500 && status != http.StatusTooManyRequests {
+				return nil, lastErr
+			}
+		}
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 
 		if i < maxRetries-1 {
@@ -301,10 +350,9 @@ func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMs
 		prewarmMutex.Unlock()
 		return
 	}
-	prewarmedModels[modelID] = true
 	prewarmMutex.Unlock()
 
-	fmt.Printf("\033[35m🔥 Pre-warming KV prefix cache for [%s]...\033[0m\n", modelID)
+	fmt.Printf("\033[35m🔥 Warming model [%s]...\033[0m\n", modelID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -322,8 +370,14 @@ func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMs
 
 	_, err := llmClient.CallLLM(ctx, reqPayload)
 	if err == nil {
-		fmt.Printf("\033[32m✔ KV Cache pre-warmed for [%s]\033[0m\n\n", modelID)
+		prewarmMutex.Lock()
+		prewarmedModels[modelID] = true
+		prewarmMutex.Unlock()
+		fmt.Printf("\033[32m✔ Model warmup completed for [%s]\033[0m\n\n", modelID)
 	} else {
+		prewarmMutex.Lock()
+		delete(prewarmedModels, modelID)
+		prewarmMutex.Unlock()
 		fmt.Printf("\033[33m⚠️ Pre-warm ping skipped: %v\033[0m\n\n", err)
 	}
 }
@@ -337,50 +391,7 @@ func GetToolCallSignature(toolCalls []types.ToolCall) string {
 }
 
 func RepairToolCallArguments(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "{}" {
-		return "{}"
-	}
-
-	raw = strings.ReplaceAll(raw, `<|"|>,content:<|"|>`, `","content":"`)
-	raw = strings.ReplaceAll(raw, `<|"|>`, `"`)
-	raw = regexp.MustCompile(`<\|?tool_call\|?>`).ReplaceAllString(raw, "")
-	raw = strings.TrimSpace(raw)
-
-	reSinglePath := regexp.MustCompile(`"filepaths"\s*:\s*"([^"]+)"`)
-	raw = reSinglePath.ReplaceAllString(raw, `"filepaths": ["$1"]`)
-
-	var testObj map[string]interface{}
-	if json.Unmarshal([]byte(raw), &testObj) == nil {
-		return raw
-	}
-
-	unquotedKeyRe := regexp.MustCompile(`([{,]\s*)([a-zA-Z0-9_]+)\s*:`)
-	raw = unquotedKeyRe.ReplaceAllString(raw, `$1"$2":`)
-
-	if json.Unmarshal([]byte(raw), &testObj) == nil {
-		return raw
-	}
-
-	var sbEscapes strings.Builder
-	runes := []rune(raw)
-	n := len(runes)
-	for i := 0; i < n; i++ {
-		if runes[i] == '\\' && i+1 < n {
-			next := runes[i+1]
-			if next == '"' || next == '\\' || next == '/' || next == 'b' || next == 'f' || next == 'n' || next == 'r' || next == 't' || next == 'u' {
-				sbEscapes.WriteRune('\\')
-				sbEscapes.WriteRune(next)
-				i++
-			} else {
-				sbEscapes.WriteString(`\\`)
-			}
-		} else {
-			sbEscapes.WriteRune(runes[i])
-		}
-	}
-
-	return sbEscapes.String()
+	return raw
 }
 
 // DeduplicateContextAttachments prevents context bloat by ensuring auto-attached files
@@ -895,12 +906,38 @@ func CleanModelResponseContent(content string) string {
 	if content == "" {
 		return ""
 	}
-	// Scrub channel thought blocks completely including body up to closing channel tag or end of string
-	content = regexp.MustCompile(`(?s)<\|?channel\|?>?thought.*?(?:<\|?channel\|?>|$)`).ReplaceAllString(content, "")
-	content = regexp.MustCompile(`(?s)<\|?channel\|?>`).ReplaceAllString(content, "")
-	content = regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(content, "")
-	content = regexp.MustCompile(`(?m)^\s*thought\s*\n?`).ReplaceAllString(content, "")
-	return strings.TrimSpace(content)
+	// Strip only explicit reasoning channel blocks, while leaving fenced code and
+	// literal <think> examples untouched. Structured reasoning_content is kept on
+	// the Message and never merged into the display content.
+	var out strings.Builder
+	codeFence := false
+	for i := 0; i < len(content); {
+		if strings.HasPrefix(content[i:], "```") {
+			codeFence = !codeFence
+			out.WriteString("```")
+			i += 3
+			continue
+		}
+		if !codeFence && (strings.HasPrefix(content[i:], "<|channel|>thought") || strings.HasPrefix(content[i:], "<|channel>thought")) {
+			markerLen := len("<|channel|>thought")
+			if strings.HasPrefix(content[i:], "<|channel>thought") {
+				markerLen = len("<|channel>thought")
+			}
+			end := strings.Index(content[i+markerLen:], "<|channel|>")
+			closeLen := len("<|channel|>")
+			if end < 0 {
+				end = strings.Index(content[i+markerLen:], "<channel|>")
+				closeLen = len("<channel|>")
+			}
+			if end >= 0 {
+				i += markerLen + end + closeLen
+				continue
+			}
+		}
+		out.WriteByte(content[i])
+		i++
+	}
+	return strings.TrimSpace(out.String())
 }
 
 func FormatSessionResumePreview(messages []types.Message, showLastN int) string {

@@ -10,11 +10,12 @@ import (
 
 // Message represents a single turn in the LLM conversation history
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	Name       string     `json:"name,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role             string     `json:"role"`
+	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	Name             string     `json:"name,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
 }
 
 // ToolCall represents a model-requested tool invocation
@@ -34,9 +35,15 @@ type ToolCallFunction struct {
 type ChatRequest struct {
 	Model       string      `json:"model"`
 	Messages    []Message   `json:"messages"`
+	SessionID   string      `json:"session_id,omitempty"`
+	UserID      string      `json:"user_id,omitempty"`
+	RequestID   string      `json:"request_id,omitempty"`
 	Tools       interface{} `json:"tools,omitempty"`
 	Temperature float64     `json:"temperature"`
 	MaxTokens   int         `json:"max_tokens,omitempty"`
+	TopP        *float64    `json:"top_p,omitempty"`
+	TopK        *int        `json:"top_k,omitempty"`
+	Thinking    *bool       `json:"thinking,omitempty"`
 }
 
 type ChatChoice struct {
@@ -47,7 +54,44 @@ type ChatChoice struct {
 
 // ChatResponse represents the response from the LLM completion endpoint
 type ChatResponse struct {
-	Choices []ChatChoice `json:"choices"`
+	ID                string       `json:"id,omitempty"`
+	Object            string       `json:"object,omitempty"`
+	Created           int64        `json:"created,omitempty"`
+	Model             string       `json:"model,omitempty"`
+	Choices           []ChatChoice `json:"choices"`
+	Usage             *Usage       `json:"usage,omitempty"`
+	Timings           *Timings     `json:"timings,omitempty"`
+	PromptCache       *PromptCache `json:"prompt_cache,omitempty"`
+	SystemFingerprint string       `json:"system_fingerprint,omitempty"`
+}
+
+type Usage struct {
+	PromptTokens            int           `json:"prompt_tokens,omitempty"`
+	CompletionTokens        int           `json:"completion_tokens,omitempty"`
+	TotalTokens             int           `json:"total_tokens,omitempty"`
+	PromptTokensDetails     *TokenDetails `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *TokenDetails `json:"completion_tokens_details,omitempty"`
+}
+
+type TokenDetails struct {
+	CachedTokens    int `json:"cached_tokens,omitempty"`
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+}
+
+type Timings struct {
+	PromptN            int     `json:"prompt_n,omitempty"`
+	PredictedN         int     `json:"predicted_n,omitempty"`
+	CacheN             int     `json:"cache_n,omitempty"`
+	CacheReuse         int     `json:"cache_reuse,omitempty"`
+	PromptPerSecond    float64 `json:"prompt_per_second,omitempty"`
+	PredictedPerSecond float64 `json:"predicted_per_second,omitempty"`
+	PromptMs           float64 `json:"prompt_ms,omitempty"`
+	PredictedMs        float64 `json:"predicted_ms,omitempty"`
+}
+
+type PromptCache struct {
+	CachedTokens int  `json:"cached_tokens,omitempty"`
+	CacheHit     bool `json:"cache_hit,omitempty"`
 }
 
 type LLMClient interface {

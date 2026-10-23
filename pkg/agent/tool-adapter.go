@@ -1,12 +1,12 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"gobot/pkg/config"
 	"gobot/pkg/types"
 )
 
@@ -19,14 +19,15 @@ type ToolAdapter interface {
 
 // GetToolAdapter is the factory that returns the correct adapter for the active model
 func GetToolAdapter(modelID string) ToolAdapter {
-	modelIDLower := strings.ToLower(modelID)
-
-	if strings.Contains(modelIDLower, "gemma") {
+	profile := config.ProfileForModel(modelID)
+	switch profile.ToolProtocol {
+	case "gemma":
 		return &GemmaAdapter{}
-	} else if strings.Contains(modelIDLower, "oss") || strings.Contains(modelIDLower, "gpt-oss") {
+	case "hermes":
+		return &HermesAdapter{}
+	case "oss":
 		return &Oss20bAdapter{}
 	}
-
 	return &OpenAIAdapter{}
 }
 
@@ -43,43 +44,9 @@ func (a *OpenAIAdapter) SystemPromptInstructions() string {
 }
 
 func (a *OpenAIAdapter) ParseToolCalls(content string) ([]types.ToolCall, string) {
-	var calls []types.ToolCall
-
-	// 1. Extreme Fallback: Greedy JSON Extraction
-	start := strings.Index(content, "{")
-	end := strings.LastIndex(content, "}")
-
-	if start != -1 && end != -1 && end > start {
-		rawJson := content[start : end+1]
-		rawJson = strings.ReplaceAll(rawJson, "\u00a0", " ")
-		rawJson = strings.ReplaceAll(rawJson, "“", "\"")
-		rawJson = strings.ReplaceAll(rawJson, "”", "\"")
-
-		toolName := ""
-		if regexp.MustCompile(`(?i)"pattern"\s*:`).MatchString(rawJson) && regexp.MustCompile(`(?i)"replacement"\s*:`).MatchString(rawJson) {
-			toolName = "modify_file_regex"
-		} else if regexp.MustCompile(`(?i)"action"\s*:`).MatchString(rawJson) && regexp.MustCompile(`(?i)"filepath"\s*:`).MatchString(rawJson) {
-			toolName = "code_editor"
-		} else if regexp.MustCompile(`(?i)"command"\s*:`).MatchString(rawJson) {
-			toolName = "run_terminal_command"
-		} else if regexp.MustCompile(`(?i)"files"\s*:`).MatchString(rawJson) {
-			toolName = "batch_write_files"
-		} else if regexp.MustCompile(`(?i)"query"\s*:`).MatchString(rawJson) {
-			toolName = "search_grep"
-		}
-
-		if toolName != "" {
-			rawJson = RepairToolCallArguments(rawJson)
-			calls = append(calls, types.ToolCall{
-				ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
-				Type:     "function",
-				Function: types.ToolCallFunction{Name: toolName, Arguments: rawJson},
-			})
-			return calls, "" // Erase content if JSON was found
-		}
-	}
-
-	return catchNakedBash(content)
+	// Structured calls arrive through the API's tool_calls field. Text content,
+	// including JSON examples and shell snippets, never becomes executable.
+	return nil, content
 }
 
 func (a *OpenAIAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
@@ -95,55 +62,33 @@ type GemmaAdapter struct{}
 func (a *GemmaAdapter) SystemPromptInstructions() string {
 	return `### Tool Calling Format (Gemma Native)
 - ALWAYS use your native Gemma tool calling format.
-- Format: <|tool_call|>call:tool_name{key:<|"|>value<|"|>}
-- Example: <|tool_call|>call:code_editor{action:<|"|>write<|"|>,filepath:<|"|>main.go<|"|>,content:<|"|>package main<|"|>}
+- Format: <|tool_call>call:tool_name{key:<|"|>string<|"|>, count:2, enabled:true, items:[...], options:{...}}<tool_call|>
+- String values use <|"|> delimiters. Arrays, objects, numbers, booleans, and null use JSON-like literals.
 - NEVER use markdown JSON blocks (` + "```" + `json) for tool calls.
 - Use <|"|> to wrap all string values. DO NOT use standard quotes or backticks.`
 }
 
 func (a *GemmaAdapter) ParseToolCalls(content string) ([]types.ToolCall, string) {
-	var calls []types.ToolCall
-
-	// Match <|tool_call|>call:tool_name{...}
-	re := regexp.MustCompile(`(?s)<\|tool_call\|?>call:([a-zA-Z0-9_]+)\{(.*?)\}(?:<\|tool_call\|?>)?`)
-	matches := re.FindAllStringSubmatch(content, -1)
-
-	if len(matches) == 0 {
-		// If Gemma hallucinated JSON instead of native format, gracefully fallback to OpenAI parser
-		fallback := &OpenAIAdapter{}
-		return fallback.ParseToolCalls(content)
-	}
-
-	for _, match := range matches {
-		toolName := match[1]
-		rawArgs := match[2]
-
-		// Extract key:<|"|>value<|"|> or key:`value`
-		argsMap := make(map[string]string)
-		argRe := regexp.MustCompile(`(?s)([a-zA-Z0-9_]+):\s*(?:<\|"\|>|` + "`" + `)(.*?)(?:<\|"\|>|` + "`" + `)`)
-		argMatches := argRe.FindAllStringSubmatch(rawArgs, -1)
-
-		for _, argMatch := range argMatches {
-			argsMap[argMatch[1]] = argMatch[2]
-		}
-
-		// Convert to standard JSON for the internal tool executors
-		jsonBytes, _ := json.Marshal(argsMap)
-
-		calls = append(calls, types.ToolCall{
-			ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
-			Type:     "function",
-			Function: types.ToolCallFunction{Name: toolName, Arguments: string(jsonBytes)},
-		})
-	}
-
-	// DO NOT erase the native tool call string from content.
-	// Keep it so the model remembers its history.
-	return calls, strings.TrimSpace(content)
+	return ParseGemmaToolCalls(content)
 }
 
 func (a *GemmaAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
-	return convertToolMessagesToUser(messages)
+	return messages
+}
+
+// HermesAdapter handles Mellum's explicitly tagged JSON tool call protocol.
+type HermesAdapter struct{}
+
+func (a *HermesAdapter) SystemPromptInstructions() string {
+	return `### Tool Calling Format (Mellum / Hermes)
+- Invoke tools only with <tool_call>{"name":"tool_name","arguments":{"key":"value"}}</tool_call>.
+- Keep reasoning in the separate reasoning channel when available. Do not use bare JSON or shell examples as tool calls.`
+}
+func (a *HermesAdapter) ParseToolCalls(content string) ([]types.ToolCall, string) {
+	return ParseHermesToolCalls(content)
+}
+func (a *HermesAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
+	return messages
 }
 
 // ----------------------------------------------------------------------
@@ -168,9 +113,7 @@ func (a *Oss20bAdapter) ParseToolCalls(content string) ([]types.ToolCall, string
 	matches := re.FindAllStringSubmatch(content, -1)
 
 	if len(matches) == 0 {
-		// Fallback if it hallucinated normal JSON
-		fallback := &OpenAIAdapter{}
-		return fallback.ParseToolCalls(content)
+		return nil, content
 	}
 
 	for _, match := range matches {
@@ -193,62 +136,14 @@ func (a *Oss20bAdapter) ParseToolCalls(content string) ([]types.ToolCall, string
 }
 
 func (a *Oss20bAdapter) PrepareMessagesForRequest(messages []types.Message) []types.Message {
-	return convertToolMessagesToUser(messages)
+	return messages
 }
 
 // ----------------------------------------------------------------------
 // SHARED UTILITIES
 // ----------------------------------------------------------------------
 
-// catchNakedBash preserves the logic that intercepts rogue 'grep' and 'cat' blocks
-func catchNakedBash(content string) ([]types.ToolCall, string) {
-	nakedBashRe := regexp.MustCompile("(?s)```(?:bash|sh|shell)?[\\s\u00a0]*(.*?)(?:```|$)")
-	matches := nakedBashRe.FindAllStringSubmatch(content, -1)
-
-	for _, m := range matches {
-		if len(m) >= 2 {
-			cmd := strings.TrimSpace(m[1])
-			cmd = strings.TrimPrefix(cmd, "$")
-			cmd = strings.TrimPrefix(cmd, ">")
-			cmd = strings.TrimSpace(cmd)
-
-			if strings.HasPrefix(cmd, "grep") || strings.HasPrefix(cmd, "ls") || strings.HasPrefix(cmd, "cat") || strings.HasPrefix(cmd, "find") || strings.HasPrefix(cmd, "bazel query") {
-				argsJSON, _ := json.Marshal(map[string]string{"command": cmd})
-				call := types.ToolCall{
-					ID:       fmt.Sprintf("call_%d", time.Now().UnixNano()),
-					Type:     "function",
-					Function: types.ToolCallFunction{Name: "run_terminal_command", Arguments: string(argsJSON)},
-				}
-				newContent := strings.TrimSpace(strings.Replace(content, m[0], "", 1))
-				return []types.ToolCall{call}, newContent
-			}
-		}
-	}
-	return nil, content
-}
-
-// Helper function to sanitize text-based tool adapter history for Jinja templates
-func convertToolMessagesToUser(messages []types.Message) []types.Message {
-	sanitized := make([]types.Message, len(messages))
-	for i, msg := range messages {
-		cp := msg
-		if cp.Role == "tool" {
-			// Convert tool response role to 'user' so Jinja templates accept it
-			cp.Role = "user"
-			if cp.Name != "" {
-				cp.Content = fmt.Sprintf("[TOOL RESULT (%s)]:\n%s", cp.Name, cp.Content)
-			} else {
-				cp.Content = fmt.Sprintf("[TOOL RESULT]:\n%s", cp.Content)
-			}
-			cp.ToolCallID = ""
-		} else if cp.Role == "assistant" {
-			// Clear native tool_calls slice on outgoing text payload
-			cp.ToolCalls = nil
-		}
-		sanitized[i] = cp
-	}
-	return sanitized
-}
+// PrepareMessagesForRequest preserves canonical assistant/tool role history.
 
 // InjectAdapterInstructions dynamically injects the correct rules into the system prompt
 func InjectAdapterInstructions(messages *[]types.Message, adapter ToolAdapter) {

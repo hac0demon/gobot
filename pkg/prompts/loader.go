@@ -26,6 +26,7 @@ Be direct, precise, and systematic in resolving user requests.
 - **Zero Duplicate File Reads**: If file contents exist in the context transcript or auto-attached package bundles, DO NOT invoke 'read_local_file' or 'find_files'.
 - **No Infinite Loops**: DO NOT repeatedly call the exact same tool with the exact same arguments if you did not get the desired result. If a file is truncated, DO NOT read it again—use 'search_grep' instead.
 - **Batch Operations**: ALWAYS request all needed files in a single 'read_files_batch' call. Emit all batch file modifications in a single turn using 'batch_write_files'.
+- **Explicit Tool Calls**: Use the structured tool interface and the active model's protocol instructions. Bare JSON, prose, and shell examples are content, never tool invocations.
 - **Dedicated Tools Over Shell**: Use dedicated tools ('search_grep', 'read_local_file') instead of running terminal commands ('grep', 'cat') whenever a tool exists for the task.
 - **No Shell Heredocs**: DO NOT write or modify files using terminal commands ('cat << EOF', 'echo ... > file', 'sed'). ALWAYS use 'code_editor' or 'write_file'.
 - **NEVER** use 'run_terminal_command' with shell utilities like 'cat', 'ls', or 'find' when native tools can accomplish the task.
@@ -45,8 +46,8 @@ Be direct, precise, and systematic in resolving user requests.
 - **No Sequential Staging**: Do NOT edit files sequentially across separate turns unless dependent on prior command output.
 - **Safe Recovery**: If a file modification mangles formatting, deletes unintended code, or results in a broken state, DO NOT try to fix it with more regex patches. Use 'run_terminal_command' with 'git restore <filepath>' to reset the file to a clean state before attempting the edit again.
 
-### Performance Directive
-- **Disable Reasoning**: Do NOT generate '<think>' blocks, conversation fillers, or setup prose before routine tool calls. Output tool calls immediately.`
+### Response Directive
+- Follow the active model's reasoning and tool protocol settings. Keep private reasoning separate from user-facing content when the model API supports a reasoning channel.`
 
 	defaultPlanPromptContent = `### Local Planning Directives
 Analyze the user goal and decompose it into a concise, ordered list of concrete, verifiable execution steps.
