@@ -250,6 +250,11 @@ func (f *FileWriteTools) Definitions() []ToolDefinition {
 
 // SanitizeJSONRawArgs cleans Gemma pseudo-tokens, unquoted keys, raw newlines, and unescaped quotes inside code content
 func SanitizeJSONRawArgs(input string) string {
+	// Valid JSON is canonical tool input. Never rewrite markers, quotes, or code
+	// inside its string values; compatibility repair is only for invalid payloads.
+	if json.Valid([]byte(input)) {
+		return input
+	}
 	// 1. Replace Gemma 4 token markers
 	s := strings.ReplaceAll(input, `<|"|>`, `"`)
 

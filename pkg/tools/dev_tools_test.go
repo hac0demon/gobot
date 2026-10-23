@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,5 +163,46 @@ func TestSanitizeJSONRawArgs(t *testing.T) {
 
 	if !strings.Contains(sanitized, expectedKeyFix) || !strings.Contains(sanitized, expectedContentFix) {
 		t.Errorf("SanitizeJSONRawArgs failed to quote keys. Output: %s", sanitized)
+	}
+}
+
+func TestCodeEditorAndBatchWritePreserveCanonicalStringContent(t *testing.T) {
+	content := "const marker = `<|\"|>`;\nconst sample = {foo: \"bar\", nested: {count: 2}};\nconst code = \"line one\";\nconst id = \"00123\";\n"
+	args, err := json.Marshal(map[string]any{"action": "write", "filepath": filepath.Join(t.TempDir(), "single.js"), "content": content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SanitizeJSONRawArgs(string(args)); got != string(args) {
+		t.Fatalf("valid JSON argument bytes were rewritten:\n got %s\nwant %s", got, args)
+	}
+	if _, err := (&CodeEditorTool{}).Execute(context.Background(), args); err != nil {
+		t.Fatal(err)
+	}
+	var single struct {
+		Filepath string `json:"filepath"`
+	}
+	if err := json.Unmarshal(args, &single); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(single.Filepath); err != nil || string(got) != content {
+		t.Fatalf("code_editor altered literal content: got=%q err=%v", got, err)
+	}
+
+	batchContent := "// <|\"|> remains literal\nconst example = {foo: \"quoted\"};\nconst numeric = \"0007\";\n"
+	batchArgs, err := json.Marshal(map[string]any{"files": []FilePayload{{Filepath: filepath.Join(t.TempDir(), "batch.js"), Content: batchContent}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&FileWriteTools{}).ExecuteTool(context.Background(), "batch_write_files", batchArgs); err != nil {
+		t.Fatal(err)
+	}
+	var batch struct {
+		Files []FilePayload `json:"files"`
+	}
+	if err := json.Unmarshal(batchArgs, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(batch.Files[0].Filepath); err != nil || string(got) != batchContent {
+		t.Fatalf("batch_write_files altered literal content: got=%q err=%v", got, err)
 	}
 }

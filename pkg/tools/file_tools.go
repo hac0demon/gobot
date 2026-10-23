@@ -186,12 +186,12 @@ func (t *ModifyFileRegexTool) Execute(ctx context.Context, rawArgs json.RawMessa
 
 	data, err := os.ReadFile(args.Filepath)
 	if err != nil {
-		return fmt.Sprintf("Error reading file: %v", err), nil
+		return "", fmt.Errorf("error reading file: %w", err)
 	}
 
 	re, err := regexp.Compile(args.Pattern)
 	if err != nil {
-		return fmt.Sprintf("Invalid regex pattern: %v", err), nil
+		return "", fmt.Errorf("invalid regex pattern: %w", err)
 	}
 
 	if !re.Match(data) {
@@ -200,7 +200,7 @@ func (t *ModifyFileRegexTool) Execute(ctx context.Context, rawArgs json.RawMessa
 
 	updated := re.ReplaceAllString(string(data), args.Replacement)
 	if err := os.WriteFile(args.Filepath, []byte(updated), 0644); err != nil {
-		return fmt.Sprintf("Failed writing updates: %v", err), nil
+		return "", fmt.Errorf("failed writing updates: %w", err)
 	}
 
 	return fmt.Sprintf("Success! Applied regex substitution in '%s'.", args.Filepath), nil
