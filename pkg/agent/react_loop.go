@@ -43,8 +43,11 @@ func toolCallSignature(tc types.ToolCall) string {
 	return tc.Function.Name + ":" + strings.Join(strings.Fields(tc.Function.Arguments), " ")
 }
 
-func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
-	registerSessionArtifactTools(lctx)
+func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) (runErr error) {
+	if err := beginLoopTask(lctx); err != nil {
+		return &LoopOutcomeError{State: TaskFailed, Err: err}
+	}
+	defer func() { runErr = finishLoopTask(ctx, lctx, runErr) }()
 	r.lastToolSig = ""
 	r.repeatCount = 0
 	r.failedCalls = make(map[string]string)
@@ -53,7 +56,11 @@ func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	if len(*lctx.Messages) > 0 {
 		lastIdx := len(*lctx.Messages) - 1
 		if (*lctx.Messages)[lastIdx].Role == "user" {
-			(*lctx.Messages)[lastIdx].Content = EnrichPromptWithFileContext(ctx, lctx, (*lctx.Messages)[lastIdx].Content)
+			enriched, _, err := EnrichPromptWithFileContextChecked(ctx, lctx, (*lctx.Messages)[lastIdx].Content)
+			if err != nil {
+				return fmt.Errorf("attach prompt context: %w", err)
+			}
+			(*lctx.Messages)[lastIdx].Content = enriched
 		}
 	}
 
@@ -92,15 +99,19 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	if depth >= r.MaxDepth {
 		return fmt.Errorf("ReAct loop depth limit reached (%d/%d)", depth, r.MaxDepth)
 	}
+	if err := lctx.safePoint(ctx); err != nil {
+		return err
+	}
 
 	if err := PruneContextIfNecessary(ctx, lctx); err != nil {
 		return err
 	}
 
-	var toolsDef interface{}
-	if lctx.Registry != nil {
-		toolsDef = lctx.Registry.GetDefinitions()
+	toolDefinitions, err := lctx.ToolDefinitions()
+	if err != nil {
+		return err
 	}
+	var toolsDef interface{} = toolDefinitions
 
 	// --- ADAPTER INITIALIZATION ---
 	adapter := GetToolAdapter(*lctx.ModelID)
@@ -115,7 +126,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
 		Messages:    adapter.PrepareMessagesForRequest(*lctx.Messages),
-		Tools:       lctx.Registry.GetDefinitions(),
+		Tools:       toolDefinitions,
 		Temperature: 0,
 		MaxTokens:   maxTokens,
 	}
@@ -269,6 +280,22 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 				Content:    toolResult,
 				ToolCallID: tc.ID,
 			})
+			if outcome.NeedsInput != nil || outcome.Blocked != nil || outcome.HookErr != nil {
+				for _, skipped := range assistantMsg.ToolCalls[callIndex+1:] {
+					*lctx.Messages = append(*lctx.Messages, types.Message{Role: "tool", Name: skipped.Function.Name, ToolCallID: skipped.ID, Content: "[TOOL NOT EXECUTED]: A preceding tool requested user input or a configured hook failed."})
+				}
+				if err := r.persist(lctx); err != nil {
+					return fmt.Errorf("persist stopped tool batch: %w", err)
+				}
+				if outcome.NeedsInput != nil {
+					lctx.PendingQuestion = outcome.NeedsInput
+					return &LoopOutcomeError{State: TaskNeedsInput, Question: outcome.NeedsInput}
+				}
+				if outcome.Blocked != nil {
+					return &LoopOutcomeError{State: TaskBlocked, Err: errors.New(outcome.Blocked.Reason), Evidence: outcome.Blocked.Evidence}
+				}
+				return &LoopOutcomeError{State: TaskBlocked, Err: outcome.HookErr}
+			}
 			if outcome.Status == ToolStatusFailure {
 				r.escalateAfterFailure(lctx)
 			}

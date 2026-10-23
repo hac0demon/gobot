@@ -111,19 +111,46 @@ func RunPendingTasks(ctx context.Context, lctx *agent.LoopContext) error {
 			activeLoop = agent.NewHierarchicalLoop(10, 6)
 		}
 
-		if err := activeLoop.Run(ctx, lctx); err != nil {
-			fmt.Printf("\033[31m❌ Task %s failed: %v\033[0m\n", t.FileName, err)
-			return fmt.Errorf("task %s execution failed: %w", t.FileName, err)
-		}
-
-		donePath := strings.TrimSuffix(t.Path, ".md") + ".done.md"
-		if err := os.Rename(t.Path, donePath); err != nil {
-			fmt.Printf("\033[33m⚠️ Could not rename task file to .done.md: %v\033[0m\n", err)
-		} else {
-			fmt.Printf("\033[32m✔ Completed task marked as done: %s\033[0m\n\n", donePath)
+		if err := runTaskAndMarkDone(ctx, lctx, t, activeLoop); err != nil {
+			return err
 		}
 	}
 
 	fmt.Println("\033[32m🎉 All task queue items executed successfully!\033[0m")
+	return nil
+}
+
+func runTaskAndMarkDone(ctx context.Context, lctx *agent.LoopContext, task TaskFile, activeLoop agent.AgentLoop) error {
+	if err := activeLoop.Run(ctx, lctx); err != nil {
+		fmt.Printf("\033[31m❌ Task %s failed: %v\033[0m\n", task.FileName, err)
+		return fmt.Errorf("task %s execution failed: %w", task.FileName, err)
+	}
+	if lctx != nil && lctx.TaskState != nil {
+		state, err := lctx.TaskState.Load()
+		if err != nil {
+			return fmt.Errorf("task %s has no durable completion state: %w", task.FileName, err)
+		}
+		if state.Status != agent.TaskCompleted {
+			return fmt.Errorf("task %s remains %s and was not marked done", task.FileName, state.Status)
+		}
+		marker := "[EXECUTING TASK SPECIFICATION FILE: " + task.FileName + "]"
+		if !strings.Contains(state.Goal, marker) {
+			return fmt.Errorf("task %s completion record belongs to a different goal", task.FileName)
+		}
+		if state.SessionID != "" && lctx.SessionID != "" && state.SessionID != lctx.SessionID {
+			return fmt.Errorf("task %s completion record belongs to a different session", task.FileName)
+		}
+	}
+	donePath := strings.TrimSuffix(task.Path, ".md") + ".done.md"
+	if _, err := os.Lstat(donePath); err == nil {
+		return fmt.Errorf("task completion file already exists: %s", donePath)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("check task completion file: %w", err)
+	}
+	if err := os.Rename(task.Path, donePath); err != nil {
+		fmt.Printf("\033[33m⚠️ Could not rename task file to .done.md: %v\033[0m\n", err)
+		return fmt.Errorf("mark task %s done: %w", task.FileName, err)
+	}
+	fmt.Printf("\033[32m✔ Completed task marked as done: %s\033[0m\n\n", donePath)
 	return nil
 }

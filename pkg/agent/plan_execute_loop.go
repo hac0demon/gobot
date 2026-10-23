@@ -30,12 +30,19 @@ type ExecutionPlan struct {
 	Steps []string `json:"steps"`
 }
 
-func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
-	registerSessionArtifactTools(lctx)
+func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) (runErr error) {
+	if err := beginLoopTask(lctx); err != nil {
+		return &LoopOutcomeError{State: TaskFailed, Err: err}
+	}
+	defer func() { runErr = finishLoopTask(ctx, lctx, runErr) }()
 	if len(*lctx.Messages) > 0 {
 		lastIdx := len(*lctx.Messages) - 1
 		if (*lctx.Messages)[lastIdx].Role == "user" {
-			(*lctx.Messages)[lastIdx].Content = EnrichPromptWithFileContext(ctx, lctx, (*lctx.Messages)[lastIdx].Content)
+			enriched, _, err := EnrichPromptWithFileContextChecked(ctx, lctx, (*lctx.Messages)[lastIdx].Content)
+			if err != nil {
+				return fmt.Errorf("attach prompt context: %w", err)
+			}
+			(*lctx.Messages)[lastIdx].Content = enriched
 		}
 	}
 	if err := PruneContextIfNecessary(ctx, lctx); err != nil {
@@ -65,6 +72,11 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	if err := p.persist(lctx); err != nil {
 		return fmt.Errorf("persist generated plan: %w", err)
 	}
+	if lctx.TaskState != nil {
+		if err := lctx.TaskState.SetPlan(plan.Steps); err != nil {
+			return fmt.Errorf("persist task plan: %w", err)
+		}
+	}
 
 	fmt.Printf("\n\033[35m📋 Initial Plan Generated (%d steps):\033[0m\n", len(plan.Steps))
 	for i, step := range plan.Steps {
@@ -85,6 +97,11 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 
 		currentStep := plan.Steps[i]
+		if lctx.TaskState != nil {
+			if err := lctx.TaskState.SetStep(i, TaskRunning, "", ""); err != nil {
+				return fmt.Errorf("persist active task step: %w", err)
+			}
+		}
 		fmt.Printf("\033[36m🚀 Executing Step %d/%d: %s\033[0m\n", i+1, len(plan.Steps), currentStep)
 
 		stepCompleted, err := p.executeStep(ctx, lctx, i+1, len(plan.Steps), currentStep)
@@ -101,7 +118,19 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			}
 			return err
 		}
+		var typedOutcome *LoopOutcomeError
+		if errors.As(err, &typedOutcome) {
+			if lctx.TaskState != nil {
+				_ = lctx.TaskState.SetStep(i, typedOutcome.State, typedOutcome.Error(), "")
+			}
+			return typedOutcome
+		}
 		if stepCompleted {
+			if lctx.TaskState != nil {
+				if err := lctx.TaskState.SetStep(i, TaskCompleted, "", "model returned a terminal response with no unresolved tool failures"); err != nil {
+					return fmt.Errorf("persist completed task step: %w", err)
+				}
+			}
 			i++
 			replansAtIndex = 0
 			continue
@@ -127,6 +156,11 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			return fmt.Errorf("replanning failed after step %d: planner returned no revised steps", i+1)
 		}
 		plan.Steps = append(append([]string(nil), plan.Steps[:i]...), newSteps...)
+		if lctx.TaskState != nil {
+			if err := lctx.TaskState.SetPlan(plan.Steps); err != nil {
+				return fmt.Errorf("persist replanned task plan: %w", err)
+			}
+		}
 		replansAtIndex++
 		totalReplans++
 		fmt.Printf("\033[32m🔄 Plan updated; executing revised step: %s\033[0m\n", plan.Steps[i])
@@ -143,6 +177,9 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 }
 
 func (p *PlanExecuteLoop) generatePlan(ctx context.Context, lctx *LoopContext) (*ExecutionPlan, error) {
+	if err := lctx.safePoint(ctx); err != nil {
+		return nil, err
+	}
 	lastUserMsg := (*lctx.Messages)[len(*lctx.Messages)-1].Content
 
 	planDirective := ""
@@ -236,13 +273,17 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 	*lctx.Messages = append(*lctx.Messages, types.Message{Role: "user", Content: stepDirective})
 	failedCalls := make(map[string]string)
 	for round := 0; round < maxPlanStepToolRounds; round++ {
+		if err := lctx.safePoint(ctx); err != nil {
+			return false, err
+		}
 		if err := PruneContextIfNecessary(ctx, lctx); err != nil {
 			return false, err
 		}
-		var toolsDef interface{}
-		if lctx.Registry != nil {
-			toolsDef = lctx.Registry.GetDefinitions()
+		toolDefinitions, err := lctx.ToolDefinitions()
+		if err != nil {
+			return false, err
 		}
+		var toolsDef interface{} = toolDefinitions
 		adapter := GetToolAdapter(*lctx.ModelID)
 		InjectAdapterInstructions(lctx.Messages, adapter)
 		maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
@@ -317,6 +358,22 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 				}
 				return false, fmt.Errorf("tool %q was canceled", toolCall.Function.Name)
 			}
+			if outcome.NeedsInput != nil || outcome.Blocked != nil || outcome.HookErr != nil {
+				for _, skipped := range assistantMsg.ToolCalls[callIndex+1:] {
+					*lctx.Messages = append(*lctx.Messages, types.Message{Role: "tool", Name: skipped.Function.Name, ToolCallID: skipped.ID, Content: "[TOOL NOT EXECUTED]: A preceding tool requested user input or a configured hook failed."})
+				}
+				if err := p.persist(lctx); err != nil {
+					return false, fmt.Errorf("persist stopped tool batch: %w", err)
+				}
+				if outcome.NeedsInput != nil {
+					lctx.PendingQuestion = outcome.NeedsInput
+					return false, &LoopOutcomeError{State: TaskNeedsInput, Question: outcome.NeedsInput}
+				}
+				if outcome.Blocked != nil {
+					return false, &LoopOutcomeError{State: TaskBlocked, Err: errors.New(outcome.Blocked.Reason), Evidence: outcome.Blocked.Evidence}
+				}
+				return false, &LoopOutcomeError{State: TaskBlocked, Err: outcome.HookErr}
+			}
 		}
 		if err := p.persist(lctx); err != nil {
 			return false, fmt.Errorf("persist tool batch: %w", err)
@@ -329,6 +386,9 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 }
 
 func (p *PlanExecuteLoop) replan(ctx context.Context, lctx *LoopContext, originalTask string, currentIdx int, steps []string) ([]string, error) {
+	if err := lctx.safePoint(ctx); err != nil {
+		return nil, err
+	}
 	replanPrompt := fmt.Sprintf(`[GOAL]: %s
 [COMPLETED STEPS]: %v
 [FAILED STEP]: %s

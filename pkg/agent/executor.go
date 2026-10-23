@@ -71,6 +71,32 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 			"tool_id": toolCall.ID, "tool_name": toolName, "result": toolResult, "error": err != nil,
 		})
 	}
+	var question *QuestionRequest
+	var blocked *BlockedReport
+	if err == nil && toolName == "ask_user" {
+		var signal struct {
+			Status   string          `json:"status"`
+			Question QuestionRequest `json:"question"`
+		}
+		if json.Unmarshal([]byte(toolResult), &signal) == nil && signal.Status == "needs_input" && strings.TrimSpace(signal.Question.Prompt) != "" {
+			signal.Question.ID = toolCall.ID
+			question = &signal.Question
+		}
+	}
+	if err == nil && toolName == "report_task_status" {
+		var signal struct {
+			Status   string `json:"status"`
+			Reason   string `json:"reason"`
+			Evidence string `json:"evidence"`
+		}
+		if json.Unmarshal([]byte(toolResult), &signal) == nil && signal.Status == "blocked" && strings.TrimSpace(signal.Reason) != "" {
+			blocked = &BlockedReport{Reason: signal.Reason, Evidence: signal.Evidence}
+		}
+	}
+	var hookErr error
+	if err == nil && isPotentialFileEdit(toolName, rawArgs) && lctx.Hooks != nil {
+		hookErr = lctx.Hooks.Run(ctx, "after_edit")
+	}
 
 	status := ToolStatusSuccess
 	if err != nil {
@@ -88,7 +114,7 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 		fullOutput += fmt.Sprintf("Tool '%s' execution failed with error: %v", toolName, err)
 	}
 
-	outcome := ToolOutcome{Status: status, Err: err}
+	outcome := ToolOutcome{Status: status, Err: err, NeedsInput: question, HookErr: hookErr, Blocked: blocked}
 	if len(fullOutput) <= maxToolOutputBytes {
 		outcome.Text = fullOutput
 		return outcome
@@ -105,6 +131,23 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 	outcome.Truncated = true
 	outcome.Text = formatArtifactPreview(fullOutput, outcome.Artifact, storeErr)
 	return outcome
+}
+
+func isPotentialFileEdit(toolName, rawArgs string) bool {
+	switch toolName {
+	case "code_editor":
+		var args struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal([]byte(rawArgs), &args) == nil {
+			return args.Action == "write" || args.Action == "replace_chunk"
+		}
+		return false
+	case "modify_file_regex", "batch_write_files", "write_file", "apply_patch":
+		return true
+	default:
+		return false
+	}
 }
 
 func formatArtifactPreview(output string, artifact *ArtifactMetadata, storeErr error) string {

@@ -165,14 +165,22 @@ func TestRegisterSessionArtifactToolsIsScopedAndIdempotent(t *testing.T) {
 	registerSessionArtifactTools(lctx)
 	registerSessionArtifactTools(lctx)
 	defs := reg.GetDefinitions()
-	if len(defs) != 2 {
-		t.Fatalf("got %d definitions, want two", len(defs))
+	names := make(map[string]bool)
+	for _, def := range defs {
+		names[def.Function.Name] = true
 	}
-	if defs[0].Function.Name != "read_tool_artifact" || defs[1].Function.Name != "search_tool_artifact" {
-		t.Fatalf("unexpected artifact tools: %+v", defs)
+	for _, name := range []string{"read_tool_artifact", "search_tool_artifact", "ask_user", "report_task_status", "discover_tools"} {
+		if !names[name] {
+			t.Fatalf("tool %q was not registered: %+v", name, defs)
+		}
 	}
-	if !strings.Contains(defs[0].Function.Description, "saved tool output") {
-		t.Fatalf("read tool not registered")
+	if len(defs) != len(names) {
+		t.Fatalf("duplicate session tools registered: %+v", defs)
+	}
+	for _, def := range defs {
+		if def.Function.Name == "read_tool_artifact" && !strings.Contains(def.Function.Description, "saved tool output") {
+			t.Fatalf("read tool description changed: %s", def.Function.Description)
+		}
 	}
 }
 

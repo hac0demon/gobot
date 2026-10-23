@@ -30,15 +30,26 @@ type LoopContext struct {
 	UserID            string          // Optional caller identity propagated to the model server
 	Emitter           *events.Emitter // Stream-JSON event emitter for headless mode
 	DisableEscalation bool
+	TaskState         *TaskStateStore
+	PendingQuestion   *QuestionRequest
 	Hooks             *HookRunner
 	ContextState      *SessionContextState
+	SkipTaskLifecycle bool
 	Metrics           *SessionMetrics
 	ToolProfile       tools.ToolProfile
 	EnabledTools      []string
 	ToolProfileState  *tools.ToolProfileState
+	AtSafePoint       func(context.Context, *LoopContext) error
 }
 
 // AgentLoop defines the execution strategy for model-tool interactions
 type AgentLoop interface {
 	Run(ctx context.Context, loopCtx *LoopContext) error
+}
+
+func (lctx *LoopContext) safePoint(ctx context.Context) error {
+	if lctx == nil || lctx.AtSafePoint == nil {
+		return nil
+	}
+	return lctx.AtSafePoint(ctx, lctx)
 }

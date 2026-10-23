@@ -30,7 +30,11 @@ func NewHierarchicalLoop(fastProbeTurns, plannerTurns int) *HierarchicalLoop {
 	}
 }
 
-func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
+func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) (runErr error) {
+	if err := beginLoopTask(lctx); err != nil {
+		return &LoopOutcomeError{State: TaskFailed, Err: err}
+	}
+	defer func() { runErr = finishLoopTask(ctx, lctx, runErr) }()
 	// 1. Always try the local worker first. Prompt length alone does not switch tiers.
 	probeTurns := h.FastProbeTurns
 	if probeTurns > 4 {
@@ -39,6 +43,7 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	quickWorker := NewReActLoop(probeTurns)
 	probeContext := *lctx
 	probeContext.DisableEscalation = true // The planner owns tier changes after the probe.
+	probeContext.SkipTaskLifecycle = true
 	if err := quickWorker.Run(ctx, &probeContext); err == nil {
 		if len(*lctx.Messages) > 0 {
 			lastMsg := (*lctx.Messages)[len(*lctx.Messages)-1]
@@ -46,6 +51,9 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 				return nil
 			}
 		}
+	} else if isNonEscalatableOutcome(err) {
+		lctx.PendingQuestion = probeContext.PendingQuestion
+		return err
 	} else if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -72,6 +80,11 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 		return fmt.Errorf("hierarchical planning failed: %w", err)
 	}
+	if lctx.TaskState != nil {
+		if err := lctx.TaskState.SetPlan(plan.Steps); err != nil {
+			return fmt.Errorf("persist task plan: %w", err)
+		}
+	}
 
 	// 4. Delegate Micro-Tasks to Local ReAct Worker with dynamic replanning
 	replansAtIndex := 0
@@ -88,9 +101,24 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			Content: fmt.Sprintf("[SUB-TASK %d/%d]: %s. Focus strictly on completing this item.", i+1, len(plan.Steps), stepDesc),
 		})
 
-		stepErr := h.Worker.Run(ctx, lctx)
+		if lctx.TaskState != nil {
+			if err := lctx.TaskState.SetStep(i, TaskRunning, "", ""); err != nil {
+				return fmt.Errorf("persist active task step: %w", err)
+			}
+		}
+		workerContext := *lctx
+		workerContext.SkipTaskLifecycle = true
+		stepErr := h.Worker.Run(ctx, &workerContext)
+		lctx.PendingQuestion = workerContext.PendingQuestion
 
 		if stepErr != nil {
+			if isNonEscalatableOutcome(stepErr) {
+				var outcome *LoopOutcomeError
+				if errors.As(stepErr, &outcome) && lctx.TaskState != nil {
+					_ = lctx.TaskState.SetStep(i, outcome.State, outcome.Error(), "")
+				}
+				return stepErr
+			}
 			if ctx.Err() != nil || errors.Is(stepErr, context.Canceled) || errors.Is(stepErr, context.DeadlineExceeded) {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -110,13 +138,28 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 				return fmt.Errorf("plan execution halted at step %d: replan returned no revised steps: %w", i+1, stepErr)
 			}
 			plan.Steps = append(append([]string(nil), plan.Steps[:i]...), newSteps...)
+			if lctx.TaskState != nil {
+				if err := lctx.TaskState.SetPlan(plan.Steps); err != nil {
+					return fmt.Errorf("persist replanned task plan: %w", err)
+				}
+			}
 			replansAtIndex++
 			totalReplans++
 			continue // execute revised first step at the same index
 		}
 		i++
+		if lctx.TaskState != nil {
+			if err := lctx.TaskState.SetStep(i-1, TaskCompleted, "", "worker returned a terminal response"); err != nil {
+				return fmt.Errorf("persist completed task step: %w", err)
+			}
+		}
 		replansAtIndex = 0
 	}
 
 	return nil
+}
+
+func isNonEscalatableOutcome(err error) bool {
+	var outcome *LoopOutcomeError
+	return errors.As(err, &outcome) && (outcome.State == TaskNeedsInput || outcome.State == TaskBlocked)
 }
