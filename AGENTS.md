@@ -98,6 +98,12 @@ python3 -m unittest scripts.test_eval_local
 
 The endpoint and protocol tests stub MLX imports and skip when FastAPI/Pydantic are unavailable; they do not load models or verify inference. The separate cache snapshot smoke test is opt-in through `GOBOT_TEST_MLX=1`, requires installed MLX/MLX-LM and a working Apple Metal runtime, and does not load model weights. It checks only the exercised cache snapshot primitives, not route-level cache eligibility or model performance. The real MLX server also needs configured model weights; this repository has no Python dependency lockfile, so check the serving environment rather than assuming package versions.
 
+## Interactive terminal input
+
+- Interactive prompt editing, history navigation, paste handling, and prompt commands are documented in `docs/terminal.md`. Keep that reference aligned with actual key and command behavior.
+- Persistent prompt history is user input only and lives at the project root in `.gobot/input_history.json`; it is separate from model/session conversation history. Preserve exact submitted text and never add assistant output or tool results.
+- Keep history bounded, atomic, and private. A corrupt or unreadable history file must remain untouched; `GOBOT_HISTORY=0` disables disk persistence while keeping current-process navigation.
+
 ## Change workflow
 
 1. Inspect the existing diff and relevant call paths before editing. Shared worktrees may contain other agents' or the user's changes.

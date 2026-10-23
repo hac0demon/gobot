@@ -128,6 +128,29 @@ func TestTerminalHistoryUnknownSchemaIsNotOverwritten(t *testing.T) {
 	}
 }
 
+func TestTerminalHistoryRejectsOversizedFileWithoutOverwriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	original := make([]byte, terminalHistoryMaxFileBytes+1)
+	copy(original, []byte("{\"version\":1,\"entries\":[]}"))
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	history := newTerminalHistory(path, false)
+	if err := history.load(); err == nil {
+		t.Fatal("load succeeded for an oversized history file")
+	}
+	if err := history.remember("new input"); err == nil {
+		t.Fatal("remember succeeded while history file is oversized")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != int64(len(original)) {
+		t.Fatalf("oversized file changed size: got %d, want %d", info.Size(), len(original))
+	}
+}
+
 func TestTerminalHistoryDisableKeepsOnlyInMemoryEntries(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".gobot", terminalHistoryFilename)

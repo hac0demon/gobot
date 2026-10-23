@@ -140,6 +140,7 @@ func main() {
 	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
 	fmt.Println(" ⚡ AUTO MODE      - Auto-approves safe tools; prompts for dangerous commands. ✏️  ACCEPT EDITS  - Auto-approves file edits")
 	fmt.Println(" 🔍 PLAN MODE (RO) - Read-Only mode; blocks/prompts for any mutative edits.    🛡️  MANUAL MODE   - Prompts for authorization on every single operation")
+	fmt.Println(" ↑/↓ history | Ctrl+R search | Ctrl+J newline | Enter submit | Ctrl+A/E start/end | Ctrl+W/U/K edit line")
 	fmt.Println(" ✏️  Ctrl+G edits the current draft | /edit [text] edits a draft | /copy [code] copies the last answer | /last shows the last tool result")
 	fmt.Println("==================================================")
 
@@ -233,6 +234,7 @@ func main() {
 			if cmd == "/help" {
 				fmt.Println("Ctrl+G edits the current draft. /edit [text] opens the editor and returns a draft for review; both require an interactive terminal.")
 				fmt.Println("/copy [code] copies the latest assistant answer or its last fenced code block. /last pages the complete latest tool result.")
+				fmt.Println("Up/Down: history | Ctrl+R: search | Ctrl+J: newline | Enter: submit | Ctrl+A/E: start/end | Ctrl+W/U/K: edit line")
 				continue
 			}
 
