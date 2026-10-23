@@ -1,51 +1,104 @@
-# AGENTS.md: Operational Guide for AI Agents
+<!-- CODEGRAPH_START -->
+## CodeGraph
+In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the repo root), reach for it BEFORE grep/find or reading files when you need to understand or locate code:
 
-This document provides specialized instructions for AI agents operating within the **Gobot** repository. It focuses on operational logic, architectural patterns, and safety protocols rather than human development workflows.
+- **MCP tool** (when available): `codegraph_explore` answers most code questions in one call — the relevant symbols' verbatim source plus the call paths between them, including dynamic-dispatch hops grep can't follow. Name a file or symbol in the query to read its current line-numbered source. If it's listed but deferred, load it by name via tool search.
+- **Shell** (always works): `codegraph explore "<symbol names or question>"` prints the same output.
 
-## 🤖 Agentic Architecture
-Gobot is built on a **Brain-Hands-Memory** paradigm. When performing tasks, understand the following components:
+If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
+<!-- CODEGRAPH_END -->
 
-- **The Brain (`pkg/context`, `pkg/prompts`):** Manages the agent's state, session history, and system instructions.
-- **The Hands (`pkg/tools`, `pkg/skills`):** 
-    - **Tools:** Atomic, low-level operations (e.g., `terminal_tools.go`, `file_tools.go`).
-    - **Skills:** High-level, multi-step compositions of tools designed for complex goals.
-- **The Memory (`pkg/experience`):** A persistent layer that stores and injects past interactions to provide continuity.
+# Gobot agent guide
 
-## 🛠 Operational Capabilities
-Agents can interact with the system through several specialized tool categories:
-- **System/OS:** File manipulation, directory traversal, and process management.
-- **Terminal:** Execution of shell commands (use with caution).
-- **Web:** Fetching and parsing remote content.
-- **MCP (Model Context Protocol):** Standardized interface for interacting with external data and tools.
+Use this file as the canonical repository guidance. `AGENT.md` is only a compatibility pointer to this file.
 
-## ⚠️ Safety & Execution Protocols
+## Project layout
 
-### 1. High-Privilege Operations
-Operations involving `pkg/agent/dangerous.go` or `terminal_tools.go` are considered high-risk. 
-- **Verification:** Always verify the current working directory and file paths before executing destructive commands (e.g., `rm`, `mv`).
-- **Scope:** Prefer using specific file tools over generic terminal commands to maintain structured state.
+Gobot is a local developer agent with a Go CLI and an optional Python MLX model server.
 
-### 2. Command Execution
-When using terminal tools:
-- Use absolute paths or verify relative paths against the project root.
-- Avoid complex shell pipes in a single call; break them into discrete steps if the task is complex.
+| Area | Responsibility |
+| --- | --- |
+| `cmd/gobot/` | Interactive CLI, `gobot exec` headless mode, routing, sessions, prompts, and command setup. |
+| `pkg/agent/` | ReAct and plan/execute loops, model adapters, tool execution, security decisions, context requests, artifacts, and workspace checkpoints. |
+| `pkg/types/` | Canonical chat messages, tool calls, request/response metadata, and token-budget helpers. |
+| `pkg/config/` | Model settings and explicit protocol/thinking/sampling profiles. |
+| `pkg/context/` | Context estimation, history archives, paired tool-history compaction, and model-backed summaries. |
+| `pkg/prompts/` | Embedded default prompt text and loading/migration for project and session prompts. |
+| `pkg/tools/` | Tool interfaces, registry, file, search, terminal, Git, and artifact paging tools. |
+| `pkg/skills/`, `pkg/experience/`, `pkg/mcp/`, `pkg/rules/` | Skills, persistent experience, MCP connectors, and scoped file rules. |
+| `server/` | Versioned FastAPI server, shared protocol parsing, MLX worker/cache policies, and Python tests. |
+| `testdata/` | Shared model protocol fixtures and local evaluation tasks. |
 
-## 🧠 Context & Memory Management
-- **Context Awareness:** Always check the current `pkg/context` state before initiating a new task to avoid redundant operations.
-- **Memory Injection:** Be aware that past experiences from `pkg/experience` may be injected into your prompt. Use this to avoid repeating previous mistakes or to leverage successful patterns.
+Read the call path before editing: `cmd/gobot` builds a `LoopContext`, an agent loop sends canonical `types.Message` history through a model adapter, and tool execution appends linked tool results to that history.
 
-## 📂 Key Directory Reference for Operations
-| Task | Target Package/Directory |
-| :--- | :--- |
-| **Execute Shell Commands** | `pkg/tools/terminal_tools.go` |
-| **Manage File Systems** | `pkg/tools/file_tools.go` |
-| **Inspect Agent State** | `pkg/context/` |
-| **Access System Prompts** | `/prompts/` |
-| **Check Tool Registry** | `pkg/tools/registry.go` |
+## Prompts and project instructions
 
-## 🚀 Task Execution Workflow
-1. **Analyze:** Review the user request and current context.
-2. **Plan:** Determine if the task requires an atomic **Tool** or a composite **Skill**.
-3. **Verify:** Check file existence and permissions using `file_tools`.
-4. **Execute:** Perform the action via the appropriate tool.
-5. **Observe:** Evaluate the result and update the context/memory if necessary.
+- Project prompt files live under `.gobot/prompts/`, not a root `/prompts` directory. `pkg/prompts/loader.go` embeds defaults and creates missing files under `.gobot/prompts/` when loaded.
+- Interactive and headless startup compose the session prompt with project instructions, Claude rules, nested prompts, and discovered skills. Session prompt copies live under `.gobot/sessions/<session-id>/system_prompt.md`.
+- `AGENTS.md` is loaded first for project instructions. `AGENT.md` is a legacy fallback; the loader selects one file and does not append both.
+- Legacy prompt compatibility is applied in memory to exact known obsolete lines. Preserve user-authored prompt text and custom directives when changing prompt behavior.
+- After editing a prompt, check both the saved `.gobot/prompts` file and the prompt composition path. Do not assume embedded defaults override an existing local file.
+
+## Model protocol and history invariants
+
+- `types.Message` is the canonical history format. Keep assistant `tool_calls`, matching `tool_call_id` tool results, and `reasoning_content` in their separate fields. Do not convert tool results into user messages or discard assistant calls during request preparation.
+- Model protocols are chosen by explicit profiles in `pkg/config/model_profiles.go`. Gemma uses its native `<|tool_call>…<tool_call|>` syntax, Mellum uses Hermes-style `<tool_call>JSON</tool_call>`, and supported Qwen versions use their native XML-like tool-call format. API tool arguments remain JSON strings; the server converts them at its template boundary.
+- Only a complete, valid, explicit protocol block may become a tool call. Bare JSON, shell examples, markdown fences, reasoning examples, and malformed/truncated blocks are inert. Structured API `tool_calls` remain authoritative.
+- Keep reasoning separate from user-visible content. Do not run broad tag or regex cleanup over code, tool arguments, or examples.
+- `testdata/model_protocol.json` and `testdata/qwen_protocol.json` are shared fixtures. Update both Go and Python behavior/tests when changing the cross-language protocol contract. See `docs/model-protocols.md` for the verified Qwen profile notes; Qwen 3.7 is a compatibility alias, not a separately verified template.
+
+## Context, tool results, and recovery
+
+- Context estimates include message content, reasoning, tool calls/arguments, and tool schemas. Keep tool-call/result groups together, preserve system/developer instructions and the latest user goal, and pass the caller's context for cancellation.
+- Before compaction, preserve the full prior history in the session archive. Do not silently shorten system instructions or the latest user goal to fit a model window. If a safe compacted history cannot fit, return an error and keep the original history.
+- Large tool outputs are stored as immutable session artifacts under `.gobot/sessions/<session-id>/artifacts/`. The conversation may carry a bounded preview and artifact reference; use `read_tool_artifact` or `search_tool_artifact` for further pages. Do not replace old results with destructive blanket truncation.
+- `RestoreLastCheckpoint` restores only captured, supported file-edit targets and refuses to overwrite a target changed since capture. It is not a general undo for arbitrary shell or external side effects.
+- Never use blanket `git restore`, `git reset`, or `git clean` to recover from a failed edit or test. Inspect the exact diff and repair only affected work while preserving unrelated user changes.
+
+## Security and execution modes
+
+- Review `pkg/agent/dangerous.go`, `pkg/agent/executor.go`, and the relevant tool before changing approval behavior. Keep validation close to the operation that needs it.
+- Interactive mode can request approval for dangerous operations. Headless mode sets the security guard to non-interactive; operations that require an unanswered prompt fail closed.
+- Do not bypass the registry or security guard to make a test or loop succeed. Check that tool results remain linked to their originating call and that cancellation reaches the active operation.
+
+## Local MLX server
+
+- `server/dflash_server.py` serves OpenAI-compatible and Anthropic-compatible routes. `server/runtime.py` owns the single serialized native MLX worker: cancelling an HTTP waiter does not stop a native call or release the worker before that call returns.
+- Model loading is lazy. Cache reuse is bounded and opt-in per model. Reuse requires an exact matching session prefix, model/tokenizer/template identity, and cache offsets. Unsupported or mismatched cache layouts start cold; prewarming a model does not prove a cached prefix exists.
+- Full ordinary `KVCache` prefixes and explicitly supported MLX-LM state snapshots have different eligibility rules. The current Mellum route opts into exact state snapshots; Gemma hybrid/VLM or speculative routes may not use the same cache path. Read `server/README.md` and the model configuration before claiming a route is cached.
+- Prefill is chunked (512 tokens by default, adjustable with `MLX_PREFILL_STEP_SIZE`) and prompt plus requested output must fit the configured context limit. `MLX_PREFIX_CACHE_BYTES` controls the bounded prefix-cache budget.
+- The repository tests do not prove that a running workstation service uses this checkout. A separately launched server may still run another script; verify the active process/launcher before treating a source change as deployed. Do not stop or replace a live model worker as part of an ordinary code edit.
+
+## Commands and tests
+
+Run from the repository root. Do not run dependency installation or network operations unless the task requires them.
+
+```sh
+# Build the CLI
+go build ./cmd/gobot
+
+# All Go package tests
+go test ./...
+
+# Focused Go suites
+go test ./pkg/agent ./pkg/types ./pkg/context ./pkg/config ./pkg/prompts
+
+# Python stubbed endpoint and shared-protocol tests (model-free)
+python3 -m unittest discover -s server/tests -p 'test_*.py'
+
+# Optional real MLX cache snapshot smoke test (requires GOBOT_TEST_MLX=1,
+# installed MLX/MLX-LM, and a working Apple Metal runtime)
+GOBOT_TEST_MLX=1 python3 -m unittest discover -s server/tests -p 'test_mlx_cache_snapshot_smoke.py'
+
+# Local evaluation harness tests
+python3 -m unittest scripts.test_eval_local
+```
+
+The endpoint and protocol tests stub MLX imports and skip when FastAPI/Pydantic are unavailable; they do not load models or verify inference. The separate cache snapshot smoke test is opt-in through `GOBOT_TEST_MLX=1`, requires installed MLX/MLX-LM and a working Apple Metal runtime, and does not load model weights. It checks only the exercised cache snapshot primitives, not route-level cache eligibility or model performance. The real MLX server also needs configured model weights; this repository has no Python dependency lockfile, so check the serving environment rather than assuming package versions.
+
+## Change workflow
+
+1. Inspect the existing diff and relevant call paths before editing. Shared worktrees may contain other agents' or the user's changes.
+2. Keep each functional change narrow and independently reviewable; avoid staging or reverting files outside the task scope.
+3. Add focused tests for behavior changes, then run the relevant package suite and broader tests when available.
+4. Report changed files, commands run, results, and any limitation such as unverified model weights or a server process that was not restarted.
