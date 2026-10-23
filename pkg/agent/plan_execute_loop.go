@@ -23,6 +23,7 @@ type ExecutionPlan struct {
 }
 
 func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
+	registerSessionArtifactTools(lctx)
 	if len(*lctx.Messages) > 0 {
 		lastIdx := len(*lctx.Messages) - 1
 		if (*lctx.Messages)[lastIdx].Role == "user" {

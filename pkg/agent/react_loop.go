@@ -65,6 +65,7 @@ func isDuplicateToolCall(messages []types.Message, sig string) bool {
 }
 
 func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
+	registerSessionArtifactTools(lctx)
 	r.lastToolSig = ""
 	r.repeatCount = 0
 
