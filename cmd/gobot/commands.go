@@ -225,6 +225,7 @@ func handleInitCommand(
 	ctxManager *gobotCtx.ContextManager,
 	messages *[]types.Message,
 	maxContextLength int,
+	identity types.RequestIdentity,
 ) {
 	fmt.Println("\n\033[35m🚀 Running /init Project Analysis & AGENT.md Generator...\033[0m")
 
@@ -281,6 +282,7 @@ Generate an AGENT.md document containing:
 		Temperature: 0.2,
 		MaxTokens:   maxTokens,
 	}
+	reqPayload = agent.PrepareRequestMetadata(reqPayload, identity)
 
 	phrase := "Analyzing codebase & tool capabilities to generate AGENT.md"
 	stopSpinner := startSpinner(phrase, security.GetMode().Emoji(), initMessages, maxContextLength)
@@ -312,6 +314,7 @@ func handleBtwCommand(
 	fullSystemContent string,
 	query string,
 	maxContextLength int,
+	identity types.RequestIdentity,
 ) {
 	fmt.Printf("\n\033[35m💬 [Side Question / BTW Mode - Ephemeral Turn (Not added to history)]\033[0m\n")
 
@@ -342,6 +345,7 @@ func handleBtwCommand(
 		Temperature: 0.1,
 		MaxTokens:   maxTokens,
 	}
+	reqPayload = agent.PrepareRequestMetadata(reqPayload, identity)
 
 	phrase := getRandomPhrase()
 	stopSpinner := startSpinner(phrase, security.GetMode().Emoji(), btwMessages, maxContextLength)
@@ -368,6 +372,7 @@ func handleReviewCommand(
 	promptManager *prompts.Manager,
 	arg string,
 	maxContextLength int,
+	identity types.RequestIdentity,
 ) {
 	target := strings.TrimSpace(arg)
 	if target == "" {
@@ -424,12 +429,14 @@ func handleReviewCommand(
 	}
 
 	stopSpinner := startSpinner("Analyzing git diff & generating code review", security.GetMode().Emoji(), reviewMessages, maxContextLength)
-	resp, err := llmClient.CallLLM(ctx, types.ChatRequest{
+	reqPayload := types.ChatRequest{
 		Model:       modelID,
 		Messages:    reviewMessages,
 		Temperature: 0.1,
 		MaxTokens:   maxTokens,
-	})
+	}
+	reqPayload = agent.PrepareRequestMetadata(reqPayload, identity)
+	resp, err := llmClient.CallLLM(ctx, reqPayload)
 	stopSpinner()
 
 	if err != nil || len(resp.Choices) == 0 {

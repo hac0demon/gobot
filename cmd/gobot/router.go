@@ -51,6 +51,7 @@ func classifyWithRouter(
 	llmClient types.LLMClient,
 	modelsCfg *config.ModelsConfig,
 	userPrompt string,
+	identity types.RequestIdentity,
 ) RouterResult {
 	routerSystemPrompt := `You are an AI task routing classifier for a software engineering assistant.
 Analyze the user prompt and classify it into exactly ONE route:
@@ -69,6 +70,7 @@ Respond STRICTLY with valid JSON in this exact structure:
 		},
 		Temperature: 0.0,
 	}
+	reqPayload = agent.PrepareRequestMetadata(reqPayload, identity)
 
 	routerCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

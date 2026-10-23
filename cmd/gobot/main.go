@@ -323,7 +323,7 @@ func main() {
 
 			if cmd == "/init" {
 				initLLMClient := agent.NewDefaultLLMClient(&http.Client{Timeout: 15 * time.Minute}, agent.GetBaseURL())
-				handleInitCommand(context.Background(), initLLMClient, modelID, registry, security, ctxManager, &messages, maxContextLength)
+				handleInitCommand(context.Background(), initLLMClient, modelID, registry, security, ctxManager, &messages, maxContextLength, types.RequestIdentity{SessionID: sessionID})
 				fmt.Println()
 				continue
 			}
@@ -338,6 +338,7 @@ func main() {
 					promptManager,
 					arg,
 					maxContextLength,
+					types.RequestIdentity{SessionID: sessionID},
 				)
 				fmt.Println()
 				continue
@@ -353,7 +354,7 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(query)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				handleBtwCommand(context.Background(), llmClient, modelID, security, messages, fullSystemContent, query, maxContextLength)
+				handleBtwCommand(context.Background(), llmClient, modelID, security, messages, fullSystemContent, query, maxContextLength, types.RequestIdentity{SessionID: sessionID})
 				fmt.Println()
 				continue
 			}
@@ -416,7 +417,7 @@ func main() {
 				routeReason = "Fast-path: Single-file edit / code explanation / basic script detected"
 			} else {
 				stopSpinner := startSpinner("Evaluating prompt route with Router Model", security.GetMode().Emoji(), messages, maxContextLength)
-				result := classifyWithRouter(context.Background(), llmClient, modelsCfg, input)
+				result := classifyWithRouter(context.Background(), llmClient, modelsCfg, input, types.RequestIdentity{SessionID: sessionID})
 				stopSpinner()
 
 				routeDecision = result.Route

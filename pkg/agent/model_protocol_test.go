@@ -122,6 +122,24 @@ func TestQwenProfileDefaultsAndExplicitZeroTemperature(t *testing.T) {
 	}
 }
 
+func TestPrepareRequestMetadataFillsMissingIdentityAndPreservesExplicitValues(t *testing.T) {
+	prepared := PrepareRequestMetadata(types.ChatRequest{}, types.RequestIdentity{SessionID: "session-a", UserID: "user-a"})
+	if prepared.SessionID != "session-a" || prepared.UserID != "user-a" || prepared.RequestID == "" {
+		t.Fatalf("request identity not populated: %+v", prepared)
+	}
+	firstRequestID := prepared.RequestID
+
+	explicit := PrepareRequestMetadata(types.ChatRequest{
+		SessionID: "request-session", UserID: "request-user", RequestID: "request-id",
+	}, types.RequestIdentity{SessionID: "fallback-session", UserID: "fallback-user"})
+	if explicit.SessionID != "request-session" || explicit.UserID != "request-user" || explicit.RequestID != "request-id" {
+		t.Fatalf("explicit request identity was overwritten: %+v", explicit)
+	}
+	if firstRequestID == explicit.RequestID {
+		t.Fatalf("generated and explicit request IDs unexpectedly matched: %q", firstRequestID)
+	}
+}
+
 func TestDirectQwenPayloadKeepsZeroTemperatureAndCarriesTemplateKwargs(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any

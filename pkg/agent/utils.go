@@ -263,17 +263,11 @@ func ApplyModelProfileDefaults(req types.ChatRequest) types.ChatRequest {
 // PrepareLoopRequest adds stable session and unique request identity before a
 // request reaches even a fake or alternate LLMClient implementation.
 func PrepareLoopRequest(lctx *LoopContext, req types.ChatRequest) types.ChatRequest {
+	var identity types.RequestIdentity
 	if lctx != nil {
-		if req.SessionID == "" {
-			req.SessionID = loopSessionID(lctx)
-		}
-		if req.UserID == "" {
-			req.UserID = lctx.UserID
-		}
+		identity = types.RequestIdentity{SessionID: loopSessionID(lctx), UserID: lctx.UserID}
 	}
-	if req.RequestID == "" {
-		req.RequestID = types.NewRequestID()
-	}
+	req = PrepareRequestMetadata(req, identity)
 	if !req.TemperatureSet && req.Temperature == 0 {
 		profile := config.ProfileForModel(req.Model)
 		if profile.DefaultTemperature != 0 {
@@ -284,6 +278,21 @@ func PrepareLoopRequest(lctx *LoopContext, req types.ChatRequest) types.ChatRequ
 	}
 	req.TemperatureSet = true
 	return ApplyModelProfileDefaults(req)
+}
+
+// PrepareRequestMetadata fills request identity before a request reaches any
+// LLMClient implementation, including test doubles that do not use HTTP.
+func PrepareRequestMetadata(req types.ChatRequest, identity types.RequestIdentity) types.ChatRequest {
+	if req.SessionID == "" {
+		req.SessionID = identity.SessionID
+	}
+	if req.UserID == "" {
+		req.UserID = identity.UserID
+	}
+	if req.RequestID == "" {
+		req.RequestID = types.NewRequestID()
+	}
+	return req
 }
 
 func loopSessionID(lctx *LoopContext) string {
