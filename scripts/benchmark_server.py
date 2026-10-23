@@ -354,8 +354,8 @@ def run_benchmark(
         raise ValueError("repeats must be at least 1")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a positive finite number")
-    if mode not in {"all", "short", "long", "decode", "cache"}:
-        raise ValueError("mode must be all, short, long, decode, or cache")
+    if mode not in {"all", "core", "short", "long", "decode", "cache"}:
+        raise ValueError("mode must be all, core, short, long, decode, or cache")
     if draft_block_size is not None and (type(draft_block_size) is not int or not 1 <= draft_block_size <= 8):
         raise ValueError("draft block size must be an integer from 1 through 8")
     output = Path(output)
@@ -418,15 +418,15 @@ def run_benchmark(
             warmup_session = uuid.uuid4().hex
             perform("warmup", 1, warmup_session, _short_messages(), expected_content="benchmark ready.")
 
-            if mode in ("all", "short"):
+            if mode in ("all", "core", "short"):
                 for iteration in range(1, repeats + 1):
                     perform("short", iteration, uuid.uuid4().hex, _short_messages(), expected_content="benchmark ready.")
 
-            if mode in ("all", "long"):
+            if mode in ("all", "core", "long"):
                 for iteration in range(1, repeats + 1):
                     perform("long", iteration, uuid.uuid4().hex, source_messages, expected_content="READY")
 
-            if mode in ("all", "decode"):
+            if mode in ("all", "core", "decode"):
                 for iteration in range(1, repeats + 1):
                     perform("decode", iteration, uuid.uuid4().hex, _decode_messages(), max_tokens=DEFAULT_MAX_TOKENS)
 
@@ -483,8 +483,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS, help="independent short/long sessions (default: 3)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="per-request timeout in seconds (default: 300)")
     parser.add_argument("--draft-block-size", type=int, help="optional MTP draft block size (1..8)")
-    parser.add_argument("--mode", choices=("all", "short", "long", "decode", "cache"), default="all",
-                        help="run selected cases; use short for an exploratory probe; every mode includes one short warmup")
+    parser.add_argument("--mode", choices=("all", "core", "short", "long", "decode", "cache"), default="all",
+                        help="run selected cases; core runs short, long, and decode without cache cases; "
+                             "use short for an exploratory probe; every mode includes one short warmup")
     parser.add_argument("--thinking", choices=("on", "off"), default="off",
                         help="set the server thinking control (default: off)")
     parser.add_argument("--server-pid", type=int, help="optional server PID for before/after RSS/system memory snapshots")

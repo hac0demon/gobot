@@ -107,6 +107,34 @@ class BenchmarkServerTests(unittest.TestCase):
         self.assertIn("median wall=", status.getvalue())
         self.assertNotIn("TTFT", status.getvalue())
 
+    def test_core_mode_runs_short_long_decode_without_cache_triplets(self):
+        payloads = []
+
+        def opener(request, timeout):
+            payloads.append(json.loads(request.data.decode("utf-8")))
+            return response_for_request(request)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "core.jsonl"
+            summary = benchmark_server.run_benchmark(
+                endpoint="http://localhost/v1/chat/completions",
+                model="test-model",
+                label="core",
+                output=output,
+                mode="core",
+                repeats=1,
+                timeout=5,
+                opener=opener,
+                memory_sampler=lambda _pid: None,
+                status_stream=io.StringIO(),
+            )
+            rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+
+        self.assertEqual([row["scenario"] for row in rows[:-1]], ["warmup", "short", "long", "decode"])
+        self.assertEqual(len(payloads), 4)
+        self.assertEqual(set(summary["scenarios"]), {"warmup", "short", "long", "decode"})
+        self.assertFalse(any(row["scenario"].startswith("cache_") for row in rows[:-1]))
+
     def test_cache_case_reuses_session_and_appends_returned_assistant(self):
         sent = []
 
