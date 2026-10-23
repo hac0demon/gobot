@@ -31,6 +31,30 @@ model-specific:
   A model warmup loads model weights; it does not by itself establish a
   reusable prompt prefix.
 
+## Embeddings
+
+The registered Jina code embedder has an 8192-token model/tokenizer limit.
+Requests above the effective model limit are rejected; the server does not
+silently truncate them. OpenAI and Ollama embedding endpoints share the same
+batch path, pass the tokenizer attention mask, and use the model's normalized
+`text_embeds` output when available. Generic token-level outputs use
+attention-mask-aware mean pooling.
+
+Stored vectors produced by older server code may have been pooled without the
+attention mask and left unnormalized. Regenerate stored embeddings consistently
+before mixing them with vectors from this path. Single, unpadded inputs may
+differ mostly by vector normalization, but padded batches could also change the
+pooled contents because padding participated in the older path.
+
+Embedding requests use the same serialized native MLX worker as generation, so
+an active embedding call can delay chat inference. For isolated cleanup
+experiments, `GOBOT_EMBEDDING_GC_COLLECT` and
+`GOBOT_EMBEDDING_CLEAR_METAL_CACHE` each default to `1`, preserving the current
+eager cleanup behavior; setting either to `0` disables only that cleanup step.
+These switches are benchmark controls, not performance recommendations. The
+effect on steady-state embedding latency and memory pressure has not been
+established.
+
 Prefill is chunked, with a default step of 512 tokens controlled by
 `MLX_PREFILL_STEP_SIZE` (clamped by the runtime). The prompt plus requested
 output must fit the model context limit. Anthropic-compatible `thinking` blocks

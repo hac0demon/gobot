@@ -205,7 +205,7 @@ MODEL_REGISTRY = {
         "family": "embedding",
         "backend": "mlx_vlm",
         "model": os.path.expanduser("~/moe/mlx-community/jina_embeddings_v2_base_code"),
-        "max_context_size": 131072,
+        "max_context_size": 8192,
         "chat_template": None
     }
 }
@@ -1378,44 +1378,147 @@ def _sync_execute_generation(*args, **kwargs):
         manager.finish_request(worker_request_id)
 
 
+def _embedding_token_limit(model, processor, config_obj, registry_config):
+    """Use the narrowest configured, model, and tokenizer sequence limit."""
+    limits = []
+
+    def add_limit(value):
+        try:
+            value = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return
+        # Tokenizers sometimes use huge sentinel values for "unbounded".
+        if 0 < value < 1_000_000_000:
+            limits.append(value)
+
+    add_limit(registry_config.get("max_context_size"))
+    candidates = [config_obj, getattr(model, "config", None)]
+    tokenizer = getattr(processor, "tokenizer", processor)
+    candidates.append(tokenizer)
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        for key in ("max_position_embeddings", "model_max_length", "max_seq_len"):
+            value = candidate.get(key) if isinstance(candidate, dict) else getattr(candidate, key, None)
+            add_limit(value)
+    return min(limits) if limits else 8192
+
+
+def _call_with_attention_mask(function, input_ids, attention_mask):
+    """Pass masks when a model method advertises support, preserving older wrappers."""
+    try:
+        parameters = inspect.signature(function).parameters.values()
+        supports_mask = any(
+            p.name == "attention_mask" or p.kind == inspect.Parameter.VAR_KEYWORD
+            for p in parameters
+        )
+    except (TypeError, ValueError):
+        supports_mask = False
+    if supports_mask:
+        return function(input_ids, attention_mask=attention_mask)
+    return function(input_ids)
+
+
+def _embedding_result_value(output):
+    if isinstance(output, dict):
+        return output.get("text_embeds"), output.get("last_hidden_state")
+    return getattr(output, "text_embeds", None), getattr(output, "last_hidden_state", None)
+
+
+def _masked_mean_pool(hidden_states, attention_mask):
+    expanded = mx.expand_dims(attention_mask, -1)
+    expanded = mx.broadcast_to(expanded, hidden_states.shape).astype(mx.float32)
+    summed = mx.sum(hidden_states * expanded, axis=1)
+    counts = mx.maximum(mx.sum(expanded, axis=1), 1e-9)
+    return summed / counts
+
+
+def _compute_embeddings(model, processor, config_obj, registry_config, inputs):
+    """Tokenize once and use the model's semantic embedding output when available."""
+    if not inputs:
+        raise HTTPException(status_code=400, detail="Embedding input must contain at least one item.")
+
+    tokenizer = getattr(processor, "tokenizer", processor)
+    batch = tokenizer(inputs, padding=True, truncation=False, return_tensors="np")
+    input_ids = mx.array(batch["input_ids"])
+    attention_values = batch.get("attention_mask")
+    if attention_values is None:
+        # With no tokenizer mask, all positions are considered valid. A padded
+        # batch should provide a mask; this fallback keeps single-item tokenizers usable.
+        attention_values = [[1] * int(input_ids.shape[-1]) for _ in range(int(input_ids.shape[0]))]
+    attention_mask = mx.array(attention_values)
+
+    limit = _embedding_token_limit(model, processor, config_obj, registry_config)
+    input_length = int(input_ids.shape[-1])
+    if input_length > limit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Embedding input uses up to {input_length} tokens, exceeding the {limit}-token model limit.",
+        )
+
+    embeddings = None
+    embed_method = getattr(model, "embed", None)
+    if callable(embed_method):
+        output = _call_with_attention_mask(embed_method, input_ids, attention_mask)
+        semantic_embeddings, hidden_states = _embedding_result_value(output)
+        embeddings = semantic_embeddings if semantic_embeddings is not None else hidden_states
+        if embeddings is None:
+            embeddings = output
+    else:
+        output = _call_with_attention_mask(model, input_ids, attention_mask)
+        semantic_embeddings, hidden_states = _embedding_result_value(output)
+        if semantic_embeddings is not None:
+            embeddings = semantic_embeddings
+        else:
+            if hidden_states is None and isinstance(output, tuple) and output:
+                output = output[0]
+            elif hidden_states is not None:
+                output = hidden_states
+            if len(getattr(output, "shape", ())) == 3:
+                embeddings = _masked_mean_pool(output, attention_mask)
+            else:
+                embeddings = output
+
+    if len(getattr(embeddings, "shape", ())) == 3:
+        embeddings = _masked_mean_pool(embeddings, attention_mask)
+    mx.eval(embeddings)
+    return batch, input_ids, embeddings, embeddings.tolist(), sum(
+        sum(int(value) for value in row) for row in attention_values
+    ), limit
+
+
+def _embedding_cleanup():
+    """Keep historical eager cleanup by default; allow isolated benchmark toggles."""
+    if os.environ.get("GOBOT_EMBEDDING_GC_COLLECT", "1").strip().lower() not in {"0", "false", "no", "off"}:
+        gc.collect()
+    if os.environ.get("GOBOT_EMBEDDING_CLEAR_METAL_CACHE", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return
+    if hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+        mx.metal.clear_cache()
+    else:
+        mx.clear_cache()
+
+
 def _sync_create_embeddings_inner(request: EmbeddingRequest):
     friendly_name = request.model.lower().replace(":latest", "")
     if friendly_name not in MODEL_REGISTRY:
         raise HTTPException(status_code=400, detail=f"Model '{request.model}' not supported.")
 
     model_last_accessed[friendly_name] = time.time()
-    start_time = time.time()  # Start timing
+    start_time = time.time()
     model, _, processor, config_obj = manager.get_model_bundle(friendly_name, text_only=True)
     inputs = request.input if isinstance(request.input, list) else [request.input]
-    
-    try:
-        tokenizer = getattr(processor, "tokenizer", processor)
-        batch = tokenizer(inputs, padding=True, return_tensors="np")
-        input_ids = mx.array(batch["input_ids"])
-        input_length = int(input_ids.shape[-1])
-        limit = int(MODEL_REGISTRY[friendly_name].get("max_context_size", 8192))
-        if input_length > limit:
-            raise HTTPException(status_code=400, detail=f"Embedding input uses {input_length} tokens, exceeding the {limit}-token context.")
-        
-        if hasattr(model, "embed"):
-            embeddings = model.embed(input_ids)
-        else:
-            out = model(input_ids)
-            if isinstance(out, tuple): out = out[0]
-            elif hasattr(out, "last_hidden_state"): out = out.last_hidden_state
-            embeddings = mx.mean(out, axis=1)
 
-        embeddings_list = embeddings.tolist()
+    try:
+        batch, input_ids, embeddings, embeddings_list, total_tokens, _ = _compute_embeddings(
+            model, processor, config_obj, MODEL_REGISTRY[friendly_name], inputs
+        )
         data = [{"object": "embedding", "embedding": emb, "index": i} for i, emb in enumerate(embeddings_list)]
-        total_tokens = int(input_ids.size)
-        
-        # --- RECORD EMBEDDING STATS ---
         duration = time.time() - start_time
         emb_tps = total_tokens / max(duration, 0.001)
-        stats_tracker.record(friendly_name, emb_tps, 0.0)  # Record as prefill, 0 generation
+        stats_tracker.record(friendly_name, emb_tps, 0.0)
         model_last_accessed[friendly_name] = time.time()
         logger.info(f"⚡ Embedding completed in {duration:.2f}s | Speed: {emb_tps:.1f} tok/s")
-        
         return {
             "object": "list",
             "data": data,
@@ -1430,14 +1533,8 @@ def _sync_create_embeddings_inner(request: EmbeddingRequest):
     finally:
         if 'input_ids' in locals(): del input_ids
         if 'embeddings' in locals(): del embeddings
-        if 'out' in locals(): del out
         if 'batch' in locals(): del batch
-        gc.collect()
-        # Force Apple Metal to purge Autorelease Pool immediately
-        if hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
-            mx.metal.clear_cache()
-        else:
-            mx.clear_cache()
+        _embedding_cleanup()
 
 def _sync_create_embeddings(request: EmbeddingRequest):
     with manager.worker_lock:
@@ -1460,33 +1557,16 @@ def _sync_create_ollama_embeddings_inner(request: OllamaEmbedRequest, is_legacy:
     inputs = raw_input if isinstance(raw_input, list) else [raw_input]
     
     try:
-        tokenizer = getattr(processor, "tokenizer", processor)
-        batch = tokenizer(inputs, padding=True, return_tensors="np")
-        input_ids = mx.array(batch["input_ids"])
-        input_length = int(input_ids.shape[-1])
-        limit = int(MODEL_REGISTRY[friendly_name].get("max_context_size", 8192))
-        if input_length > limit:
-            raise HTTPException(status_code=400, detail=f"Embedding input uses {input_length} tokens, exceeding the {limit}-token context.")
-        
-        if hasattr(model, "embed"):
-            embeddings = model.embed(input_ids)
-        else:
-            out = model(input_ids)
-            if isinstance(out, tuple): out = out[0]
-            elif hasattr(out, "last_hidden_state"): out = out.last_hidden_state
-            embeddings = mx.mean(out, axis=1)
-
-        embeddings_list = embeddings.tolist()
-        total_tokens = int(input_ids.size)
-        
-        # --- RECORD EMBEDDING STATS ---
+        batch, input_ids, embeddings, embeddings_list, total_tokens, _ = _compute_embeddings(
+            model, processor, config_obj, MODEL_REGISTRY[friendly_name], inputs
+        )
         duration_sec = time.time() - start_time
         duration_ns = int(duration_sec * 1e9)
         emb_tps = total_tokens / max(duration_sec, 0.001)
         stats_tracker.record(friendly_name, emb_tps, 0.0)
         model_last_accessed[friendly_name] = time.time()
         logger.info(f"⚡ Ollama Embedding completed in {duration_sec:.2f}s | Speed: {emb_tps:.1f} tok/s")
-        
+
         if is_legacy:
             return {"embedding": embeddings_list[0]}
         else:
@@ -1504,14 +1584,8 @@ def _sync_create_ollama_embeddings_inner(request: OllamaEmbedRequest, is_legacy:
     finally:
         if 'input_ids' in locals(): del input_ids
         if 'embeddings' in locals(): del embeddings
-        if 'out' in locals(): del out
         if 'batch' in locals(): del batch
-        gc.collect()
-        # Force Apple Metal to purge Autorelease Pool immediately
-        if hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
-            mx.metal.clear_cache()
-        else:
-            mx.clear_cache()
+        _embedding_cleanup()
 
 # =========================================================
 # ASYNC WRAPPERS (Queueing)
