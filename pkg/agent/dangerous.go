@@ -66,6 +66,35 @@ type SecurityGuard struct {
 	sessionAllowed map[string]bool
 	projectAllowed map[string]bool
 	whitelistFile  string
+	nonInteractive bool
+	approval       func(ApprovalRequest) ApprovalDecision
+}
+
+// ApprovalDecision is the explicit result of an interactive execution approval.
+type ApprovalDecision int
+
+const (
+	ApprovalDeny ApprovalDecision = iota
+	ApprovalAllowSession
+	ApprovalAllowProject
+	ApprovalAllowOnce
+)
+
+// ApprovalRequest describes the operation waiting for user approval.
+type ApprovalRequest struct {
+	ToolName        string
+	Detail          string
+	SafeguardReason string
+	Mode            OperatingMode
+}
+
+func (s *SecurityGuard) SetApprovalCallback(callback func(ApprovalRequest) ApprovalDecision) {
+	s.approval = callback
+}
+
+// SetNonInteractive disables terminal prompts. Unapproved operations fail closed.
+func (s *SecurityGuard) SetNonInteractive(nonInteractive bool) {
+	s.nonInteractive = nonInteractive
 }
 
 func drainStdin() {
@@ -178,63 +207,78 @@ func ExtractBaseExecutable(detail string) string {
 	return filepath.Base(fields[0])
 }
 
-// IsReadOnlyGitCommand detects read-only git operations (e.g. status, log, diff, show, branch, blame).
+// IsReadOnlyGitCommand conservatively recognizes a small set of Git inspection commands.
 func IsReadOnlyGitCommand(cmd string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if !strings.HasPrefix(trimmed, "git ") && trimmed != "git" {
+	fields, ok := safeCommandFields(cmd)
+	if !ok || len(fields) < 2 || fields[0] != "git" {
 		return false
 	}
-	// Reject commands using output redirection or mutation operators
-	if strings.Contains(trimmed, ">") || strings.Contains(trimmed, ">>") || strings.Contains(trimmed, "|") {
-		return false
-	}
-
-	fields := strings.Fields(trimmed)
-	if len(fields) < 2 {
-		return true // 'git' or 'git '
-	}
-
-	subCmd := strings.ToLower(fields[1])
-	readOnlySubCmds := map[string]bool{
-		"status": true, "log": true, "diff": true, "show": true,
-		"branch": true, "tag": true, "blame": true, "check-ignore": true,
-		"rev-parse": true, "ls-files": true, "version": true, "help": true,
-		"shortlog": true, "describe": true,
-	}
-
-	if readOnlySubCmds[subCmd] {
-		return true
-	}
-
-	if subCmd == "remote" && len(fields) >= 3 {
-		act := strings.ToLower(fields[2])
-		if act == "add" || act == "remove" || act == "rm" || act == "set-url" || act == "rename" {
+	args := fields[2:]
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		if lower == "-c" || lower == "--config-env" || strings.HasPrefix(lower, "--config-env=") ||
+			strings.HasPrefix(lower, "--ext-diff") || strings.HasPrefix(lower, "--textconv") || strings.HasPrefix(lower, "--exec") ||
+			strings.HasPrefix(lower, "--output") || strings.HasPrefix(lower, "--pager") {
 			return false
 		}
-		return true
 	}
-
-	return false
+	subcommand := strings.ToLower(fields[1])
+	switch subcommand {
+	case "status", "log", "diff", "show", "blame", "check-ignore", "rev-parse", "ls-files", "version", "shortlog", "describe":
+		return true
+	case "branch":
+		// Listing options only. A branch name or mutation option is rejected.
+		for _, arg := range args {
+			switch strings.ToLower(arg) {
+			case "-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "--show-current", "--verbose":
+			default:
+				return false
+			}
+		}
+		return true
+	case "tag":
+		// Tags are read-only only when listing; a positional name creates a tag.
+		for _, arg := range args {
+			switch strings.ToLower(arg) {
+			case "-l", "--list", "-n", "--no-signature":
+			default:
+				return false
+			}
+		}
+		return true
+	case "remote":
+		if len(args) == 0 {
+			return true
+		}
+		switch strings.ToLower(args[0]) {
+		case "-v", "--verbose":
+			return len(args) == 1
+		case "show", "get-url":
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }
 
-// IsSafeReadCommand detects read-only terminal commands (ls, cat, grep, pwd, etc.)
-func IsSafeReadCommand(cmd string) bool {
+// safeCommandFields rejects shell syntax before tokenizing a single simple command.
+func safeCommandFields(cmd string) ([]string, bool) {
 	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsAny(trimmed, ";|&><$`\\'\"(){}[]*?#\n\r") {
+		return nil, false
+	}
+	return strings.Fields(trimmed), true
+}
+
+// IsSafeReadCommand only recognizes a single, simple command with a read-only shape.
+func IsSafeReadCommand(cmd string) bool {
+	fields, ok := safeCommandFields(cmd)
+	if !ok || len(fields) == 0 {
 		return false
 	}
-
-	// Reject commands using output redirection
-	if strings.Contains(trimmed, ">") || strings.Contains(trimmed, ">>") {
-		return false
-	}
-
-	fields := strings.Fields(trimmed)
-	if len(fields) == 0 {
-		return false
-	}
-
-	baseCmd := filepath.Base(fields[0])
+	baseCmd := fields[0]
 	safeCmds := map[string]bool{
 		"ls": true, "cat": true, "head": true, "tail": true, "pwd": true,
 		"grep": true, "find": true, "wc": true, "which": true, "echo": true,
@@ -242,10 +286,26 @@ func IsSafeReadCommand(cmd string) bool {
 	}
 
 	if safeCmds[baseCmd] {
+		if baseCmd == "file" {
+			for _, arg := range fields[1:] {
+				if strings.EqualFold(arg, "-C") || strings.EqualFold(arg, "--compile") {
+					return false
+				}
+			}
+		}
+		if baseCmd == "find" {
+			for _, arg := range fields[1:] {
+				lower := strings.ToLower(arg)
+				if lower == "-exec" || lower == "-execdir" || lower == "-ok" || lower == "-okdir" ||
+					lower == "-delete" || strings.HasPrefix(lower, "-fprint") || lower == "-fls" {
+					return false
+				}
+			}
+		}
 		return true
 	}
 
-	return IsReadOnlyGitCommand(trimmed)
+	return IsReadOnlyGitCommand(cmd)
 }
 
 func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
@@ -270,54 +330,51 @@ func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
 
 func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, detail string) (bool, string) {
 	truncatedDetail := TruncateString(detail, 140)
+	terminal := toolName == "run_terminal_command" || toolName == "shell_exec"
+	readOnlyCommand := terminal && IsSafeReadCommand(detail)
+	if s.mode == ModePlan && ((isDangerous && !terminal) || isPlanModeMutation(toolName) || (terminal && !readOnlyCommand)) {
+		return false, "Blocked in Read-Only (PLAN) mode."
+	}
 
 	needsPrompt := false
 	var safeguardReason string
-
-	// 1. Static safeguard validation for terminal execution
-	if toolName == "run_terminal_command" || toolName == "shell_exec" {
+	if terminal {
 		if isSafe, reason := s.ValidateCommand(detail); !isSafe {
 			safeguardReason = reason
-			needsPrompt = true // Force user intervention instead of hard-blocking
+			needsPrompt = true
 		}
 	}
-
-	// 2. ALWAYS AUTO-APPROVE READ-ONLY COMMANDS (if no safeguard triggered)
-	if !needsPrompt && (toolName == "run_terminal_command" || toolName == "shell_exec" || (strings.HasPrefix(toolName, "git_") && toolName != "git_commit")) && IsSafeReadCommand(detail) {
-		if s.mode == ModeAuto || s.mode == ModeAcceptEdits || s.mode == ModePlan {
-			fmt.Printf("\033[33m%s Auto-authorizing read-only command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
-			return true, ""
-		}
+	if !needsPrompt && readOnlyCommand && (s.mode == ModeAuto || s.mode == ModeAcceptEdits || s.mode == ModePlan) {
+		fmt.Printf("\033[33m%s Auto-authorizing read-only command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
+		return true, ""
 	}
 
-	// 3. Check Whitelist Caches (Bypass prompt if previously allowed by user)
+	// Terminal grants are exact-command only. Typed tools may use a tool-wide grant.
+	// Legacy executable-wide and shell-tool-wide whitelist entries are intentionally ignored.
 	cacheKey := fmt.Sprintf("%s:%s", toolName, detail)
-	baseKey := fmt.Sprintf("%s:%s", toolName, ExtractBaseExecutable(detail))
-
-	if s.sessionAllowed[cacheKey] || s.projectAllowed[cacheKey] ||
-		s.sessionAllowed[baseKey] || s.projectAllowed[baseKey] ||
-		s.sessionAllowed[toolName] || s.projectAllowed[toolName] {
-		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (Whitelisted)\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
+	allowed := s.sessionAllowed[cacheKey] || s.projectAllowed[cacheKey]
+	if !terminal {
+		allowed = allowed || s.sessionAllowed[toolName] || s.projectAllowed[toolName]
+	}
+	if allowed {
+		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (explicitly allowed)\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
 		return true, ""
 	}
 
 	// 4. Mode-based prompt routing
 	switch s.mode {
 	case ModeAuto:
-		if isDangerous || toolName == "run_terminal_command" || toolName == "shell_exec" {
+		if isDangerous || terminal {
 			needsPrompt = true
 		}
 
 	case ModeAcceptEdits:
-		if toolName == "run_terminal_command" || toolName == "shell_exec" {
+		if terminal || (isDangerous && !isEditTool(toolName)) {
 			needsPrompt = true
 		}
 
 	case ModePlan:
-		if isDangerous || toolName == "modify_file_regex" || toolName == "code_editor" || toolName == "shell_exec" {
-			fmt.Printf("\033[31m🔍 [PLAN MODE] Mutative tool '%s' blocked in Read-Only mode.\033[0m\n", toolName)
-			return false, "Blocked in Read-Only (PLAN) mode."
-		}
+		// Non-mutating typed tools may continue in plan mode.
 
 	case ModeManual:
 		needsPrompt = true
@@ -326,8 +383,16 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	if !needsPrompt {
 		return true, ""
 	}
+	if s.approval != nil {
+		return s.applyApprovalDecision(s.approval(ApprovalRequest{
+			ToolName: toolName, Detail: detail, SafeguardReason: safeguardReason, Mode: s.mode,
+		}), cacheKey)
+	}
+	if s.nonInteractive {
+		return false, "Execution denied: no approval callback is available in non-interactive mode."
+	}
 
-	// Flush stdin to prevent auto-selecting Choice 1 from trailing newlines
+	// Flush stdin to prevent auto-selecting a choice from a trailing newline.
 	drainStdin()
 
 	// 5. Interactive 4-Option Prompt with Safeguard Notice
@@ -339,28 +404,66 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	if safeguardReason != "" {
 		fmt.Printf("   \033[33mNotice: %s\033[0m\n", safeguardReason)
 	}
-	fmt.Println("   1. Allow in this session (default)")
+	fmt.Println("   1. Allow in this session")
 	fmt.Println("   2. Allow for this project (remember)")
 	fmt.Println("   3. Allow this time")
 	fmt.Println("   4. Disallow")
-	fmt.Print("\033[1;31mChoice [1-4] (default 1): \033[0m")
+	fmt.Print("\033[1;31mChoice [1-4] (default deny): \033[0m")
 
 	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
+	input, readErr := reader.ReadString('\n')
 	input = strings.TrimSpace(input)
-
-	if input == "" || input == "1" {
-		s.sessionAllowed[cacheKey] = true
-		s.sessionAllowed[baseKey] = true
-		return true, ""
-	} else if input == "2" {
-		s.projectAllowed[cacheKey] = true
-		s.projectAllowed[baseKey] = true
-		s.saveProjectWhitelist() // Persist to disk immediately
-		return true, ""
-	} else if input == "3" {
-		return true, ""
+	if readErr != nil || input == "" {
+		return false, "User approval was not received."
 	}
+	switch input {
+	case "1":
+		return s.applyApprovalDecision(ApprovalAllowSession, cacheKey)
+	case "2":
+		return s.applyApprovalDecision(ApprovalAllowProject, cacheKey)
+	case "3":
+		return s.applyApprovalDecision(ApprovalAllowOnce, cacheKey)
+	default:
+		return false, "User disallowed execution."
+	}
+}
 
-	return false, "User disallowed execution."
+func isPlanModeMutation(toolName string) bool {
+	switch toolName {
+	case "modify_file_regex", "code_editor", "git_commit":
+		return true
+	default:
+		return false
+	}
+}
+
+func isEditTool(toolName string) bool {
+	switch toolName {
+	case "write_file", "code_editor", "batch_write_files", "modify_file_regex":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *SecurityGuard) applyApprovalDecision(decision ApprovalDecision, cacheKey string) (bool, string) {
+	switch decision {
+	case ApprovalAllowSession:
+		if s.sessionAllowed == nil {
+			s.sessionAllowed = make(map[string]bool)
+		}
+		s.sessionAllowed[cacheKey] = true
+		return true, ""
+	case ApprovalAllowProject:
+		if s.projectAllowed == nil {
+			s.projectAllowed = make(map[string]bool)
+		}
+		s.projectAllowed[cacheKey] = true
+		s.saveProjectWhitelist()
+		return true, ""
+	case ApprovalAllowOnce:
+		return true, ""
+	default:
+		return false, "User disallowed execution."
+	}
 }

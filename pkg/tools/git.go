@@ -114,7 +114,7 @@ type GitCommitTool struct{}
 func (t *GitCommitTool) Name() string {
 	return "git_commit"
 }
-func (t *GitCommitTool) IsDangerous() bool { return false }
+func (t *GitCommitTool) IsDangerous() bool { return true }
 
 func (t *GitCommitTool) Definition() ToolDefinition {
 	return ToolDefinition{
