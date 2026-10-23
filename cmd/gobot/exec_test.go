@@ -61,6 +61,7 @@ func TestHeadlessExecSubprocessOutputFormatsAreMachineClean(t *testing.T) {
 	for _, format := range []string{"stream-json", "json", "text"} {
 		t.Run(format, func(t *testing.T) {
 			home := t.TempDir()
+			workspace := t.TempDir()
 			configDir := filepath.Join(home, ".gobot")
 			if err := os.MkdirAll(configDir, 0700); err != nil {
 				t.Fatal(err)
@@ -69,6 +70,7 @@ func TestHeadlessExecSubprocessOutputFormatsAreMachineClean(t *testing.T) {
 				t.Fatal(err)
 			}
 			command := exec.Command(os.Args[0], "-test.run=^TestHeadlessExecSubprocessHelper$")
+			command.Dir = workspace
 			command.Env = append(os.Environ(),
 				"GOBOT_HEADLESS_TEST_HELPER=1",
 				"GOBOT_HEADLESS_TEST_FORMAT="+format,
@@ -79,6 +81,14 @@ func TestHeadlessExecSubprocessOutputFormatsAreMachineClean(t *testing.T) {
 			command.Stdout, command.Stderr = &stdout, &stderr
 			if err := command.Run(); err != nil {
 				t.Fatalf("headless subprocess failed: %v\nstderr:\n%s\nstdout:\n%s", err, stderr.String(), stdout.String())
+			}
+			sessionDirs, err := os.ReadDir(filepath.Join(workspace, ".gobot", "sessions"))
+			if err != nil || len(sessionDirs) == 0 || !sessionDirs[0].IsDir() {
+				t.Fatalf("headless subprocess did not create a session directory in its workspace: entries=%v err=%v", sessionDirs, err)
+			}
+			sessionFiles, err := os.ReadDir(filepath.Join(workspace, ".gobot", "sessions", sessionDirs[0].Name()))
+			if err != nil || len(sessionFiles) == 0 {
+				t.Fatalf("headless subprocess did not write session artifacts in its workspace: entries=%v err=%v", sessionFiles, err)
 			}
 			switch format {
 			case "stream-json":
