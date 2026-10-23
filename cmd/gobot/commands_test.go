@@ -40,3 +40,16 @@ func TestLoadProjectInstructionsCanonicalFileAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInitPromptTargetsCanonicalInstructionsFile(t *testing.T) {
+	prompt := buildInitPrompt("- **read**: reads files", "./main.go")
+	if !strings.Contains(prompt, "generate a production-grade AGENTS.md file") || !strings.Contains(prompt, "Generate an AGENTS.md document") {
+		t.Fatalf("init prompt does not target AGENTS.md: %q", prompt)
+	}
+	if strings.Contains(prompt, "AGENT.md") {
+		t.Fatalf("init prompt still references legacy AGENT.md: %q", prompt)
+	}
+	if !strings.Contains(prompt, "- **read**: reads files") || !strings.Contains(prompt, "./main.go") {
+		t.Fatalf("init prompt omitted supplied workspace context: %q", prompt)
+	}
+}

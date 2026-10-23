@@ -227,7 +227,7 @@ func handleInitCommand(
 	maxContextLength int,
 	identity types.RequestIdentity,
 ) {
-	fmt.Println("\n\033[35m🚀 Running /init Project Analysis & AGENT.md Generator...\033[0m")
+	fmt.Println("\n\033[35m🚀 Running /init Project Analysis & AGENTS.md Generator...\033[0m")
 
 	var toolsCatalog strings.Builder
 	for _, tool := range registry.GetDefinitions() {
@@ -250,22 +250,10 @@ func handleInitCommand(
 		return nil
 	})
 
-	initPrompt := fmt.Sprintf(`Analyze this workspace structure and registered agent tools to generate a production-grade AGENT.md file.
-
-[REGISTERED AGENT TOOLS & CAPABILITIES]:
-%s
-
-[WORKSPACE FILE TREE]:
-%s
-
-Generate an AGENT.md document containing:
-1. **Overview & Architecture**: Key components, entry points, and design patterns.
-2. **Build & Test Commands**: Standard execution, formatting, and test invocation steps.
-3. **Tooling & Capabilities**: A dedicated section explaining how the agent should leverage available tools (e.g. ast-grep for code queries, file editing tools, MCP integrations).
-4. **Development Conventions**: Project-specific rules and guidelines.`, toolsCatalog.String(), treeBuilder.String())
+	initPrompt := buildInitPrompt(toolsCatalog.String(), treeBuilder.String())
 
 	initMessages := []types.Message{
-		{Role: "system", Content: "You are an expert software architect initializing a developer agent instructions file (AGENT.md)."},
+		{Role: "system", Content: "You are an expert software architect initializing the canonical developer instructions file (AGENTS.md)."},
 		{Role: "user", Content: initPrompt},
 	}
 
@@ -284,7 +272,7 @@ Generate an AGENT.md document containing:
 	}
 	reqPayload = agent.PrepareRequestMetadata(reqPayload, identity)
 
-	phrase := "Analyzing codebase & tool capabilities to generate AGENT.md"
+	phrase := "Analyzing codebase & tool capabilities to generate AGENTS.md"
 	stopSpinner := startSpinner(phrase, security.GetMode().Emoji(), initMessages, maxContextLength)
 
 	chatResp, err := llmClient.CallLLM(ctx, reqPayload)
@@ -296,13 +284,29 @@ Generate an AGENT.md document containing:
 	}
 
 	content := chatResp.Choices[0].Message.Content
-	err = os.WriteFile("AGENT.md", []byte(content), 0644)
+	err = os.WriteFile("AGENTS.md", []byte(content), 0644)
 	if err != nil {
-		fmt.Printf("\033[31m❌ Failed to write AGENT.md: %v\033[0m\n", err)
+		fmt.Printf("\033[31m❌ Failed to write AGENTS.md: %v\033[0m\n", err)
 		return
 	}
 
-	fmt.Println("\033[32m✔ Successfully generated AGENT.md with Tool Capabilities section!\033[0m")
+	fmt.Println("\033[32m✔ Successfully generated AGENTS.md with Tool Capabilities section!\033[0m")
+}
+
+func buildInitPrompt(toolsCatalog, workspaceTree string) string {
+	return fmt.Sprintf(`Analyze this workspace structure and registered agent tools to generate a production-grade AGENTS.md file.
+
+[REGISTERED AGENT TOOLS & CAPABILITIES]:
+%s
+
+[WORKSPACE FILE TREE]:
+%s
+
+Generate an AGENTS.md document containing:
+1. **Overview & Architecture**: Key components, entry points, and design patterns.
+2. **Build & Test Commands**: Standard execution, formatting, and test invocation steps.
+3. **Tooling & Capabilities**: A dedicated section explaining how the agent should leverage available tools (e.g. ast-grep for code queries, file editing tools, MCP integrations).
+4. **Development Conventions**: Project-specific rules and guidelines.`, toolsCatalog, workspaceTree)
 }
 
 func handleBtwCommand(
