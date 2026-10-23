@@ -238,5 +238,63 @@
     "expected_reasoning": "",
     "expected_calls": [],
     "expected_errors": false
+  },
+  {
+    "name": "gemma4_unclosed_explicit_reasoning_hides_native_call",
+    "family": "gemma4",
+    "input": "<|channel>thought\nprivate reasoning <|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>",
+    "expected_content": "",
+    "expected_reasoning": "private reasoning <|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>",
+    "expected_calls": [],
+    "expected_errors": false,
+    "expected_finish_reason": "length"
+  },
+  {
+    "name": "mellum_unclosed_explicit_reasoning_hides_native_call",
+    "family": "mellum",
+    "input": "<think>private reasoning <tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>",
+    "expected_content": "",
+    "expected_reasoning": "private reasoning <tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>",
+    "expected_calls": [],
+    "expected_errors": false,
+    "expected_finish_reason": "length"
+  },
+  {
+    "name": "qwen3.8_unclosed_explicit_reasoning_hides_native_call",
+    "family": "qwen3.8",
+    "input": "<think>private reasoning <tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>",
+    "expected_content": "",
+    "expected_reasoning": "private reasoning <tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>",
+    "expected_calls": [],
+    "expected_errors": false,
+    "expected_finish_reason": "length"
+  },
+  {
+    "name": "gemma_closed_empty_thought_channel",
+    "family": "gemma4",
+    "input": "<|channel>thought<channel|>answer",
+    "expected_content": "answer",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma_thought_opener_at_eof_is_incomplete",
+    "family": "gemma4",
+    "input": "<|channel>thought",
+    "expected_content": "",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false,
+    "expected_finish_reason": "length"
+  },
+  {
+    "name": "mellum_malformed_tool_argument_reasoning_marker_is_literal",
+    "family": "mellum",
+    "input": "<tool_call>{not json <think>literal</think>}</tool_call> After",
+    "expected_content": "<tool_call>{not json <think>literal</think>}</tool_call> After",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": true
   }
 ]

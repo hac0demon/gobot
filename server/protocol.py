@@ -324,11 +324,13 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
             reasoning = prefilled_text[len(opener):close_start].strip()
             suffix = prefilled_text[close_start + len("</think>"):]
             parsed = parse_qwen_output(suffix, _tool_schemas(tools))
-            visible, suffix_reasoning = _extract_qwen_reasoning(parsed.content)
+            visible, suffix_reasoning, suffix_incomplete = _extract_qwen_reasoning(parsed.content)
             if suffix_reasoning:
                 reasoning = "\n".join(part for part in (reasoning, suffix_reasoning) if part)
             if parsed.tool_calls:
                 result_finish_reason = "tool_calls"
+            elif suffix_incomplete:
+                result_finish_reason = "length"
             elif finish_reason in ("stop", "length"):
                 result_finish_reason = finish_reason
             elif max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
@@ -343,9 +345,11 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
                 errors=parsed.errors,
             )
         parsed = parse_qwen_output(text, _tool_schemas(tools))
-        visible, reasoning = _extract_qwen_reasoning(parsed.content)
+        visible, reasoning, incomplete_reasoning = _extract_qwen_reasoning(parsed.content)
         if parsed.tool_calls:
             result_finish_reason = "tool_calls"
+        elif incomplete_reasoning:
+            result_finish_reason = "length"
         elif finish_reason in ("stop", "length"):
             result_finish_reason = finish_reason
         elif max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
@@ -395,6 +399,7 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
     errors: List[str] = []
     consumed_spans = []
     reasoning_parts = []
+    incomplete_reasoning = False
     native = family.lower().startswith("gemma")
     gemma_start = re.compile(r"<\|tool_call>\s*call:(?:gobot:)?([\w.:-]+)\s*")
     cursor = 0
@@ -412,6 +417,7 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
         for pattern in (
             r"<\|channel>thought\s*([\s\S]*?)\s*<channel\|>",
             r"<think>([\s\S]*?)</think>",
+            r"<\|channel\|>(?:thought|analysis|reasoning)\s*([\s\S]*?)\s*<\|channel\|>",
             r"<\|channel\|>analysis\s*([\s\S]*?)(?=<\|channel\||$)",
         ):
             reason_match = re.match(pattern, text[cursor:])
@@ -423,6 +429,16 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
             if reason_match.group(1).strip():
                 reasoning_parts.append(reason_match.group(1).strip())
             cursor = end
+            continue
+
+        opener = _unclosed_reasoning_opener(text, cursor)
+        if opener:
+            body = text[cursor + opener:].strip()
+            if body:
+                reasoning_parts.append(body)
+            consumed_spans.append((cursor, len(text)))
+            incomplete_reasoning = True
+            cursor = len(text)
             continue
 
         # Channel labels outside reasoning are protocol controls only when
@@ -495,8 +511,8 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
     cleaned = "".join(cleaned_parts)
     cleaned = cleaned.strip()
     reason = "\n".join(part for part in reasoning_parts if part) or None
-    finish = "tool_calls" if calls else "stop"
-    if not calls and finish_reason in ("stop", "length"):
+    finish = "tool_calls" if calls else "length" if incomplete_reasoning else "stop"
+    if not calls and not incomplete_reasoning and finish_reason in ("stop", "length"):
         finish = finish_reason
     elif not calls and max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
         finish = "length"
@@ -525,7 +541,7 @@ def _tool_schemas(tools: Any) -> Mapping[str, Any]:
     return schemas
 
 
-def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
+def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str], bool]:
     """Remove top-level reasoning after Qwen calls have been consumed.
 
     Skipping markdown and malformed call regions protects literal protocol and
@@ -533,6 +549,7 @@ def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
     """
     consumed: List[Tuple[int, int]] = []
     reasoning: List[str] = []
+    incomplete = False
     cursor = 0
     while cursor < len(text):
         code_end_at = code_end(text, cursor) if text[cursor] in "`~" else None
@@ -560,6 +577,16 @@ def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
             cursor = end
             continue
 
+        opener = _unclosed_reasoning_opener(text, cursor)
+        if opener:
+            value = text[cursor + opener:].strip()
+            if value:
+                reasoning.append(value)
+            consumed.append((cursor, len(text)))
+            incomplete = True
+            cursor = len(text)
+            continue
+
         channel = _QWEN_CHANNEL_CONTROL_PATTERN.match(text, cursor)
         if channel:
             end = channel.end()
@@ -577,7 +604,25 @@ def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
         cursor = end
     content_parts.append(text[cursor:])
     visible = "".join(content_parts).strip()
-    return visible, "\n".join(reasoning) or None
+    return visible, "\n".join(reasoning) or None, incomplete
+
+
+def _unclosed_reasoning_opener(text: str, cursor: int) -> int:
+    """Return an explicit reasoning opener length when its body runs to EOF."""
+    if text.startswith("<think>", cursor):
+        return len("<think>")
+    for marker in (
+        "<|channel>thought",
+        "<|channel|>thought",
+        "<|channel|>analysis",
+        "<|channel|>reasoning",
+    ):
+        end = cursor + len(marker)
+        if text.startswith(marker, cursor) and (end == len(text) or text[end].isspace()):
+            close = "<channel|>" if marker == "<|channel>thought" else "<|channel|>"
+            if close not in text[end:]:
+                return len(marker)
+    return 0
 
 
 def _find_unprotected_think_close(text: str) -> int:

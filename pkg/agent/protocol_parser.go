@@ -178,9 +178,14 @@ func protocolExampleAt(content string, pos int) bool {
 	if isInsideMarkdownCode(content, pos) {
 		return true
 	}
-	open := strings.LastIndex(prefix, "<|channel|>thought")
+	thinkOpen := strings.LastIndex(prefix, "<think>")
+	thinkClose := strings.LastIndex(prefix, "</think>")
+	if thinkOpen > thinkClose {
+		return true
+	}
+	open := lastReasoningMarker(prefix, "<|channel|>thought")
 	for _, channel := range []string{"analysis", "reasoning"} {
-		if candidate := strings.LastIndex(prefix, "<|channel|>"+channel); candidate > open {
+		if candidate := lastReasoningMarker(prefix, "<|channel|>"+channel); candidate > open {
 			open = candidate
 		}
 	}
@@ -188,14 +193,29 @@ func protocolExampleAt(content string, pos int) bool {
 	if open >= 0 && open >= close {
 		return true
 	}
-	open = strings.LastIndex(prefix, "<|channel>thought")
+	open = lastReasoningMarker(prefix, "<|channel>thought")
 	for _, channel := range []string{"analysis", "reasoning"} {
-		if candidate := strings.LastIndex(prefix, "<|channel>"+channel); candidate > open {
+		if candidate := lastReasoningMarker(prefix, "<|channel>"+channel); candidate > open {
 			open = candidate
 		}
 	}
 	close = strings.LastIndex(prefix, "<channel|>")
 	return open >= 0 && open >= close
+}
+
+func lastReasoningMarker(text, marker string) int {
+	start := strings.LastIndex(text, marker)
+	if start < 0 || !strings.HasSuffix(marker, "thought") {
+		return start
+	}
+	if start+len(marker) == len(text) {
+		return -1
+	}
+	next := text[start+len(marker)]
+	if isSpace(next) {
+		return start
+	}
+	return -1
 }
 
 func isInsideMarkdownCode(text string, pos int) bool {

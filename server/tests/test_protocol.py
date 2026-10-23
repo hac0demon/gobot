@@ -51,12 +51,20 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(parsed.content, case["expected_content"])
                 self.assertEqual(parsed.reasoning or "", case["expected_reasoning"])
                 self.assertEqual(bool(parsed.errors), case["expected_errors"])
+                if "expected_finish_reason" in case:
+                    self.assertEqual(parsed.finish_reason, case["expected_finish_reason"])
                 actual_calls = [
                     {"name": call["function"]["name"],
                      "arguments": json.loads(call["function"]["arguments"])}
                     for call in parsed.tool_calls
                 ]
                 self.assertEqual(actual_calls, case["expected_calls"])
+
+    def test_channel_label_prefix_is_not_mistaken_for_thought(self):
+        parsed = parse_model_output("<|channel>thoughtful visible", family="gemma4")
+        self.assertEqual(parsed.reasoning, None)
+        self.assertEqual(parsed.content, "visible")
+        self.assertEqual(parsed.finish_reason, "stop")
 
     def test_gemma_native_arguments_are_typed_nested_and_stable(self):
         result = parse_model_output(
