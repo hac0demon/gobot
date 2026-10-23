@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -79,9 +81,6 @@ func main() {
 		}
 	}
 
-	enableBracketedPaste()
-	defer disableBracketedPaste()
-
 	stdinReader := bufio.NewReader(os.Stdin)
 
 	var sessionID string
@@ -98,6 +97,12 @@ func main() {
 		sessionID = time.Now().Format("20060102_150405")
 		sessionDir = filepath.Join(baseSessionsDir, sessionID)
 		_ = os.MkdirAll(sessionDir, 0755)
+	}
+	projectRoot, _ := os.Getwd()
+	historyWarningShown := false
+	if err := configureTerminalHistory(projectRoot); err != nil {
+		fmt.Printf("\033[33m[Warning] Could not configure input history: %v\033[0m\n", err)
+		historyWarningShown = true
 	}
 
 	expStore, _ := experience.NewStore("")
@@ -135,6 +140,7 @@ func main() {
 	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
 	fmt.Println(" ⚡ AUTO MODE      - Auto-approves safe tools; prompts for dangerous commands. ✏️  ACCEPT EDITS  - Auto-approves file edits")
 	fmt.Println(" 🔍 PLAN MODE (RO) - Read-Only mode; blocks/prompts for any mutative edits.    🛡️  MANUAL MODE   - Prompts for authorization on every single operation")
+	fmt.Println(" ✏️  Ctrl+G edits the current draft | /edit [text] edits a draft | /copy [code] copies the last answer | /last shows the last tool result")
 	fmt.Println("==================================================")
 
 	projectInstructions := loadProjectInstructions()
@@ -169,6 +175,7 @@ func main() {
 	}
 	agent.EnsureModelPrewarmed(client, agent.GetBaseURL(), modelID, messages[0])
 
+	var nextInputDraft string
 	for {
 		var activeLoop agent.AgentLoop
 		if security.GetMode() == agent.ModePlan {
@@ -179,18 +186,87 @@ func main() {
 
 		fmt.Printf("\033[1m%s > \033[0m", security.GetMode().Emoji())
 
-		input, err := readInput(stdinReader, security)
+		input, err := readInputWithInitial(stdinReader, security, nextInputDraft)
+		nextInputDraft = ""
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				fmt.Println("\nSession terminated. Goodbye!")
+				break
+			}
 			fmt.Println("\nSession terminated. Goodbye!")
 			break
 		}
+		if strings.TrimSpace(input) == "" {
+			continue
+		}
+		if err := rememberTerminalInput(input); err != nil {
+			if !historyWarningShown {
+				fmt.Printf("\033[33m[Warning] Could not save input history: %v\033[0m\n", err)
+				historyWarningShown = true
+			}
+		}
 
 		disableEscalationState := *disableEscalationFlag
+		commandInput := strings.TrimSpace(input)
 
 		// --- SLASH COMMAND DISPATCHER ---
-		if strings.HasPrefix(input, "/") {
-			parts := strings.Fields(input)
+		if strings.HasPrefix(commandInput, "/") {
+			parts := strings.Fields(commandInput)
 			cmd := strings.ToLower(parts[0])
+
+			if cmd == "/edit" {
+				if !isTerminalFD(int(os.Stdin.Fd())) || !isTerminalFD(int(os.Stdout.Fd())) {
+					fmt.Println("\033[33m/edit requires an interactive terminal; this input was not submitted.\033[0m")
+					continue
+				}
+				initial := commandArgument(input, commandInput)
+				updated, editErr := editDraft(initial)
+				nextInputDraft = updated
+				if editErr != nil {
+					fmt.Printf("\033[31mCould not open editor: %v\033[0m\n", editErr)
+					continue
+				}
+				fmt.Println("\033[32mDraft loaded for review. Press Enter to submit or edit it further.\033[0m")
+				continue
+			}
+
+			if cmd == "/help" {
+				fmt.Println("Ctrl+G edits the current draft. /edit [text] opens the editor and returns a draft for review; both require an interactive terminal.")
+				fmt.Println("/copy [code] copies the latest assistant answer or its last fenced code block. /last pages the complete latest tool result.")
+				continue
+			}
+
+			if cmd == "/copy" {
+				answer, copyErr := lastAssistantAnswer(messages)
+				if copyErr == nil && len(parts) > 1 {
+					if strings.EqualFold(parts[1], "code") && len(parts) == 2 {
+						answer, copyErr = lastFencedCodeBlock(answer)
+					} else {
+						copyErr = fmt.Errorf("usage: /copy [code]")
+					}
+				}
+				if copyErr == nil {
+					copyErr = copyToClipboard(answer)
+				}
+				if copyErr != nil {
+					fmt.Printf("\033[31mCould not copy answer: %v\033[0m\n", copyErr)
+				} else {
+					fmt.Println("\033[32mCopied the last assistant answer.\033[0m")
+				}
+				continue
+			}
+
+			if cmd == "/last" {
+				if len(parts) != 1 {
+					fmt.Println("\033[33mUsage: /last\033[0m")
+					continue
+				}
+				interactiveTTY := isTerminalFD(int(os.Stdin.Fd())) && isTerminalFD(int(os.Stdout.Fd()))
+				if err := showLastToolResult(messages, sessionDir, os.Stdout, os.Getenv("PAGER"), interactiveTTY); err != nil {
+					fmt.Printf("\033[31mCould not display last tool result: %v\033[0m\n", err)
+				}
+				continue
+			}
 
 			if cmd == "/model" {
 				if len(parts) > 1 {
@@ -243,7 +319,7 @@ func main() {
 			}
 
 			if cmd == "/claude" || cmd == "/external" {
-				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				taskPrompt := strings.TrimSpace(strings.TrimPrefix(commandInput, parts[0]))
 				if taskPrompt == "" {
 					fmt.Println("\033[33m💡 Usage: /claude <complex task prompt>\033[0m")
 					continue
@@ -275,7 +351,7 @@ func main() {
 			}
 
 			if cmd == "/claude-plan" {
-				taskPrompt := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				taskPrompt := strings.TrimSpace(strings.TrimPrefix(commandInput, parts[0]))
 				if taskPrompt == "" {
 					fmt.Println("\033[33m💡 Usage: /claude-plan <feature or architectural prompt>\033[0m")
 					continue
@@ -291,7 +367,7 @@ func main() {
 			}
 
 			if cmd == "/plan" {
-				arg := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				arg := strings.TrimSpace(strings.TrimPrefix(commandInput, parts[0]))
 				shouldRun := handlePlanCommand(security, promptManager, arg)
 				if !shouldRun {
 					fmt.Println()
@@ -329,7 +405,7 @@ func main() {
 			}
 
 			if cmd == "/review" {
-				arg := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				arg := strings.TrimSpace(strings.TrimPrefix(commandInput, parts[0]))
 				handleReviewCommand(
 					context.Background(),
 					llmClient,
@@ -345,7 +421,7 @@ func main() {
 			}
 
 			if cmd == "/btw" {
-				query := strings.TrimSpace(input[len("/btw"):])
+				query := strings.TrimSpace(commandInput[len("/btw"):])
 				if query == "" {
 					fmt.Println("\n\033[33m💡 Usage: /btw <your question>\033[0m")
 					continue
@@ -368,7 +444,7 @@ func main() {
 			}
 
 			if matchedSkill != nil {
-				args := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
+				args := strings.TrimSpace(strings.TrimPrefix(commandInput, parts[0]))
 				fmt.Printf("\033[35m⚡ Executing Skill: /%s [%s]\033[0m\n", matchedSkill.Name, matchedSkill.FilePath)
 
 				skillPrompt := fmt.Sprintf("[SKILL INVOCATION: /%s]\nSource: %s\n", matchedSkill.Name, matchedSkill.FilePath)
