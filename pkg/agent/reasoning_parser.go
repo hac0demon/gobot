@@ -7,40 +7,10 @@ import "strings"
 func ExtractModelReasoningContent(content string) (display, reasoning string) {
 	var visible, thoughts strings.Builder
 	for i := 0; i < len(content); {
-		if strings.HasPrefix(content[i:], "~~~") {
-			visible.WriteString("~~~")
-			i += 3
-			for i < len(content) && !strings.HasPrefix(content[i:], "~~~") {
-				visible.WriteByte(content[i])
-				i++
-			}
-			if i < len(content) {
-				visible.WriteString("~~~")
-				i += 3
-			}
+		if end, ok := markdownCodeEnd(content, i); ok {
+			visible.WriteString(content[i:end])
+			i = end
 			continue
-		}
-		if strings.HasPrefix(content[i:], "```") {
-			visible.WriteString("```")
-			i += 3
-			for i < len(content) && !strings.HasPrefix(content[i:], "```") {
-				visible.WriteByte(content[i])
-				i++
-			}
-			if i < len(content) {
-				visible.WriteString("```")
-				i += 3
-			}
-			continue
-		}
-		if content[i] == '`' {
-			end := strings.IndexByte(content[i+1:], '`')
-			if end >= 0 {
-				end += i + 1
-				visible.WriteString(content[i : end+1])
-				i = end + 1
-				continue
-			}
 		}
 		closeTag, openLen := "", 0
 		switch {

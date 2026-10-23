@@ -10,7 +10,12 @@
     "input": "<think>consider <tool_call>\n<function=fake>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call></think>\n<tool_call>\n<function=lookup>\n<parameter=query>\nhello\n</parameter>\n</function>\n</tool_call>",
     "expected_content": "<think>consider <tool_call>\n<function=fake>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call></think>",
     "expected_calls": [
-      {"name": "lookup", "arguments": {"query": "hello"}}
+      {
+        "name": "lookup",
+        "arguments": {
+          "query": "hello"
+        }
+      }
     ]
   },
   {
@@ -18,7 +23,13 @@
     "input": "Saving source.\n<tool_call>\n<function=write_file>\n<parameter=path>\nsrc/main.go\n</parameter>\n<parameter=content>\npackage main\n\nfunc main() {\n    println(\"hi\")\n}\n\n</parameter>\n</function>\n</tool_call>",
     "expected_content": "Saving source.",
     "expected_calls": [
-      {"name": "write_file", "arguments": {"path": "src/main.go", "content": "package main\n\nfunc main() {\n    println(\"hi\")\n}\n"}}
+      {
+        "name": "write_file",
+        "arguments": {
+          "path": "src/main.go",
+          "content": "package main\n\nfunc main() {\n    println(\"hi\")\n}\n"
+        }
+      }
     ]
   },
   {
@@ -26,8 +37,24 @@
     "input": "<tool_call>\n<function=search>\n<parameter=filters>\n{\"tags\":[\"go\",\"agent\"],\"active\":true}\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=report>\n<parameter=title>\nReady\n</parameter>\n</function>\n</tool_call>",
     "expected_content": "",
     "expected_calls": [
-      {"name": "search", "arguments": {"filters": {"tags": ["go", "agent"], "active": true}}},
-      {"name": "report", "arguments": {"title": "Ready"}}
+      {
+        "name": "search",
+        "arguments": {
+          "filters": {
+            "tags": [
+              "go",
+              "agent"
+            ],
+            "active": true
+          }
+        }
+      },
+      {
+        "name": "report",
+        "arguments": {
+          "title": "Ready"
+        }
+      }
     ]
   },
   {
@@ -35,14 +62,60 @@
     "input": "<tool_call>\n<function=record>\n<parameter=note>\nliteral <think> marker and ``` marker\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=lookup>\n<parameter=query>\nready\n</parameter>\n</function>\n</tool_call>",
     "expected_content": "",
     "expected_calls": [
-      {"name": "record", "arguments": {"note": "literal <think> marker and ``` marker"}},
-      {"name": "lookup", "arguments": {"query": "ready"}}
+      {
+        "name": "record",
+        "arguments": {
+          "note": "literal <think> marker and ``` marker"
+        }
+      },
+      {
+        "name": "lookup",
+        "arguments": {
+          "query": "ready"
+        }
+      }
     ]
   },
   {
     "name": "tilde fenced tool and reasoning examples remain literal",
     "input": "Example:\n~~~text\n<tool_call>\n<function=delete_file>\n<parameter=path>\nimportant.txt\n</parameter>\n</function>\n</tool_call>\n<think>literal reasoning</think>\n~~~\nNo call.",
     "expected_content": "Example:\n~~~text\n<tool_call>\n<function=delete_file>\n<parameter=path>\nimportant.txt\n</parameter>\n</function>\n</tool_call>\n<think>literal reasoning</think>\n~~~\nNo call.",
+    "expected_calls": []
+  },
+  {
+    "name": "four_three nested fence preserves native examples",
+    "input": "Example:\n````xml\n```\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_content": "Example:\n````xml\n```\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_calls": []
+  },
+  {
+    "name": "five_four nested fence preserves native examples",
+    "input": "Example:\n`````xml\n````\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_content": "Example:\n`````xml\n````\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_calls": []
+  },
+  {
+    "name": "tilde_four_three nested fence preserves native examples",
+    "input": "Example:\n~~~~xml\n~~~\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_content": "Example:\n~~~~xml\n~~~\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_calls": []
+  },
+  {
+    "name": "unclosed nested fence preserves native examples",
+    "input": "Example:\n````xml\n```\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n<think>literal</think>\n</tool_call>\nDone.",
+    "expected_content": "Example:\n````xml\n```\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n<think>literal</think>\n</tool_call>\nDone.",
+    "expected_calls": []
+  },
+  {
+    "name": "two backtick inline span preserves native example",
+    "input": "Example: ``<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call> <think>literal</think>`` Done.",
+    "expected_content": "Example: ``<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call> <think>literal</think>`` Done.",
+    "expected_calls": []
+  },
+  {
+    "name": "four space indented fence run is not a closer",
+    "input": "Example:\n````xml\n    ````\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n````\nDone.",
+    "expected_content": "Example:\n````xml\n    ````\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n````\nDone.",
     "expected_calls": []
   }
 ]

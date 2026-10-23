@@ -20,6 +20,7 @@ var toolCallSequence atomic.Uint64
 // remain JSON text so the tool execution layer can own decoding and validation.
 func ParseGemmaToolCalls(content string) ([]types.ToolCall, string) {
 	var calls []types.ToolCall
+	var opaqueCalls [][2]int
 	var visible strings.Builder
 	for pos := 0; pos < len(content); {
 		start, openLen := findGemmaCallStart(content, pos)
@@ -28,7 +29,8 @@ func ParseGemmaToolCalls(content string) ([]types.ToolCall, string) {
 			break
 		}
 		visible.WriteString(content[pos:start])
-		if prefix := visible.String(); protocolExampleAt(prefix, len(prefix)) {
+		scanContent := maskQwenRanges(content, opaqueCalls)
+		if protocolExampleAt(scanContent, start) {
 			visible.WriteString(content[start : start+openLen])
 			pos = start + openLen
 			continue
@@ -80,6 +82,7 @@ func ParseGemmaToolCalls(content string) ([]types.ToolCall, string) {
 			continue
 		}
 		calls = append(calls, types.ToolCall{ID: newProtocolToolCallID(), Type: "function", Function: types.ToolCallFunction{Name: name, Arguments: string(args)}})
+		opaqueCalls = append(opaqueCalls, [2]int{start, end + closeLen})
 		pos = end + closeLen
 	}
 	return calls, strings.TrimSpace(visible.String())
@@ -113,6 +116,7 @@ func findGemmaCallEnd(content string, from int) int {
 func ParseHermesToolCalls(content string) ([]types.ToolCall, string) {
 	const open, close = "<tool_call>", "</tool_call>"
 	var calls []types.ToolCall
+	var opaqueCalls [][2]int
 	var visible strings.Builder
 	for pos := 0; pos < len(content); {
 		start := strings.Index(content[pos:], open)
@@ -122,7 +126,8 @@ func ParseHermesToolCalls(content string) ([]types.ToolCall, string) {
 		}
 		start += pos
 		visible.WriteString(content[pos:start])
-		if prefix := visible.String(); protocolExampleAt(prefix, len(prefix)) {
+		scanContent := maskQwenRanges(content, opaqueCalls)
+		if protocolExampleAt(scanContent, start) {
 			visible.WriteString(open)
 			pos = start + len(open)
 			continue
@@ -156,6 +161,7 @@ func ParseHermesToolCalls(content string) ([]types.ToolCall, string) {
 			continue
 		}
 		calls = append(calls, types.ToolCall{ID: newProtocolToolCallID(), Type: "function", Function: types.ToolCallFunction{Name: data.Name, Arguments: string(args)}})
+		opaqueCalls = append(opaqueCalls, [2]int{start, end + len(close)})
 		pos = end + len(close)
 	}
 	return calls, strings.TrimSpace(visible.String())
@@ -169,7 +175,7 @@ func newProtocolToolCallID() string {
 // code or a model's explicit reasoning channel as executable calls.
 func protocolExampleAt(content string, pos int) bool {
 	prefix := content[:pos]
-	if isInsideMarkdownCode(prefix, len(prefix)) {
+	if isInsideMarkdownCode(content, pos) {
 		return true
 	}
 	open := strings.LastIndex(prefix, "<|channel|>thought")
@@ -193,48 +199,8 @@ func protocolExampleAt(content string, pos int) bool {
 }
 
 func isInsideMarkdownCode(text string, pos int) bool {
-	fence, inline := "", ""
-	for i := 0; i < pos && i < len(text); {
-		if fence != "" {
-			if strings.HasPrefix(text[i:], fence) {
-				i += len(fence)
-				fence = ""
-			} else {
-				i++
-			}
-			continue
-		}
-		if inline != "" {
-			if strings.HasPrefix(text[i:], inline) {
-				i += len(inline)
-				inline = ""
-			} else {
-				i++
-			}
-			continue
-		}
-		if strings.HasPrefix(text[i:], "~~~") {
-			fence = "~~~"
-			i += 3
-			continue
-		}
-		if strings.HasPrefix(text[i:], "```") {
-			fence = "```"
-			i += 3
-			continue
-		}
-		if text[i] == '`' && (i == 0 || text[i-1] != '\\') {
-			end := i
-			for end < len(text) && text[end] == '`' {
-				end++
-			}
-			inline = text[i:end]
-			i = end
-			continue
-		}
-		i++
-	}
-	return fence != "" || inline != ""
+	_, inside := markdownCodeSpanAt(text, pos)
+	return inside
 }
 
 type gemmaValueParser struct {

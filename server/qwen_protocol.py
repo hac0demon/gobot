@@ -14,6 +14,11 @@ import re
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+try:
+    from .markdown_code import code_ranges
+except ImportError:
+    from markdown_code import code_ranges
+
 
 @dataclass(frozen=True)
 class QwenParsedAssistant:
@@ -303,32 +308,7 @@ def _mask_ranges(text: str, ranges: Sequence[Tuple[int, int]]) -> str:
 
 
 def _protected_ranges(text: str) -> List[Tuple[int, int]]:
-    ranges: List[Tuple[int, int]] = []
-    in_fence = False
-    in_inline = False
-    markdown_start = -1
-    i = 0
-    while i < len(text):
-        fence = text[i : i + 3]
-        if not in_inline and fence in ("```", "~~~"):
-            if in_fence:
-                ranges.append((markdown_start, i + 3))
-                markdown_start = -1
-            else:
-                markdown_start = i
-            in_fence = not in_fence
-            i += 3
-            continue
-        if not in_fence and text[i] == "`" and (i == 0 or text[i - 1] != "\\"):
-            if in_inline:
-                ranges.append((markdown_start, i + 1))
-                markdown_start = -1
-            else:
-                markdown_start = i
-            in_inline = not in_inline
-        i += 1
-    if markdown_start >= 0:
-        ranges.append((markdown_start, len(text)))
+    ranges: List[Tuple[int, int]] = code_ranges(text)
 
     for match in re.finditer(r"<think>", text):
         close = text.find("</think>", match.end())

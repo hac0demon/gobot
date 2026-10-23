@@ -6,8 +6,32 @@
     "expected_content": "before  after",
     "expected_reasoning": "",
     "expected_calls": [
-      {"name": "write_file", "arguments": {"path": "main.go", "count": 2, "enabled": true, "absent": null, "tags": ["a", 3], "meta": {"brace{key}": {"ok": false}}, "content": "func main() {\n  println(\"brace } and { literal\")\n}", "note": "<think>literal</think> `<|tool_call>example`"}},
-      {"name": "read_file", "arguments": {"path": "README.md"}}
+      {
+        "name": "write_file",
+        "arguments": {
+          "path": "main.go",
+          "count": 2,
+          "enabled": true,
+          "absent": null,
+          "tags": [
+            "a",
+            3
+          ],
+          "meta": {
+            "brace{key}": {
+              "ok": false
+            }
+          },
+          "content": "func main() {\n  println(\"brace } and { literal\")\n}",
+          "note": "<think>literal</think> `<|tool_call>example`"
+        }
+      },
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": "README.md"
+        }
+      }
     ],
     "expected_errors": false
   },
@@ -17,7 +41,22 @@
     "input": "before <tool_call>{\"name\":\"lookup\",\"arguments\":{\"query\":\"two words\",\"limit\":3,\"meta\":{\"items\":[null,-2.5]},\"literal\":\"</tool_call> <think>safe</think>\"}}</tool_call> after",
     "expected_content": "before  after",
     "expected_reasoning": "",
-    "expected_calls": [{"name": "lookup", "arguments": {"query": "two words", "limit": 3, "meta": {"items": [null, -2.5]}, "literal": "</tool_call> <think>safe</think>"}}],
+    "expected_calls": [
+      {
+        "name": "lookup",
+        "arguments": {
+          "query": "two words",
+          "limit": 3,
+          "meta": {
+            "items": [
+              null,
+              -2.5
+            ]
+          },
+          "literal": "</tool_call> <think>safe</think>"
+        }
+      }
+    ],
     "expected_errors": false
   },
   {
@@ -88,6 +127,114 @@
     "family": "mellum",
     "input": "Run this example: ```bash\necho unsafe\n```",
     "expected_content": "Run this example: ```bash\necho unsafe\n```",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma4_four_three_nested_fence_is_literal",
+    "family": "gemma4",
+    "input": "Example:\n````text\n```\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_content": "Example:\n````text\n```\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma4_five_four_nested_fence_is_literal",
+    "family": "gemma4",
+    "input": "Example:\n`````text\n````\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_content": "Example:\n`````text\n````\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma4_tilde_four_three_nested_fence_is_literal",
+    "family": "gemma4",
+    "input": "Example:\n~~~~text\n~~~\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_content": "Example:\n~~~~text\n~~~\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "mellum_four_three_nested_fence_is_literal",
+    "family": "mellum",
+    "input": "Example:\n````text\n```\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_content": "Example:\n````text\n```\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "mellum_five_four_nested_fence_is_literal",
+    "family": "mellum",
+    "input": "Example:\n`````text\n````\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_content": "Example:\n`````text\n````\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "mellum_tilde_four_three_nested_fence_is_literal",
+    "family": "mellum",
+    "input": "Example:\n~~~~text\n~~~\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_content": "Example:\n~~~~text\n~~~\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "qwen3.8_four_three_nested_fence_is_literal",
+    "family": "qwen3.8",
+    "input": "Example:\n````text\n```\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_content": "Example:\n````text\n```\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n```\n<think>literal</think>\n````\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "qwen3.8_five_four_nested_fence_is_literal",
+    "family": "qwen3.8",
+    "input": "Example:\n`````text\n````\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_content": "Example:\n`````text\n````\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n````\n<think>literal</think>\n`````\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "qwen3.8_tilde_four_three_nested_fence_is_literal",
+    "family": "qwen3.8",
+    "input": "Example:\n~~~~text\n~~~\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_content": "Example:\n~~~~text\n~~~\n<tool_call>\n<function=run>\n<parameter=command>\nunsafe\n</parameter>\n</function>\n</tool_call>\n~~~\n<think>literal</think>\n~~~~\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma_two_backtick_inline_native_call_is_literal",
+    "family": "gemma4",
+    "input": "Example: ``<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|> <think>literal</think>`` Done.",
+    "expected_content": "Example: ``<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|> <think>literal</think>`` Done.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma_unclosed_outer_fence_is_literal",
+    "family": "gemma4",
+    "input": "Example:\n````text\n```\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n<think>literal</think>",
+    "expected_content": "Example:\n````text\n```\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n<think>literal</think>",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "gemma_four_space_indented_fence_is_not_a_closer",
+    "family": "gemma4",
+    "input": "Example:\n````text\n    ````\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n````\nDone.",
+    "expected_content": "Example:\n````text\n    ````\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n````\nDone.",
     "expected_reasoning": "",
     "expected_calls": [],
     "expected_errors": false

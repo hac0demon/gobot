@@ -58,6 +58,7 @@ class IncrementalProtocolFilter:
         self.visible_started = False
         self.trailing = ""
         self.code_delimiter = ""
+        self.code_fenced = False
         self.opaque = False
         self.reason_openers = ("<think>", "<|channel>thought", "<|channel|>analysis")
         if self.family.startswith("qwen"):
@@ -92,7 +93,7 @@ class IncrementalProtocolFilter:
         return any(marker.startswith(value) for marker in markers)
 
     @staticmethod
-    def _markdown_opening(text: str, pos: int) -> tuple[str, int] | None:
+    def _markdown_opening(text: str, pos: int, fence_line: bool) -> tuple[str, int, bool] | None:
         char = text[pos]
         if char == "`":
             end = pos
@@ -101,14 +102,57 @@ class IncrementalProtocolFilter:
             if end == len(text):
                 return None  # the run may continue in the next model fragment
             count = end - pos
-            return ("`" * (3 if count >= 3 else count)), count
+            return ("`" * count), count, count >= 3 and fence_line
         if char == "~" and text.startswith("~~~", pos):
             end = pos + 3
             while end < len(text) and text[end] == "~":
                 end += 1
             if end == len(text):
+                return None  # wait until the complete delimiter run is known
+            if not fence_line:
                 return None
-            return ("~" * 3), end - pos
+            return ("~" * (end - pos)), end - pos, True
+        return None
+
+    def _is_fence_line_start(self, pos: int) -> bool:
+        prior = self.emitted + self.trailing + self.pending[:pos]
+        line = prior.rsplit("\n", 1)[-1]
+        return len(line) <= 3 and not line.strip(" ")
+
+    @staticmethod
+    def _markdown_close(text: str, delimiter: str, fenced: bool) -> tuple[int, int] | None:
+        char, width = delimiter[0], len(delimiter)
+        if not fenced:
+            pos = 0
+            while pos < len(text):
+                if text[pos] != char:
+                    pos += 1
+                    continue
+                end = pos
+                while end < len(text) and text[end] == char:
+                    end += 1
+                if end - pos == width:
+                    return pos, end
+                pos = end
+            return None
+        line = 0
+        while line < len(text):
+            line_end = text.find("\n", line)
+            next_line = len(text) if line_end < 0 else line_end + 1
+            # An incomplete final line may still receive more delimiter bytes.
+            if line_end < 0 and next_line == len(text) and not text.endswith("\n"):
+                pass
+            pos = line
+            while pos < next_line and pos - line < 3 and text[pos] == " ":
+                pos += 1
+            end = pos
+            while end < next_line and text[end] == char:
+                end += 1
+            if end - pos >= width and text[end:next_line].strip(" \t\r\n") == "":
+                if line_end < 0 and not text.endswith("\n"):
+                    return None
+                return line, next_line
+            line = next_line
         return None
 
     @staticmethod
@@ -167,21 +211,29 @@ class IncrementalProtocolFilter:
                 continue
 
             if self.code_delimiter:
-                close = self.pending.find(self.code_delimiter)
-                if close < 0:
-                    keep = self._suffix_prefix_length(self.pending, self.code_delimiter)
-                    body_end = len(self.pending) - keep
+                close = self._markdown_close(self.pending, self.code_delimiter, self.code_fenced)
+                if close is None:
+                    if self.code_fenced:
+                        # Keep the final partial line so a split closing fence is
+                        # recognized only after its run and trailing whitespace arrive.
+                        body_end = self.pending.rfind("\n") + 1
+                    else:
+                        run_start = len(self.pending)
+                        while run_start > 0 and self.pending[run_start - 1] == self.code_delimiter[0]:
+                            run_start -= 1
+                        body_end = run_start
                     safe = self._visible(self.pending[:body_end], final=True)
                     if safe:
                         content_parts.append(safe)
                     self.pending = self.pending[body_end:]
                     break
-                boundary = close + len(self.code_delimiter)
+                _, boundary = close
                 safe = self._visible(self.pending[:boundary], final=True)
                 if safe:
                     content_parts.append(safe)
                 self.pending = self.pending[boundary:]
                 self.code_delimiter = ""
+                self.code_fenced = False
                 continue
 
             # Walk every byte of plain text so a markdown opener before an
@@ -191,7 +243,7 @@ class IncrementalProtocolFilter:
                 if char == "`":
                     markdown_pos = i
                     break
-                if char == "~":
+                if char == "~" and self._is_fence_line_start(i):
                     run_end = i
                     while run_end < len(self.pending) and self.pending[run_end] == "~":
                         run_end += 1
@@ -200,19 +252,22 @@ class IncrementalProtocolFilter:
                         break
             marker_pos = self.pending.find("<")
             if markdown_pos >= 0 and (marker_pos < 0 or markdown_pos <= marker_pos):
-                opening = self._markdown_opening(self.pending, markdown_pos)
+                opening = self._markdown_opening(
+                    self.pending, markdown_pos, self._is_fence_line_start(markdown_pos)
+                )
                 if opening is None:
                     safe = self._visible(self.pending[:markdown_pos])
                     if safe:
                         content_parts.append(safe)
                     self.pending = self.pending[markdown_pos:]
                     break
-                delimiter, width = opening
+                delimiter, width, fenced = opening
                 safe = self._visible(self.pending[:markdown_pos + width], final=True)
                 if safe:
                     content_parts.append(safe)
                 self.pending = self.pending[markdown_pos + width:]
                 self.code_delimiter = delimiter
+                self.code_fenced = fenced
                 continue
 
             if marker_pos > 0:

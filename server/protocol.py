@@ -8,6 +8,11 @@ import uuid
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 try:
+    from .markdown_code import code_end
+except ImportError:
+    from markdown_code import code_end
+
+try:
     from .qwen_protocol import parse_qwen_output
 except ImportError:
     from qwen_protocol import parse_qwen_output
@@ -395,19 +400,9 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
     cursor = 0
     while cursor < len(text):
         # Skip fenced and inline Markdown code before considering protocol tokens.
-        if text.startswith("~~~", cursor):
-            close = text.find("~~~", cursor + 3)
-            cursor = len(text) if close < 0 else close + 3
-            continue
-        if text.startswith("```", cursor):
-            close = text.find("```", cursor + 3)
-            cursor = len(text) if close < 0 else close + 3
-            continue
-        if text[cursor] == "`":
-            tick_count = len(text[cursor:]) - len(text[cursor:].lstrip("`"))
-            delimiter = "`" * tick_count
-            close = text.find(delimiter, cursor + tick_count)
-            cursor = len(text) if close < 0 else close + tick_count
+        code_end_at = code_end(text, cursor) if text[cursor] in "`~" else None
+        if code_end_at is not None:
+            cursor = code_end_at
             continue
 
         # Consume reasoning regions before tool markers. A tool-like example in
@@ -540,21 +535,9 @@ def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
     reasoning: List[str] = []
     cursor = 0
     while cursor < len(text):
-        if text.startswith("~~~", cursor):
-            close = text.find("~~~", cursor + 3)
-            cursor = len(text) if close < 0 else close + 3
-            continue
-        if text.startswith("```", cursor):
-            close = text.find("```", cursor + 3)
-            cursor = len(text) if close < 0 else close + 3
-            continue
-        if text[cursor] == "`":
-            delimiter_end = cursor
-            while delimiter_end < len(text) and text[delimiter_end] == "`":
-                delimiter_end += 1
-            delimiter = text[cursor:delimiter_end]
-            close = text.find(delimiter, delimiter_end)
-            cursor = len(text) if close < 0 else close + len(delimiter)
+        code_end_at = code_end(text, cursor) if text[cursor] in "`~" else None
+        if code_end_at is not None:
+            cursor = code_end_at
             continue
 
         # Invalid or incomplete Qwen blocks stay visible and opaque here.
@@ -601,21 +584,9 @@ def _find_unprotected_think_close(text: str) -> int:
     """Find a closing think marker outside Markdown and Qwen tool examples."""
     cursor = 0
     while cursor < len(text):
-        if text.startswith("~~~", cursor):
-            close = text.find("~~~", cursor + 3)
-            cursor = len(text) if close < 0 else close + 3
-            continue
-        if text.startswith("```", cursor):
-            close = text.find("```", cursor + 3)
-            cursor = len(text) if close < 0 else close + 3
-            continue
-        if text[cursor] == "`":
-            delimiter_end = cursor
-            while delimiter_end < len(text) and text[delimiter_end] == "`":
-                delimiter_end += 1
-            delimiter = text[cursor:delimiter_end]
-            close = text.find(delimiter, delimiter_end)
-            cursor = len(text) if close < 0 else close + len(delimiter)
+        code_end_at = code_end(text, cursor) if text[cursor] in "`~" else None
+        if code_end_at is not None:
+            cursor = code_end_at
             continue
         if text.startswith("<tool_call>", cursor):
             close = text.find("</tool_call>", cursor + len("<tool_call>"))
