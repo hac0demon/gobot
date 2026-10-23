@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -241,9 +242,14 @@ func (p *gemmaValueParser) parseValue() (any, error) {
 	if atom == "" {
 		return nil, fmt.Errorf("empty value")
 	}
+	decoder := json.NewDecoder(strings.NewReader(atom))
+	decoder.UseNumber()
 	var decoded any
-	if json.Unmarshal([]byte(atom), &decoded) == nil {
-		return decoded, nil
+	if decoder.Decode(&decoded) == nil {
+		var extra any
+		if err := decoder.Decode(&extra); err == io.EOF {
+			return decoded, nil
+		}
 	}
 	return nil, fmt.Errorf("invalid unquoted literal %q", atom)
 }
@@ -287,6 +293,9 @@ func (p *gemmaValueParser) parseObject() (any, error) {
 		}
 		if key == "" {
 			return nil, fmt.Errorf("empty object key")
+		}
+		if _, exists := out[key]; exists {
+			return nil, fmt.Errorf("duplicate object key %q", key)
 		}
 		p.space()
 		if !p.consume(':') {

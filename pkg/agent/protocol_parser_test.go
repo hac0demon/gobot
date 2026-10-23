@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"gobot/pkg/types"
@@ -58,6 +59,38 @@ func TestProtocolToolCallIDsAreUnique(t *testing.T) {
 	second, _ := ParseGemmaToolCalls(input)
 	if first[0].ID == second[0].ID {
 		t.Fatalf("tool call IDs collided: %q", first[0].ID)
+	}
+}
+
+func TestGemmaNumbersPreserveIntegerPrecision(t *testing.T) {
+	input := `<|tool_call>call:record{positive:9007199254740993, negative:-9007199254740993}<tool_call|>`
+	calls, visible := ParseGemmaToolCalls(input)
+	if len(calls) != 1 || visible != "" {
+		t.Fatalf("calls=%d visible=%q", len(calls), visible)
+	}
+	var args map[string]any
+	decoder := json.NewDecoder(strings.NewReader(calls[0].Function.Arguments))
+	decoder.UseNumber()
+	if err := decoder.Decode(&args); err != nil {
+		t.Fatal(err)
+	}
+	if got := args["positive"].(json.Number).String(); got != "9007199254740993" {
+		t.Errorf("positive integer changed: %s", got)
+	}
+	if got := args["negative"].(json.Number).String(); got != "-9007199254740993" {
+		t.Errorf("negative integer changed: %s", got)
+	}
+}
+
+func TestGemmaRejectsDuplicateObjectKeys(t *testing.T) {
+	for _, input := range []string{
+		`<|tool_call>call:record{count:1, count:2}<tool_call|>`,
+		`<|tool_call>call:record{nested:{name:<|"|>first<|"|>, name:<|"|>second<|"|>}}<tool_call|>`,
+	} {
+		calls, visible := ParseGemmaToolCalls(input)
+		if len(calls) != 0 || visible != input {
+			t.Errorf("duplicate-key call became executable or changed: calls=%+v visible=%q", calls, visible)
+		}
 	}
 }
 
