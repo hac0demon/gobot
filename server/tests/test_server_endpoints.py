@@ -6,6 +6,7 @@ import os
 import sys
 import types
 import unittest
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -57,11 +58,17 @@ class ServerEndpointTests(unittest.TestCase):
             user=None, session_id="session-1", request_id="req-1", thinking={"type": "enabled"},
             stream=False, dflash_block_size=None, dflash_reasoning_effort=None,
         )
-        execute = AsyncMock(return_value=("answer", [], 3, 4, "separate thought", "stop"))
+        cache_metrics = {"cache_status": "hit", "cached_tokens": 2, "cache_hit": True,
+                         "timings": {"prompt_n": 3, "predicted_n": 4, "prompt_ms": 1.5}}
+        execute = AsyncMock(return_value=("answer", [], 3, 4, "separate thought", "stop", cache_metrics))
         with patch.object(self.server, "_execute_generation", execute):
             result = asyncio.run(self.server.chat_completions(request))
         self.assertEqual(result["request_id"], "req-1")
         self.assertEqual(result["choices"][0]["message"]["reasoning_content"], "separate thought")
+        self.assertEqual(result["prompt_cache"]["cached_tokens"], 2)
+        self.assertTrue(result["prompt_cache"]["cache_hit"])
+        self.assertEqual(result["timings"]["prompt_ms"], 1.5)
+        self.assertEqual(result["usage"]["prompt_tokens_details"]["cached_tokens"], 2)
         kwargs = execute.await_args.kwargs
         self.assertEqual(kwargs["session_id"], "session-1")
         self.assertEqual(kwargs["request_id"], "req-1")
@@ -115,8 +122,12 @@ class ServerEndpointTests(unittest.TestCase):
 
         config = {"family": "mellum", "backend": "mlx_lm", "default_reasoning": "high"}
         with patch.dict(server.MODEL_REGISTRY, {"test/mellum": config}):
-            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
-                with patch.object(server.manager, "get_or_create_cache", return_value=None):
+            tokenizer = Tokenizer()
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, tokenizer, {})):
+                with patch.object(server.manager, "prepare_prefix_cache", side_effect=lambda _name, _sid, tokens, *_args, **_kwargs: {
+                    "cache": None, "prompt_suffix": tuple(tokens), "identity": None,
+                    "session_id": _sid, "cache_hit_tokens": 0, "cache_status": "disabled",
+                }):
                     with patch.object(server.stats_tracker, "record"):
                         common = dict(model_name="test/mellum", formatted_messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
                                       has_image=False, tools=None, max_tokens=8, temperature=0.1, top_p=1.0, session_id=None)
@@ -124,6 +135,144 @@ class ServerEndpointTests(unittest.TestCase):
                         server._sync_execute_generation(**common, thinking=False, request_id="r-explicit")
         self.assertEqual(seen[0]["enable_thinking"], True)
         self.assertEqual(seen[1]["enable_thinking"], False)
+
+    def test_sync_generation_passes_exact_token_ids_and_bounded_prefill(self):
+        server = self.server
+        generated = []
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return "prompt"
+
+            def encode(self, text, **kwargs):
+                return [31, 32, 33, 34]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        def stream_generate(**kwargs):
+            generated.append(kwargs)
+            return iter([
+                SimpleNamespace(text="a", token=41, generation_tokens=1, prompt_tps=20.0, generation_tps=10.0),
+                SimpleNamespace(text="b", token=42, generation_tokens=2, prompt_tps=20.0, generation_tps=10.0,
+                               finish_reason="stop"),
+            ])
+
+        config = {"family": "mellum", "backend": "mlx_lm", "max_context_size": 32, "prefill_step_size": 7}
+        plan = {"cache": None, "prompt_suffix": (31, 32, 33, 34), "identity": None,
+                "session_id": "s", "cache_hit_tokens": 0, "cache_status": "unsupported_kv_layout"}
+        with patch.dict(server.MODEL_REGISTRY, {"test/mellum": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                    with patch.object(server.stats_tracker, "record"):
+                        with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                            result = server._sync_execute_generation(
+                                model_name="test/mellum", formatted_messages=[{"role": "user", "content": "hi"}],
+                                has_image=False, tools=None, max_tokens=2, temperature=0.2, top_p=0.9,
+                                session_id="s", thinking=False, request_id="r-prefill",
+                            )
+        self.assertEqual(generated[0]["prompt"], [31, 32, 33, 34])
+        self.assertEqual(generated[0]["prefill_step_size"], 7)
+        self.assertEqual(generated[0]["max_tokens"], 2)
+        self.assertEqual(result[2:4], (4, 2))
+        self.assertEqual(result[5], "stop")
+        self.assertEqual(result[6]["cache_status"], "unsupported_kv_layout")
+        self.assertEqual(result[6]["cached_tokens"], 0)
+        self.assertFalse(result[6]["cache_hit"])
+        self.assertEqual(result[6]["timings"]["prompt_n"], 4)
+
+    def test_sync_generation_rejects_prompt_plus_output_over_context(self):
+        server = self.server
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return "prompt"
+
+            def encode(self, text, **kwargs):
+                return [1, 2, 3, 4]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        config = {"family": "mellum", "backend": "mlx_lm", "max_context_size": 8}
+        with patch.dict(server.MODEL_REGISTRY, {"test/mellum": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                with patch.object(server.manager, "prepare_prefix_cache") as prepare:
+                    with self.assertRaises(server.HTTPException) as raised:
+                        server._sync_execute_generation(
+                            model_name="test/mellum", formatted_messages=[{"role": "user", "content": "hi"}],
+                            has_image=False, tools=None, max_tokens=5, temperature=0.2, top_p=0.9,
+                            session_id=None,
+                        )
+        self.assertEqual(raised.exception.status_code, 400)
+        prepare.assert_not_called()
+
+    def test_manager_prefix_cache_reuses_only_verified_exact_prefix(self):
+        server = self.server
+
+        class FakeArray:
+            nbytes = 64
+
+        class KVCache:
+            def __init__(self):
+                self.offset = 0
+                self.keys = FakeArray()
+                self.values = FakeArray()
+
+            def trim(self, count):
+                self.offset -= min(count, self.offset)
+                return count
+
+            def is_trimmable(self):
+                return True
+
+        class Model:
+            def make_cache(self):
+                return [KVCache()]
+
+        class Tokenizer:
+            name_or_path = "test-tokenizer"
+            chat_template = "template-v1"
+
+        class Processor:
+            tokenizer = Tokenizer()
+
+        config = {"family": "mellum", "backend": "mlx_lm", "prompt_cache": True, "model": "/weights"}
+        manager = server.DynamicMLXModelManager({"test/mellum": config})
+        manager.loaded_models["test/mellum"] = {
+            "model": Model(), "weights_identity": "weights-v1",
+        }
+        with patch.object(server, "make_prompt_cache", side_effect=lambda *_a, **_kw: [KVCache()]):
+            first = manager.prepare_prefix_cache("test/mellum", "session", [1, 2, 3], Processor(), {})
+            first["cache"][0].offset = 3
+            self.assertTrue(manager.save_prefix_cache(first, [1, 2, 3]))
+            hit = manager.prepare_prefix_cache("test/mellum", "session", [1, 2, 3, 4], Processor(), {})
+            self.assertEqual(hit["cache_status"], "hit")
+            self.assertEqual(hit["prompt_suffix"], (4,))
+            diverged = manager.prepare_prefix_cache("test/mellum", "session", [1, 8, 3, 4], Processor(), {})
+            diverged["cache"][0].offset = 4
+            self.assertTrue(manager.save_prefix_cache(diverged, [1, 8, 3, 4]))
+            cancelled_id = manager.create_request()
+            sibling_id = manager.create_request()
+            manager.track_request_cache(cancelled_id, diverged["identity"], "session")
+            manager.cancel_request(cancelled_id)
+            self.assertTrue(manager.request_cancelled(cancelled_id))
+            self.assertFalse(manager.request_cancelled(sibling_id))
+            self.assertFalse(manager.save_prefix_cache(diverged, [1, 8, 3, 4], cancelled_id))
+            manager.finish_request(cancelled_id)
+            manager.finish_request(sibling_id)
+        self.assertEqual(diverged["cache_status"], "miss")
+        self.assertEqual(diverged["prompt_suffix"], (1, 8, 3, 4))
+        self.assertEqual(manager.prefix_cache.entries, {})
+        self.assertFalse(manager.request_cancelled(cancelled_id))
+        self.assertEqual(manager._request_events, {})
+        self.assertEqual(manager._request_cache_keys, {})
 
 
 if __name__ == "__main__":

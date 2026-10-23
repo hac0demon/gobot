@@ -2,6 +2,8 @@ import os
 import asyncio
 import threading
 import gc
+import hashlib
+import inspect
 import re
 import uuid
 import time
@@ -10,7 +12,6 @@ import psutil
 import logging
 import statistics
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import List, Optional, Union, Dict, Any
 from fastapi import FastAPI, HTTPException, Request
@@ -20,8 +21,10 @@ from pydantic import BaseModel, Field
 import uvicorn
 try:
     from .protocol import model_capabilities, normalize_messages, parse_model_output, template_messages, thinking_enabled
+    from .runtime import ExactPrefixCache, NativeWorker, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache
 except ImportError:
     from protocol import model_capabilities, normalize_messages, parse_model_output, template_messages, thinking_enabled
+    from runtime import ExactPrefixCache, NativeWorker, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache
 
 import mlx.core as mx
 from mlx_vlm import load, generate
@@ -78,6 +81,27 @@ model_last_accessed = {}
 IDLE_TIMEOUT_SECONDS = 600  # 10 minutes
 
 
+def _iter_cache_layers(cache):
+    if cache is None:
+        return
+    if isinstance(cache, (list, tuple)):
+        for item in cache:
+            yield from _iter_cache_layers(item)
+        return
+    nested = getattr(cache, "caches", None)
+    if nested is not None:
+        yield from _iter_cache_layers(nested)
+        return
+    yield cache
+
+
+def _supports_keyword(function, name):
+    try:
+        return name in inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 
 # --- REGISTRY UPDATED WITH DFLASH PARAMS ---
 MODEL_REGISTRY = {
@@ -92,14 +116,13 @@ MODEL_REGISTRY = {
         "family": "gemma4",
         "backend": "mlx_vlm",
         "vision": True,
+        "prompt_cache": False,
         "tool_call_parser": "gemma",
         "speculation": "mtp",
         "model": os.path.expanduser("~/moe/mlx-community/gemma-4-26B-A4B-it-qat-OptiQ-4bit"),
         "draft_model": os.path.expanduser("~/moe/mlx-community/gemma-4-26B-A4B-it-qat-assistant-8bit"),
         "draft_kind": "mtp",
         "draft_block_size": 4,
-        "prompt_lookup_size": 0,
-        "ngram_n": 0,
         "max_context_size": 96608,
         # Use the canonical template bundled with the model processor.
         "chat_template": None
@@ -108,10 +131,9 @@ MODEL_REGISTRY = {
         "family": "gemma4",
         "backend": "mlx_vlm",
         "vision": True,
+        "prompt_cache": False,
         "tool_call_parser": "gemma",
         "model": os.path.expanduser("~/moe/mlx-community/gemma-4-31B-it-qat-OptiQ-4bit"),
-        "prompt_lookup_size": 8,
-        "ngram_n": 3,
         "max_context_size": 96608,
         # --- TurboQuant Hybrid KV Settings ---
         "kv_k_bits": 8,         # Standard keys for stability 
@@ -129,8 +151,6 @@ MODEL_REGISTRY = {
         "draft_model": os.path.expanduser("~/moe/mlx-community/gpt-oss-20b-DFlash"),
         "dflash_block_size": 5,
         "dflash_reasoning_effort": "high",
-        "prompt_lookup_size": 8,
-        "ngram_n": 3,
         "max_context_size": 131072,
         "chat_template": os.path.expanduser("~/moe/mlx-community/gpt-oss-20b-OptiQ-4bit/chat_template.jinja")
     },
@@ -139,8 +159,6 @@ MODEL_REGISTRY = {
         "backend": "mlx_vlm",
         "tool_call_parser": "hermes",
         "model": os.path.expanduser("~/moe/mlx-community/gpt-oss-120b-tq3a-tq2e-g32"),
-        "prompt_lookup_size": 8,
-        "ngram_n": 3,
         "max_context_size": 96072,
         # --- NEW: TurboQuant KV Parameters ---
         "kv_k_bits": 8,         # 8-bit Keys for attention stability
@@ -153,9 +171,8 @@ MODEL_REGISTRY = {
         "backend": "mlx_lm",
         "tool_call_parser": "hermes",
         "default_reasoning": "high",
+        "prompt_cache": False,
         "model": os.path.expanduser("~/moe/mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit"),
-        "prompt_lookup_size": 8,
-        "ngram_n": 3,
         "max_context_size": 131072,
         "chat_template": os.path.expanduser("~/moe/mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit/chat_template.jinja")
     },
@@ -163,8 +180,6 @@ MODEL_REGISTRY = {
         "family": "embedding",
         "backend": "mlx_vlm",
         "model": os.path.expanduser("~/moe/mlx-community/jina_embeddings_v2_base_code"),
-        "prompt_lookup_size": 0,
-        "ngram_n": 0,
         "max_context_size": 131072,
         "chat_template": None
     }
@@ -174,9 +189,15 @@ class DynamicMLXModelManager:
     def __init__(self, registry):
         self.registry = registry
         self.loaded_models = {}
-        self.prompt_caches = {}
-        # ADDED: Thread lock to prevent concurrent loading/eviction collisions
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.worker_lock = threading.RLock()
+        try:
+            cache_budget = int(os.environ.get("MLX_PREFIX_CACHE_BYTES", str(256 * 1024 * 1024)))
+        except ValueError:
+            cache_budget = 256 * 1024 * 1024
+        self.prefix_cache = ExactPrefixCache(cache_budget)
+        self._request_events = {}
+        self._request_cache_keys = {}
 
     def _dir_size(self, path):
         total_size = 0
@@ -194,6 +215,32 @@ class DynamicMLXModelManager:
             total_size += self._dir_size(os.path.expanduser(config["draft_model"]))
         return total_size
 
+    def _weights_identity(self, config):
+        """Fingerprint configured weight file paths and stat identities."""
+        digest = hashlib.sha256()
+        for root in (config.get("model"), config.get("draft_model")):
+            if not root:
+                continue
+            root = os.path.expanduser(root)
+            if not os.path.isdir(root):
+                try:
+                    stat = os.stat(root)
+                    digest.update(f"{root}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+                except OSError:
+                    digest.update(root.encode())
+                continue
+            for dirpath, _, filenames in os.walk(root):
+                for filename in sorted(filenames):
+                    if not filename.endswith((".safetensors", ".bin", ".pt", ".mxfp4")):
+                        continue
+                    path = os.path.join(dirpath, filename)
+                    try:
+                        stat = os.stat(path)
+                    except OSError:
+                        continue
+                    digest.update(f"{os.path.relpath(path, root)}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+        return digest.hexdigest()
+
     def _evict_largest_bundle(self):
         # Assumes self.lock is already held by the caller
         if not self.loaded_models: 
@@ -201,9 +248,9 @@ class DynamicMLXModelManager:
         largest_key = max(self.loaded_models, key=lambda k: self.loaded_models[k]["size_bytes"])
         logger.warning(f"♻️ Evicting largest model stack to protect RAM: '{largest_key}'")
         
-        keys_to_clear = [k for k in self.prompt_caches if k.startswith(largest_key)]
-        for cache_key in keys_to_clear:
-            del self.prompt_caches[cache_key]
+        # Cache entries are identity-keyed, not name-prefixed. Clearing all is
+        # safer when an entire model stack is evicted.
+        self.prefix_cache.clear()
 
         del self.loaded_models[largest_key]
         gc.collect()
@@ -211,6 +258,7 @@ class DynamicMLXModelManager:
         return True
 
     def get_or_create_cache(self, friendly_name: str, session_id: Optional[str] = None):
+        """Create a request-local cache; session reuse uses prepare_prefix_cache."""
         with self.lock:
             if friendly_name not in self.loaded_models:
                 return None
@@ -219,21 +267,138 @@ class DynamicMLXModelManager:
             target_lm = getattr(model, "language_model", model)
             
             registry_limit = self.registry[friendly_name].get("max_context_size", 8192)
-            safe_kv_size = min(registry_limit, 16384)
+            safe_kv_size = registry_limit
             
-            if not session_id:
-                logger.info(f"🧠 Generating ephemeral KV Cache (Max Size: {safe_kv_size})")
-                return make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
-                
-            cache_key = f"{friendly_name}:{session_id}"
-            if cache_key not in self.prompt_caches:
-                logger.info(f"🧠 Initializing new persistent KV Cache for key: '{cache_key}' (Max Size: {safe_kv_size})")
-                self.prompt_caches[cache_key] = make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
-                
-            return self.prompt_caches[cache_key]
+            return make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
+
+    def cache_identity(self, friendly_name, processor, config_obj, cache):
+        config = self.registry[friendly_name]
+        tokenizer = getattr(processor, "tokenizer", processor)
+        template_path = config.get("chat_template")
+        template_sig = None
+        if template_path:
+            try:
+                stat = os.stat(os.path.expanduser(template_path))
+                template_sig = (os.path.realpath(os.path.expanduser(template_path)), stat.st_size, stat.st_mtime_ns)
+            except OSError:
+                template_sig = os.path.realpath(os.path.expanduser(template_path))
+        tokenizer_sig = (
+            type(tokenizer).__module__, type(tokenizer).__qualname__,
+            getattr(tokenizer, "name_or_path", None),
+            hashlib.sha256(str(getattr(tokenizer, "chat_template", "")).encode()).hexdigest(),
+        )
+        kv_sig = tuple(
+            (type(layer).__module__, type(layer).__qualname__,
+             getattr(layer, "max_size", None), getattr(layer, "keep", None),
+             getattr(layer, "bits", None), getattr(layer, "group_size", None))
+            for layer in _iter_cache_layers(cache)
+        )
+        bundle = self.loaded_models.get(friendly_name, {})
+        weights_identity = bundle.get("weights_identity")
+        if weights_identity is None:
+            weights_identity = self._weights_identity(config)
+        return (
+            friendly_name,
+            tuple(os.path.realpath(os.path.expanduser(path)) for path in
+                  (config.get("model"), config.get("draft_model")) if path),
+            weights_identity,
+            tokenizer_sig, template_sig, model_capabilities(config)["backend"],
+            hashlib.sha256(repr(config_obj).encode()).hexdigest(), kv_sig,
+        )
+
+    def prepare_prefix_cache(self, friendly_name, session_id, prompt_tokens, processor, config_obj,
+                             *, has_image=False, cache_allowed=True):
+        """Return a cache and only the uncached token suffix when safe."""
+        config = self.registry[friendly_name]
+        backend = model_capabilities(config)["backend"]
+        base = {"cache_hit_tokens": 0, "cache_status": "disabled", "identity": None, "session_id": session_id}
+        if friendly_name not in self.loaded_models:
+            raise RuntimeError("Model must be loaded before preparing a prompt cache.")
+        model = self.loaded_models[friendly_name]["model"]
+        target_lm = getattr(model, "language_model", model)
+        context_limit = config.get("max_context_size", 8192)
+        safe_kv_size = context_limit
+        if not cache_allowed or not session_id or has_image or backend != "mlx_lm":
+            base["cache_status"] = "unsupported_route" if session_id else "no_session"
+            base["cache"] = make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
+            base["prompt_suffix"] = tuple(prompt_tokens)
+            return base
+
+        # Remove and validate the prior record before mutating its cache. A
+        # mismatch drops the entry and starts cold; it can never append a full
+        # prompt to a warmed cache.
+        probe_cache = make_prompt_cache(target_lm)
+        if not supports_exact_prefix_cache(probe_cache):
+            base["cache_status"] = "unsupported_kv_layout"
+            base["cache"] = make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
+            base["prompt_suffix"] = tuple(prompt_tokens)
+            return base
+        identity = self.cache_identity(friendly_name, processor, config_obj, probe_cache)
+        plan = self.prefix_cache.take(identity, session_id, prompt_tokens)
+        if plan is not None:
+            base.update(cache=plan.cache, prompt_suffix=plan.prompt_suffix,
+                        cache_hit_tokens=plan.hit_tokens, cache_status="hit", identity=identity)
+            return base
+        base.update(cache=probe_cache, prompt_suffix=tuple(prompt_tokens),
+                    cache_status="miss", identity=identity)
+        return base
+
+    def save_prefix_cache(self, plan, consumed_tokens, request_id=None):
+        if plan.get("identity") is None or plan.get("cache_status") == "disabled":
+            return False
+        with self.lock:
+            event = self._request_events.get(request_id)
+            if event is not None and event.is_set():
+                self.prefix_cache.invalidate(plan["identity"], plan.get("session_id"))
+                return False
+            stored = self.prefix_cache.put(plan["identity"], plan.get("session_id"), consumed_tokens, plan["cache"])
+        if not stored:
+            plan["cache_status"] = "not_reusable"
+        return stored
+
+    def create_request(self):
+        request_id = f"worker-{uuid.uuid4().hex}"
+        with self.lock:
+            self._request_events[request_id] = threading.Event()
+        return request_id
+
+    def cancel_request(self, request_id):
+        if request_id:
+            with self.lock:
+                event = self._request_events.get(request_id)
+                if event is None:
+                    return
+                event.set()
+                cache_key = self._request_cache_keys.get(request_id)
+                if cache_key is not None:
+                    self.prefix_cache.invalidate(*cache_key)
+
+    def track_request_cache(self, request_id, identity, session_id):
+        if request_id and identity is not None and session_id:
+            with self.lock:
+                event = self._request_events.get(request_id)
+                if event is None or event.is_set():
+                    self.prefix_cache.invalidate(identity, session_id)
+                    return
+                self._request_cache_keys[request_id] = (identity, session_id)
+
+    def finish_request(self, request_id):
+        if request_id:
+            with self.lock:
+                cache_key = self._request_cache_keys.pop(request_id, None)
+                event = self._request_events.pop(request_id, None)
+                if event is not None and event.is_set() and cache_key is not None:
+                    self.prefix_cache.invalidate(*cache_key)
+
+    def request_cancelled(self, request_id):
+        if not request_id:
+            return False
+        with self.lock:
+            event = self._request_events.get(request_id)
+            return event is not None and event.is_set()
 
     def get_model_bundle(self, friendly_name, text_only=True):
-        with self.lock:
+        with self.worker_lock, self.lock:
             if friendly_name not in self.registry:
                 raise ValueError(f"Model nickname '{friendly_name}' not found.")
 
@@ -354,7 +519,8 @@ class DynamicMLXModelManager:
                 "processor": processor,
                 "config_obj": config_obj,
                 "size_bytes": bundle_size,
-                "is_text_only": text_only
+                "is_text_only": text_only,
+                "weights_identity": self._weights_identity(config),
             }
             
             return model, draft_model, processor, config_obj
@@ -366,7 +532,7 @@ class ModelStatsTracker:
         # Storage: { model_name: {"prefill_tps": [...], "gen_tps": [...]} }
         self.history: Dict[str, Dict[str, List[float]]] = {}
 
-    def record(self, model_name: str, prefill_tps: float, gen_tps: float):
+    def record(self, model_name: str, prefill_tps: Optional[float], gen_tps: Optional[float]):
         with self.lock:
             if model_name not in self.history:
                 self.history[model_name] = {"prefill_tps": [], "gen_tps": []}
@@ -375,8 +541,10 @@ class ModelStatsTracker:
             p_list = self.history[model_name]["prefill_tps"]
             g_list = self.history[model_name]["gen_tps"]
             
-            p_list.append(prefill_tps)
-            g_list.append(gen_tps)
+            if prefill_tps is not None:
+                p_list.append(prefill_tps)
+            if gen_tps is not None:
+                g_list.append(gen_tps)
             
             if len(p_list) > self.max_history:
                 p_list.pop(0)
@@ -428,9 +596,11 @@ app = FastAPI(
 # --- CONCURRENCY LOCKS ---
 API_LOCKS = {}
 
-# Dedicated executor guarantees we never spawn more than 2 threads.
-# This prevents macOS from trapping Metal memory in zombie thread autorelease pools.
-EMBEDDING_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+# All native MLX operations share one non-cancellable worker. Cancelling an HTTP
+# task does not stop its native thread, so the next request cannot enter MLX
+# until that worker actually returns.
+NATIVE_WORKER = NativeWorker()
+NATIVE_EXECUTOR = NATIVE_WORKER.executor
 
 def get_inference_lock():
     """Forces all text generations to run sequentially to prevent VRAM spikes."""
@@ -545,7 +715,7 @@ class EmbeddingRequest(BaseModel):
 # SYNCHRONOUS WORKERS (To be run in background threads)
 # =========================================================
 
-def _sync_execute_generation(
+def _sync_execute_generation_inner(
     model_name: str, 
     formatted_messages: list, 
     has_image: bool, 
@@ -559,11 +729,16 @@ def _sync_execute_generation(
     top_k: Optional[int] = None,
     thinking: Any = None,
     request_id: Optional[str] = None,
+    _worker_request_id: Optional[str] = None,
 ):
-    """The synchronous MLX loop that blocks, designed to run inside asyncio.to_thread"""
+    """The synchronous MLX loop, owned until native generation really returns."""
     friendly_name = model_name.lower().replace(":latest", "")
     if friendly_name not in MODEL_REGISTRY:
         raise HTTPException(status_code=400, detail=f"Model '{model_name}' not supported.")
+    cancellation_id = _worker_request_id
+    if manager.request_cancelled(cancellation_id):
+        logger.info("Skipping cancelled request before model execution.")
+        return None
 
     model_last_accessed[friendly_name] = time.time()
     config_data = MODEL_REGISTRY[friendly_name]
@@ -613,8 +788,27 @@ def _sync_execute_generation(
         logger.error(f"💥 Chat template formatting error:\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Failed applying chat template: {str(e)}")
 
-    # --- FETCH OR CREATE PROMPT CACHE ---
-    prompt_cache = manager.get_or_create_cache(friendly_name, session_id=session_id)
+    tokenizer = getattr(processor, "tokenizer", processor)
+    prompt_token_ids = encode_prompt(tokenizer, final_prompt)
+    prompt_tokens = len(prompt_token_ids)
+    max_tokens = int(max_tokens) if max_tokens is not None else 8192
+    try:
+        effective_token_budget(
+            int(config_data.get("max_context_size", 8192)), prompt_tokens, int(max_tokens)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    # Prefix reuse is limited to exact text-only mlx_lm caches. Unknown or
+    # hybrid cache layouts still receive a fresh request-local cache.
+    cache_plan = manager.prepare_prefix_cache(
+        friendly_name, session_id, prompt_token_ids, processor, config_obj,
+        has_image=has_image,
+        cache_allowed=(config_data.get("prompt_cache", False) and not draft_model
+                       and not config_data.get("kv_v_bits")),
+    )
+    manager.track_request_cache(cancellation_id, cache_plan.get("identity"), cache_plan.get("session_id"))
+    prompt_cache = cache_plan["cache"]
 
     # --- TURBOQUANT KV CACHE COMPRESSION ---
     if prompt_cache and HAS_TQ and config_data.get("kv_v_bits"):
@@ -646,23 +840,23 @@ def _sync_execute_generation(
         start_time = time.time()
         mx.clear_cache()
         
-        safe_prefill = 512 if "120b" in friendly_name else (2048 if ("31b" in friendly_name or "26b" in friendly_name) else 4096)
+        safe_prefill = configured_prefill_step(config_data)
         
         # --- GENERATION ROUTING (DFLASH VS STANDARD) ---
         response_text = ""
-        gen_tokens = 0
-        tokenizer = getattr(processor, "tokenizer", processor)
-        prompt_tokens = len(tokenizer.encode(final_prompt))
+        gen_tokens = None
+        generated_token_ids = []
         
         is_mtp = config_data.get("draft_kind") == "mtp"
         
         # Track timing split
-        gen_start_time = time.time()
-        prefill_tps = 0.0
-        gen_tps = 0.0
+        prefill_tps = None
+        gen_tps = None
+        native_finish_reason = None
 
         # Route 1: DFlash2
-        if draft_model and HAS_DFLASH and not is_mtp and top_k is None:
+        if (draft_model and HAS_DFLASH and not is_mtp and top_k is None
+                and _supports_keyword(stream_dflash_generate, "prefill_step_size")):
             b_size = dflash_block_size or config_data.get("dflash_block_size", 5)
             r_effort = dflash_reasoning_effort or config_data.get("dflash_reasoning_effort", "medium")
             
@@ -670,17 +864,34 @@ def _sync_execute_generation(
                 model=model, draft_model=draft_model, processor=processor,
                 prompt=final_prompt, max_tokens=max_tokens, temp=temperature,
                 top_p=top_p, block_size=b_size, reasoning_effort=r_effort,
-                prompt_cache=prompt_cache
+                prompt_cache=prompt_cache, prefill_step_size=safe_prefill
             )
             
-            for chunk in dflash_gen:
-                chunk_text = chunk if isinstance(chunk, str) else chunk.text
-                response_text += chunk_text
-                gen_tokens += len(tokenizer.encode(chunk_text))
+            last_dflash_chunk = None
+            try:
+                for chunk in dflash_gen:
+                    if manager.request_cancelled(cancellation_id):
+                        return None
+                    last_dflash_chunk = chunk
+                    chunk_text = chunk if isinstance(chunk, str) else chunk.text
+                    response_text += chunk_text
+                    token = getattr(chunk, "token", None)
+                    if token is not None:
+                        generated_token_ids.append(int(token))
+            finally:
+                close = getattr(dflash_gen, "close", None)
+                if callable(close):
+                    close()
             
-            total_duration = time.time() - gen_start_time
-            gen_tps = gen_tokens / max(total_duration, 0.001)
-            prefill_tps = prompt_tokens / max(total_duration * 0.1, 0.001) # Estimate prefill window for DFlash
+            gen_tokens = getattr(last_dflash_chunk, "generation_tokens", None)
+            if gen_tokens is not None:
+                gen_tokens = int(gen_tokens)
+            if gen_tokens is None:
+                gen_tokens = len(generated_token_ids) if generated_token_ids else None
+            native_finish_reason = getattr(last_dflash_chunk, "finish_reason", None)
+            prefill_tps = getattr(last_dflash_chunk, "prompt_tps", None)
+            gen_tps = getattr(last_dflash_chunk, "generation_tps", None)
+            # If DFlash only yields text, the token counts/rates remain unknown.
 
         # Route 2: Native MLX (Autoregressive or MTP Speculative Decoding)
         else:
@@ -706,20 +917,25 @@ def _sync_execute_generation(
                 if top_k is not None:
                     gen_kwargs["top_k"] = top_k
                 
-                if config_data.get("prompt_lookup_size"): gen_kwargs["prompt_lookup_size"] = config_data["prompt_lookup_size"]
-                if config_data.get("ngram_n"): gen_kwargs["ngram_n"] = config_data["ngram_n"]
                 if draft_model and is_mtp:
                     gen_kwargs["draft_model"] = draft_model
                     gen_kwargs["draft_kind"] = "mtp"
                     gen_kwargs["draft_block_size"] = config_data.get("draft_block_size", 4)
 
                 generation_result = generate(**gen_kwargs)
+                if manager.request_cancelled(cancellation_id):
+                    return None
                 response_text = generation_result.text
-                gen_tokens = getattr(generation_result, "generation_tokens", len(tokenizer.encode(response_text)))
-                prompt_tokens = getattr(generation_result, "prompt_tokens", prompt_tokens)
+                gen_tokens = getattr(generation_result, "generation_tokens", None)
+                if gen_tokens is not None:
+                    gen_tokens = int(gen_tokens)
+                reported_prompt_tokens = getattr(generation_result, "prompt_tokens", None)
+                if reported_prompt_tokens is not None:
+                    prompt_tokens = int(reported_prompt_tokens)
                 
-                prefill_tps = getattr(generation_result, "prompt_tps", prompt_tokens / max(getattr(generation_result, "prompt_time", 0.1), 0.001))
-                gen_tps = getattr(generation_result, "generation_tps", gen_tokens / max(getattr(generation_result, "generation_time", 0.1), 0.001))
+                prefill_tps = getattr(generation_result, "prompt_tps", None)
+                gen_tps = getattr(generation_result, "generation_tps", None)
+                native_finish_reason = getattr(generation_result, "finish_reason", None)
                 
             else:
                 # --- PURE TEXT ROUTE (TurboQuant, MoE & Standard Text Models) ---
@@ -759,10 +975,11 @@ def _sync_execute_generation(
                 # -------------------------------------------
                 
                 step_kwargs = {
-                    "prompt": final_prompt,
+                    "prompt": list(cache_plan["prompt_suffix"]),
                     "model": safe_model,
                     "tokenizer": tokenizer,
                     "max_tokens": max_tokens,
+                    "prefill_step_size": safe_prefill,
                 }
                 if sampler:
                     step_kwargs["sampler"] = sampler
@@ -778,27 +995,40 @@ def _sync_execute_generation(
                 streamer = stream_generate(**step_kwargs)
                 
                 response_text = ""
-                first_token_time = None
+                last_generation_response = None
                 
-                for response in streamer:
-                    model_last_accessed[friendly_name] = time.time()
-                    
-                    if not first_token_time:
-                        first_token_time = time.time()
-                        prefill_time = max(first_token_time - gen_start_time, 0.001)
-                        prefill_tps = prompt_tokens / prefill_time
-                        
-                    chunk = response.text if hasattr(response, "text") else str(response)
-                    response_text += chunk
+                try:
+                    for response in streamer:
+                        if manager.request_cancelled(cancellation_id):
+                            return None
+                        model_last_accessed[friendly_name] = time.time()
+                        last_generation_response = response
+
+                        chunk = response.text if hasattr(response, "text") else str(response)
+                        response_text += chunk
+                        token = getattr(response, "token", None)
+                        if token is not None:
+                            generated_token_ids.append(int(token))
+                finally:
+                    close = getattr(streamer, "close", None)
+                    if callable(close):
+                        close()
                 
-                gen_tokens = len(tokenizer.encode(response_text))
-                
-                if first_token_time:
-                    gen_time = max(time.time() - first_token_time, 0.001)
-                    gen_tps = gen_tokens / gen_time
-                else:
-                    prefill_tps = 0.0
-                    gen_tps = 0.0
+                gen_tokens = getattr(last_generation_response, "generation_tokens", None)
+                if gen_tokens is None and generated_token_ids:
+                    gen_tokens = len(generated_token_ids)
+                if last_generation_response is not None:
+                    prefill_tps = getattr(last_generation_response, "prompt_tps", None)
+                    gen_tps = getattr(last_generation_response, "generation_tps", None)
+                    native_finish_reason = getattr(last_generation_response, "finish_reason", None)
+
+        # Persist only the exact prefix known to have entered every full KV
+        # layer. stream_generate leaves the final sampled token unconsumed.
+        cancelled = manager.request_cancelled(cancellation_id)
+        cache_stored = False
+        if not cancelled and generated_token_ids and cache_plan.get("identity") is not None:
+            consumed_tokens = tuple(prompt_token_ids) + tuple(generated_token_ids[:-1])
+            cache_stored = manager.save_prefix_cache(cache_plan, consumed_tokens, cancellation_id)
 
         # Refresh activity timestamp at completion
         model_last_accessed[friendly_name] = time.time()
@@ -807,24 +1037,61 @@ def _sync_execute_generation(
         stats_tracker.record(friendly_name, prefill_tps, gen_tps)
         
         duration = time.time() - start_time
-        logger.info(f"⚡ Completed in {duration:.2f}s | Prefill: {prefill_tps:.1f} tok/s | Gen: {gen_tps:.1f} tok/s")
+        prefill_label = f"{prefill_tps:.1f}" if prefill_tps is not None else "n/a"
+        generation_label = f"{gen_tps:.1f}" if gen_tps is not None else "n/a"
+        logger.info(f"⚡ Completed in {duration:.2f}s | Prefill: {prefill_label} tok/s | Gen: {generation_label} tok/s")
         
         parsed = parse_model_output(
             response_text,
             family=config_data.get("tool_call_parser", config_data.get("family", "generic")),
             max_tokens=max_tokens,
             generated_tokens=gen_tokens,
+            finish_reason=native_finish_reason,
         )
         for parse_error in parsed.errors:
             logger.warning("Tool-call parse error: %s", parse_error)
-        return parsed.content, parsed.tool_calls, prompt_tokens, gen_tokens, parsed.reasoning, parsed.finish_reason
+        actual_prefill_tokens = max(0, prompt_tokens - cache_plan["cache_hit_tokens"])
+        metrics = {
+            "cache_status": cache_plan["cache_status"],
+            "cached_tokens": cache_plan["cache_hit_tokens"],
+            "cache_hit": cache_plan["cache_hit_tokens"] > 0,
+            "cache_stored": cache_stored,
+            "cache_resident_bytes": manager.prefix_cache.resident_bytes,
+            "cache_budget_bytes": manager.prefix_cache.byte_budget,
+            "prefill_step_size": safe_prefill,
+            "prefill_tokens": actual_prefill_tokens,
+            "prompt_per_second": prefill_tps,
+            "predicted_per_second": gen_tps,
+            "timings": {
+                "prompt_n": actual_prefill_tokens,
+                "predicted_n": gen_tokens,
+                "cache_n": cache_plan["cache_hit_tokens"],
+                "cache_reuse": cache_plan["cache_hit_tokens"],
+                "prompt_per_second": prefill_tps,
+                "predicted_per_second": gen_tps,
+                "prompt_ms": (actual_prefill_tokens * 1000.0 / prefill_tps) if prefill_tps and prefill_tps > 0 else None,
+                "predicted_ms": (gen_tokens * 1000.0 / gen_tps) if gen_tokens is not None and gen_tps and gen_tps > 0 else None,
+            },
+        }
+        return parsed.content, parsed.tool_calls, prompt_tokens, gen_tokens, parsed.reasoning, parsed.finish_reason, metrics
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"💥 Inference generation error:\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Inference execution failed: {str(e)}")
 
 
-def _sync_create_embeddings(request: EmbeddingRequest):
+def _sync_execute_generation(*args, **kwargs):
+    worker_request_id = kwargs.get("_worker_request_id")
+    try:
+        with manager.worker_lock:
+            return _sync_execute_generation_inner(*args, **kwargs)
+    finally:
+        manager.finish_request(worker_request_id)
+
+
+def _sync_create_embeddings_inner(request: EmbeddingRequest):
     friendly_name = request.model.lower().replace(":latest", "")
     if friendly_name not in MODEL_REGISTRY:
         raise HTTPException(status_code=400, detail=f"Model '{request.model}' not supported.")
@@ -838,6 +1105,10 @@ def _sync_create_embeddings(request: EmbeddingRequest):
         tokenizer = getattr(processor, "tokenizer", processor)
         batch = tokenizer(inputs, padding=True, return_tensors="np")
         input_ids = mx.array(batch["input_ids"])
+        input_length = int(input_ids.shape[-1])
+        limit = int(MODEL_REGISTRY[friendly_name].get("max_context_size", 8192))
+        if input_length > limit:
+            raise HTTPException(status_code=400, detail=f"Embedding input uses {input_length} tokens, exceeding the {limit}-token context.")
         
         if hasattr(model, "embed"):
             embeddings = model.embed(input_ids)
@@ -855,6 +1126,7 @@ def _sync_create_embeddings(request: EmbeddingRequest):
         duration = time.time() - start_time
         emb_tps = total_tokens / max(duration, 0.001)
         stats_tracker.record(friendly_name, emb_tps, 0.0)  # Record as prefill, 0 generation
+        model_last_accessed[friendly_name] = time.time()
         logger.info(f"⚡ Embedding completed in {duration:.2f}s | Speed: {emb_tps:.1f} tok/s")
         
         return {
@@ -863,6 +1135,8 @@ def _sync_create_embeddings(request: EmbeddingRequest):
             "model": request.model,
             "usage": {"prompt_tokens": total_tokens, "total_tokens": total_tokens}
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"💥 Embedding generation error:\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Embedding execution failed: {str(e)}")
@@ -878,7 +1152,12 @@ def _sync_create_embeddings(request: EmbeddingRequest):
         else:
             mx.clear_cache()
 
-def _sync_create_ollama_embeddings(request: OllamaEmbedRequest, is_legacy: bool):
+def _sync_create_embeddings(request: EmbeddingRequest):
+    with manager.worker_lock:
+        return _sync_create_embeddings_inner(request)
+
+
+def _sync_create_ollama_embeddings_inner(request: OllamaEmbedRequest, is_legacy: bool):
     friendly_name = request.model.lower().replace(":latest", "")
     if friendly_name not in MODEL_REGISTRY:
         raise HTTPException(status_code=400, detail=f"Model '{request.model}' not supported.")
@@ -897,6 +1176,10 @@ def _sync_create_ollama_embeddings(request: OllamaEmbedRequest, is_legacy: bool)
         tokenizer = getattr(processor, "tokenizer", processor)
         batch = tokenizer(inputs, padding=True, return_tensors="np")
         input_ids = mx.array(batch["input_ids"])
+        input_length = int(input_ids.shape[-1])
+        limit = int(MODEL_REGISTRY[friendly_name].get("max_context_size", 8192))
+        if input_length > limit:
+            raise HTTPException(status_code=400, detail=f"Embedding input uses {input_length} tokens, exceeding the {limit}-token context.")
         
         if hasattr(model, "embed"):
             embeddings = model.embed(input_ids)
@@ -914,6 +1197,7 @@ def _sync_create_ollama_embeddings(request: OllamaEmbedRequest, is_legacy: bool)
         duration_ns = int(duration_sec * 1e9)
         emb_tps = total_tokens / max(duration_sec, 0.001)
         stats_tracker.record(friendly_name, emb_tps, 0.0)
+        model_last_accessed[friendly_name] = time.time()
         logger.info(f"⚡ Ollama Embedding completed in {duration_sec:.2f}s | Speed: {emb_tps:.1f} tok/s")
         
         if is_legacy:
@@ -925,6 +1209,8 @@ def _sync_create_ollama_embeddings(request: OllamaEmbedRequest, is_legacy: bool)
                 "total_duration": duration_ns,
                 "prompt_eval_count": total_tokens
             }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"💥 Ollama Embedding error:\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Embedding execution failed: {str(e)}")
@@ -944,17 +1230,33 @@ def _sync_create_ollama_embeddings(request: OllamaEmbedRequest, is_legacy: bool)
 # ASYNC WRAPPERS (Queueing)
 # =========================================================
 
+def _sync_create_ollama_embeddings(request: OllamaEmbedRequest, is_legacy: bool):
+    with manager.worker_lock:
+        return _sync_create_ollama_embeddings_inner(request, is_legacy)
+
 async def _execute_generation(*args, **kwargs):
-    """Queues text generation sequentially, offloads to worker thread."""
+    """Queue native generation on the shared worker until the thread finishes."""
     async with get_inference_lock():
-        return await asyncio.to_thread(_sync_execute_generation, *args, **kwargs)
+        worker_request_id = manager.create_request()
+        call_kwargs = dict(kwargs)
+        call_kwargs["_worker_request_id"] = worker_request_id
+        return await _run_native(_sync_execute_generation, *args,
+                                 _tracking_request_id=worker_request_id, **call_kwargs)
+
+
+async def _run_native(function, *args, _tracking_request_id=None, **kwargs):
+    return await NATIVE_WORKER.run(
+        function, *args,
+        on_cancel=lambda: manager.cancel_request(_tracking_request_id),
+        **kwargs,
+    )
 
 # ---------------------------------------------------------
 # SSE STREAM GENERATORS
 # ---------------------------------------------------------
 async def openai_sse_generator(model_name: str, clean_text: str, tool_calls: list, p_tokens: int, c_tokens: int,
                                reasoning: Optional[str] = None, finish_reason: str = "stop",
-                               request_id: Optional[str] = None):
+                               request_id: Optional[str] = None, generation_metrics: Optional[dict] = None):
     chunk_id = f"chatcmpl-{uuid.uuid4()}"
     created_time = int(time.time())
     
@@ -983,14 +1285,18 @@ async def openai_sse_generator(model_name: str, clean_text: str, tool_calls: lis
         "model": model_name,
         "request_id": request_id,
         "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
-        "usage": {"prompt_tokens": p_tokens, "completion_tokens": c_tokens, "total_tokens": p_tokens + c_tokens}
+        "usage": {"prompt_tokens": p_tokens, "completion_tokens": c_tokens,
+                  "total_tokens": (p_tokens + c_tokens) if c_tokens is not None else None,
+                  "prompt_tokens_details": {"cached_tokens": (generation_metrics or {}).get("cached_tokens", 0)}},
+        "prompt_cache": generation_metrics or {},
+        "timings": (generation_metrics or {}).get("timings", {}),
     }
     yield f"data: {json.dumps(chunk2)}\n\n"
     yield "data: [DONE]\n\n"
 
 async def anthropic_sse_generator(model_name: str, clean_text: str, tool_calls: list, p_tokens: int, c_tokens: int,
                                   reasoning: Optional[str] = None, finish_reason: str = "stop",
-                                  request_id: Optional[str] = None):
+                                  request_id: Optional[str] = None, generation_metrics: Optional[dict] = None):
     msg_id = f"msg_{uuid.uuid4().hex}"
     
     yield f"event: message_start\ndata: {json.dumps({'type': 'message_start', 'request_id': request_id, 'message': {'id': msg_id, 'type': 'message', 'role': 'assistant', 'model': model_name, 'content': [], 'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': p_tokens, 'output_tokens': 0}}})}\n\n"
@@ -1019,12 +1325,12 @@ async def anthropic_sse_generator(model_name: str, clean_text: str, tool_calls: 
             yield f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': i, 'content_block': block})}\n\n"
             yield f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': i})}\n\n"
 
-    yield f"event: message_delta\ndata: {json.dumps({'type': 'message_delta', 'delta': {'stop_reason': stop_reason, 'stop_sequence': None}, 'usage': {'output_tokens': c_tokens}})}\n\n"
+    yield f"event: message_delta\ndata: {json.dumps({'type': 'message_delta', 'prompt_cache': generation_metrics or {}, 'delta': {'stop_reason': stop_reason, 'stop_sequence': None}, 'usage': {'output_tokens': c_tokens}})}\n\n"
     yield "event: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
 
 async def ollama_chat_stream_generator(model_name: str, clean_text: str, tool_calls: list, p_tokens: int, c_tokens: int, duration_ns: int,
                                       reasoning: Optional[str] = None, finish_reason: str = "stop",
-                                      request_id: Optional[str] = None):
+                                      request_id: Optional[str] = None, generation_metrics: Optional[dict] = None):
     import datetime
     created_time = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     
@@ -1077,35 +1383,37 @@ async def ollama_chat_stream_generator(model_name: str, clean_text: str, tool_ca
         "done_reason": "length" if finish_reason == "length" else ("tool_calls" if tool_calls else "stop"),
         "total_duration": duration_ns,
         "prompt_eval_count": p_tokens,
-        "eval_count": c_tokens
+        "eval_count": c_tokens,
+        "prompt_cache": generation_metrics or {}
     }
     yield f"{json.dumps(chunk_done)}\n"
 
 def unload_model(friendly_name: str):
-  logger.info(f"⏳ Inactivity timeout (10 min) reached for '{friendly_name}'. Unloading...")
-  with manager.lock: # ADDED: Thread safety for cache clearing
-      if friendly_name in manager.loaded_models:
-        del manager.loaded_models[friendly_name]
-
-      keys_to_del = [k for k in manager.prompt_caches if k.startswith(friendly_name)]
-      for k in keys_to_del:
-        del manager.prompt_caches[k]
-
+  with manager.worker_lock, manager.lock:
+      last_used = model_last_accessed.get(friendly_name)
+      if last_used is None or time.time() - last_used <= IDLE_TIMEOUT_SECONDS:
+          return False
+      logger.info(f"⏳ Inactivity timeout (10 min) reached for '{friendly_name}'. Unloading...")
+      manager.loaded_models.pop(friendly_name, None)
+      manager.prefix_cache.clear()
       gc.collect()
       mx.clear_cache()
       model_last_accessed.pop(friendly_name, None)
       logger.info(f"✅ Successfully unloaded '{friendly_name}' from VRAM.")
+      return True
 
 
 async def auto_unload_checker():
   while True:
     await asyncio.sleep(30)
     now = time.time()
-    for friendly_name, last_used in list(model_last_accessed.items()):
-      if friendly_name in manager.loaded_models:
-        if now - last_used > IDLE_TIMEOUT_SECONDS:
-          # Run the unload synchronously but safely wrapped
-          await asyncio.to_thread(unload_model, friendly_name)
+    with manager.lock:
+      idle_names = [
+          name for name, last_used in model_last_accessed.items()
+          if name in manager.loaded_models and now - last_used > IDLE_TIMEOUT_SECONDS
+      ]
+    for friendly_name in idle_names:
+      await _run_native(unload_model, friendly_name)
 
 # ---------------------------------------------------------
 # ROUTE ENDPOINTS
@@ -1123,7 +1431,7 @@ async def chat_completions(request: ChatCompletionRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason = await _execute_generation(
+    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation(
         model_name=request.model,
         formatted_messages=formatted_messages,
         has_image=has_image,
@@ -1142,7 +1450,7 @@ async def chat_completions(request: ChatCompletionRequest):
     if request.stream:
         return StreamingResponse(
             openai_sse_generator(request.model, clean_text, tool_calls, p_tokens, c_tokens,
-                                 reasoning, finish_reason, request.request_id),
+                                 reasoning, finish_reason, request.request_id, generation_metrics),
             media_type="text/event-stream"
         )
 
@@ -1166,8 +1474,11 @@ async def chat_completions(request: ChatCompletionRequest):
         "usage": {
             "prompt_tokens": p_tokens,
             "completion_tokens": c_tokens,
-            "total_tokens": p_tokens + c_tokens
-        }
+            "total_tokens": (p_tokens + c_tokens) if c_tokens is not None else None,
+            "prompt_tokens_details": {"cached_tokens": (generation_metrics or {}).get("cached_tokens", 0)}
+        },
+        "prompt_cache": generation_metrics,
+        "timings": (generation_metrics or {}).get("timings", {}),
     }
 
 @app.post("/v1/messages")
@@ -1230,7 +1541,7 @@ async def anthropic_messages(request: AnthropicMessagesRequest):
 
     session_id = request.metadata.get("user_id") if request.metadata else None
 
-    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason = await _execute_generation(
+    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation(
         model_name=request.model,
         formatted_messages=formatted_messages,
         has_image=has_image,
@@ -1249,7 +1560,7 @@ async def anthropic_messages(request: AnthropicMessagesRequest):
     if request.stream:
         return StreamingResponse(
             anthropic_sse_generator(request.model, clean_text, tool_calls, p_tokens, c_tokens,
-                                    reasoning, finish_reason, request.request_id),
+                                    reasoning, finish_reason, request.request_id, generation_metrics),
             media_type="text/event-stream"
         )
 
@@ -1286,7 +1597,8 @@ async def anthropic_messages(request: AnthropicMessagesRequest):
         "usage": {
             "input_tokens": p_tokens,
             "output_tokens": c_tokens
-        }
+        },
+        "prompt_cache": generation_metrics,
     }
 
 @app.get("/v1/models")
@@ -1397,7 +1709,7 @@ async def ollama_chat(request: OllamaChatRequest):
     # Strip :latest to match your strict registry keys
     clean_model_name = request.model.replace(":latest", "")
     
-    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason = await _execute_generation(
+    clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation(
         model_name=clean_model_name,
         formatted_messages=formatted_messages,
         has_image=has_image,
@@ -1419,7 +1731,7 @@ async def ollama_chat(request: OllamaChatRequest):
     if request.stream:
         return StreamingResponse(
             ollama_chat_stream_generator(request.model, clean_text, tool_calls, p_tokens, c_tokens, duration_ns,
-                                         reasoning, finish_reason, request.request_id),
+                                         reasoning, finish_reason, request.request_id, generation_metrics),
             media_type="application/x-ndjson"
         )
         
@@ -1452,7 +1764,8 @@ async def ollama_chat(request: OllamaChatRequest):
         "done": True,
         "total_duration": duration_ns,
         "prompt_eval_count": p_tokens,
-        "eval_count": c_tokens
+        "eval_count": c_tokens,
+        "prompt_cache": generation_metrics
     }
 
 @app.get("/api/v0/models")
@@ -1493,7 +1806,7 @@ async def list_lmstudio_models():
                 "id": f"{safe_id}-active-instance",
                 "state": "loaded",
                 "config": {
-                    "context_length": min(config.get("max_context_size", 8192), 16384)
+                    "context_length": config.get("max_context_size", 8192)
                 }
             }
             
@@ -1516,18 +1829,14 @@ async def list_lmstudio_models():
 @app.post("/v1/embeddings")
 async def create_embeddings(request: EmbeddingRequest):
     logger.info(f"📥 Received EMBEDDING request for '{request.model}'")
-    loop = asyncio.get_running_loop()
-    # Runs safely in our contained 2-thread pool
-    return await loop.run_in_executor(EMBEDDING_EXECUTOR, _sync_create_embeddings, request)
+    return await _run_native(_sync_create_embeddings, request)
 
 @app.post("/api/embed")
 @app.post("/api/embeddings")
 async def create_ollama_embeddings(request: OllamaEmbedRequest, req: Request):
     logger.info(f"📥 Received OLLAMA EMBEDDING request for '{request.model}'")
     is_legacy = req.url.path.endswith("/embeddings")
-    loop = asyncio.get_running_loop()
-    # Runs safely in our contained 2-thread pool
-    return await loop.run_in_executor(EMBEDDING_EXECUTOR, _sync_create_ollama_embeddings, request, is_legacy)
+    return await _run_native(_sync_create_ollama_embeddings, request, is_legacy)
 
 @app.post("/api/show")
 async def show_model_info(request: OllamaShowRequest):

@@ -104,6 +104,11 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(result.reasoning)
         self.assertEqual(result.content, "tail")
 
+    def test_channel_marker_cleanup_is_top_level_only(self):
+        text = "<|channel|>final answer\n```text\n<|channel|>example\n```"
+        result = parse_model_output(text, family="mellum")
+        self.assertEqual(result.content, "answer\n```text\n<|channel|>example\n```")
+
     def test_hermes_tag_calls_preserve_ids_and_nested_args(self):
         result = parse_model_output(
             'before<tool_call>{"id":"call-existing","type":"function","function":{"name":"lookup","arguments":{"q":"x","n":2}}}</tool_call>after',
@@ -131,12 +136,15 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(result.content, "answer")
         self.assertEqual(parse_model_output("x", max_tokens=10, generated_tokens=10).finish_reason, "length")
         self.assertEqual(parse_model_output("x", max_tokens=10, generated_tokens=9).finish_reason, "stop")
+        self.assertEqual(parse_model_output("x", max_tokens=10, generated_tokens=10, finish_reason="stop").finish_reason, "stop")
+        self.assertEqual(parse_model_output("x", max_tokens=10, generated_tokens=9, finish_reason="length").finish_reason, "length")
 
     def test_capabilities_are_explicit(self):
         caps = model_capabilities({"family": "mellum", "backend": "mlx_lm"})
         self.assertEqual(caps["backend"], "mlx_lm")
         self.assertEqual(caps["speculation_configured"], "none")
         self.assertFalse(caps["vision"])
+        self.assertFalse(caps["prompt_cache"])
 
     def test_template_thinking_controls(self):
         from protocol import thinking_enabled

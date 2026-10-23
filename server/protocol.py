@@ -281,7 +281,8 @@ def _parse_call_object(raw: str) -> Dict[str, Any]:
 
 
 def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[int] = None,
-                       generated_tokens: Optional[int] = None) -> ParsedAssistant:
+                       generated_tokens: Optional[int] = None,
+                       finish_reason: Optional[str] = None) -> ParsedAssistant:
     """Parse complete Gemma/Mellum/Hermes calls; malformed calls stay visible as errors."""
     calls: List[Dict[str, Any]] = []
     errors: List[str] = []
@@ -320,6 +321,16 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
             consumed_spans.append((cursor, end))
             if reason_match.group(1).strip():
                 reasoning_parts.append(reason_match.group(1).strip())
+            cursor = end
+            continue
+
+        # Channel labels outside reasoning are protocol controls only when
+        # they occur at top level. Markdown examples and tool payload strings
+        # are skipped/consumed before reaching this branch.
+        channel_match = re.match(r"<\|channel\|>[^\s]+\s*", text[cursor:])
+        if channel_match:
+            end = cursor + channel_match.end()
+            consumed_spans.append((cursor, end))
             cursor = end
             continue
 
@@ -381,10 +392,12 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
         cursor = end
     cleaned_parts.append(text[cursor:])
     cleaned = "".join(cleaned_parts)
-    cleaned = re.sub(r"<\|channel\|>[^\s]+\s*", "", cleaned).strip()
+    cleaned = cleaned.strip()
     reason = "\n".join(part for part in reasoning_parts if part) or None
     finish = "tool_calls" if calls else "stop"
-    if not calls and max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
+    if not calls and finish_reason in ("stop", "length"):
+        finish = finish_reason
+    elif not calls and max_tokens is not None and generated_tokens is not None and generated_tokens >= max_tokens:
         finish = "length"
     return ParsedAssistant(cleaned, calls, reason, finish, errors)
 
@@ -400,7 +413,7 @@ def model_capabilities(config: Dict[str, Any]) -> Dict[str, Any]:
         "vision": bool(config.get("vision", False)),
         "tool_call_parser": config.get("tool_call_parser", "generic"),
         "speculation_configured": speculation,
-        "prompt_cache": bool(config.get("prompt_cache", True)),
+        "prompt_cache": bool(config.get("prompt_cache", False)),
     }
 
 
