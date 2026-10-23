@@ -42,8 +42,13 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 		return ToolOutcome{Status: ToolStatusPermissionDenied, Text: fmt.Sprintf("Error: Execution of tool '%s' was blocked by security policy: %s", toolName, err), Err: errors.New(err)}
 	}
 
+	var checkpoint *WorkspaceCheckpoint
 	if tool.IsDangerous {
-		CreateWorkspaceCheckpoint(toolName)
+		var checkpointErr error
+		checkpoint, checkpointErr = BeginWorkspaceCheckpoint(toolName, []byte(rawArgs))
+		if checkpointErr != nil {
+			return ToolOutcome{Status: ToolStatusFailure, Text: fmt.Sprintf("Error: Could not safely checkpoint this file edit: %v", checkpointErr), Err: checkpointErr}
+		}
 	}
 	if lctx.Emitter != nil {
 		lctx.Emitter.Emit(events.EventToolCall, map[string]any{
@@ -52,6 +57,15 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 	}
 
 	toolResult, err := lctx.Registry.Execute(ctx, toolName, json.RawMessage(rawArgs))
+	if checkpoint != nil {
+		if checkpointErr := CompleteWorkspaceCheckpoint(checkpoint); checkpointErr != nil {
+			if err == nil {
+				err = fmt.Errorf("tool ran, but its workspace checkpoint could not be completed: %w", checkpointErr)
+			} else {
+				err = errors.Join(err, fmt.Errorf("workspace checkpoint could not be completed: %w", checkpointErr))
+			}
+		}
+	}
 	if lctx.Emitter != nil {
 		lctx.Emitter.Emit(events.EventToolResult, map[string]any{
 			"tool_id": toolCall.ID, "tool_name": toolName, "result": toolResult, "error": err != nil,
