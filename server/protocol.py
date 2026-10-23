@@ -395,6 +395,10 @@ def parse_model_output(text: str, family: str = "generic", max_tokens: Optional[
     cursor = 0
     while cursor < len(text):
         # Skip fenced and inline Markdown code before considering protocol tokens.
+        if text.startswith("~~~", cursor):
+            close = text.find("~~~", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
         if text.startswith("```", cursor):
             close = text.find("```", cursor + 3)
             cursor = len(text) if close < 0 else close + 3
@@ -536,6 +540,10 @@ def _extract_qwen_reasoning(text: str) -> Tuple[str, Optional[str]]:
     reasoning: List[str] = []
     cursor = 0
     while cursor < len(text):
+        if text.startswith("~~~", cursor):
+            close = text.find("~~~", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
         if text.startswith("```", cursor):
             close = text.find("```", cursor + 3)
             cursor = len(text) if close < 0 else close + 3
@@ -593,6 +601,10 @@ def _find_unprotected_think_close(text: str) -> int:
     """Find a closing think marker outside Markdown and Qwen tool examples."""
     cursor = 0
     while cursor < len(text):
+        if text.startswith("~~~", cursor):
+            close = text.find("~~~", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
         if text.startswith("```", cursor):
             close = text.find("```", cursor + 3)
             cursor = len(text) if close < 0 else close + 3
@@ -619,6 +631,10 @@ def _find_unprotected_gemma_thought_close(text: str) -> int:
     """Find Gemma's thought close outside Markdown and complete native calls."""
     cursor = 0
     while cursor < len(text):
+        if text.startswith("~~~", cursor):
+            close = text.find("~~~", cursor + 3)
+            cursor = len(text) if close < 0 else close + 3
+            continue
         if text.startswith("```", cursor):
             close = text.find("```", cursor + 3)
             cursor = len(text) if close < 0 else close + 3

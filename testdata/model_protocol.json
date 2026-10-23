@@ -66,6 +66,24 @@
     "expected_errors": false
   },
   {
+    "name": "gemma_tilde_fenced_protocol_and_reasoning_examples_are_literal",
+    "family": "gemma4",
+    "input": "~~~text\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n<think>literal reasoning</think>\n~~~\nDone.",
+    "expected_content": "~~~text\n<|tool_call>call:run{command:<|\"|>unsafe<|\"|>}<tool_call|>\n<think>literal reasoning</think>\n~~~\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
+    "name": "mellum_tilde_fenced_protocol_and_reasoning_examples_are_literal",
+    "family": "mellum",
+    "input": "~~~text\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n<|channel>thought hidden example<channel|>\n~~~\nDone.",
+    "expected_content": "~~~text\n<tool_call>{\"name\":\"run\",\"arguments\":{\"command\":\"unsafe\"}}</tool_call>\n<|channel>thought hidden example<channel|>\n~~~\nDone.",
+    "expected_reasoning": "",
+    "expected_calls": [],
+    "expected_errors": false
+  },
+  {
     "name": "prose_shell_example_is_text",
     "family": "mellum",
     "input": "Run this example: ```bash\necho unsafe\n```",

@@ -38,5 +38,11 @@
       {"name": "record", "arguments": {"note": "literal <think> marker and ``` marker"}},
       {"name": "lookup", "arguments": {"query": "ready"}}
     ]
+  },
+  {
+    "name": "tilde fenced tool and reasoning examples remain literal",
+    "input": "Example:\n~~~text\n<tool_call>\n<function=delete_file>\n<parameter=path>\nimportant.txt\n</parameter>\n</function>\n</tool_call>\n<think>literal reasoning</think>\n~~~\nNo call.",
+    "expected_content": "Example:\n~~~text\n<tool_call>\n<function=delete_file>\n<parameter=path>\nimportant.txt\n</parameter>\n</function>\n</tool_call>\n<think>literal reasoning</think>\n~~~\nNo call.",
+    "expected_calls": []
   }
 ]

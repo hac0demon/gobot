@@ -7,6 +7,19 @@ import "strings"
 func ExtractModelReasoningContent(content string) (display, reasoning string) {
 	var visible, thoughts strings.Builder
 	for i := 0; i < len(content); {
+		if strings.HasPrefix(content[i:], "~~~") {
+			visible.WriteString("~~~")
+			i += 3
+			for i < len(content) && !strings.HasPrefix(content[i:], "~~~") {
+				visible.WriteByte(content[i])
+				i++
+			}
+			if i < len(content) {
+				visible.WriteString("~~~")
+				i += 3
+			}
+			continue
+		}
 		if strings.HasPrefix(content[i:], "```") {
 			visible.WriteString("```")
 			i += 3

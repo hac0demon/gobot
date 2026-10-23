@@ -193,19 +193,48 @@ func protocolExampleAt(content string, pos int) bool {
 }
 
 func isInsideMarkdownCode(text string, pos int) bool {
-	fenced, inline := false, false
+	fence, inline := "", ""
 	for i := 0; i < pos && i < len(text); {
-		if !inline && strings.HasPrefix(text[i:], "```") {
-			fenced = !fenced
+		if fence != "" {
+			if strings.HasPrefix(text[i:], fence) {
+				i += len(fence)
+				fence = ""
+			} else {
+				i++
+			}
+			continue
+		}
+		if inline != "" {
+			if strings.HasPrefix(text[i:], inline) {
+				i += len(inline)
+				inline = ""
+			} else {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(text[i:], "~~~") {
+			fence = "~~~"
 			i += 3
 			continue
 		}
-		if !fenced && text[i] == '`' && (i == 0 || text[i-1] != '\\') {
-			inline = !inline
+		if strings.HasPrefix(text[i:], "```") {
+			fence = "```"
+			i += 3
+			continue
+		}
+		if text[i] == '`' && (i == 0 || text[i-1] != '\\') {
+			end := i
+			for end < len(text) && text[end] == '`' {
+				end++
+			}
+			inline = text[i:end]
+			i = end
+			continue
 		}
 		i++
 	}
-	return fenced || inline
+	return fence != "" || inline != ""
 }
 
 type gemmaValueParser struct {
