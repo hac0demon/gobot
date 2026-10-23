@@ -50,6 +50,21 @@ func TestForkSessionCopiesDurableStateAndArtifacts(t *testing.T) {
 	if fork.ParentID != "parent-one" || fork.Label != "Try new approach" || fork.ID == fork.ParentID {
 		t.Fatalf("unexpected fork metadata: %+v", fork)
 	}
+	metadataBytes, err := os.ReadFile(filepath.Join(fork.Dir, "fork.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct {
+		Version  int    `json:"version"`
+		ID       string `json:"id"`
+		ParentID string `json:"parent_id"`
+	}
+	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.Version != 1 || metadata.ID != fork.ID || metadata.ParentID != fork.ParentID {
+		t.Fatalf("unexpected versioned fork metadata: %+v", metadata)
+	}
 	if !strings.HasPrefix(filepath.Base(fork.Dir), "fork-try-new-approach-") {
 		t.Fatalf("unexpected fork directory name: %s", fork.Dir)
 	}

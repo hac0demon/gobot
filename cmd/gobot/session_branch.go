@@ -36,6 +36,7 @@ type SessionFork struct {
 }
 
 type forkMetadata struct {
+	Version   int       `json:"version"`
 	ID        string    `json:"id"`
 	ParentID  string    `json:"parent_id"`
 	Label     string    `json:"label,omitempty"`
@@ -233,7 +234,7 @@ func writeForkFiles(ctx context.Context, parentDir, targetDir, id, parentID, lab
 	if err := writePrivateFile(filepath.Join(targetDir, "history.json"), encodedHistory); err != nil {
 		return fmt.Errorf("write fork history: %w", err)
 	}
-	metadata, err := json.MarshalIndent(forkMetadata{ID: id, ParentID: parentID, Label: label, CreatedAt: time.Now().UTC()}, "", "  ")
+	metadata, err := json.MarshalIndent(forkMetadata{Version: 1, ID: id, ParentID: parentID, Label: label, CreatedAt: time.Now().UTC()}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode fork metadata: %w", err)
 	}
