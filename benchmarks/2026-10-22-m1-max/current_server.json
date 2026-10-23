@@ -1,0 +1,24 @@
+{
+  "pid": 9636,
+  "variant": "updated-selected-tuning",
+  "started_utc": "2026-10-23T02:55:37.731573+00:00",
+  "environment": {
+    "MLX_PREFIX_CACHE_BYTES": "805306368",
+    "MLX_PREFILL_STEP_SIZE": "512",
+    "GOBOT_EMBEDDING_GC_COLLECT": "0",
+    "GOBOT_EMBEDDING_CLEAR_METAL_CACHE": "1"
+  },
+  "source_commit": "9cdc6fbb329b98ccf2fca2a2f0165dd350722833",
+  "python": "/Users/sivashkevich/.cache/uv/archive-v0/Fhp7jA5u-PoWjT0S/bin/python",
+  "launcher": "/Users/sivashkevich/moe/dflash_server.py",
+  "entrypoint": "/Users/sivashkevich/moe/gobot/server/dflash_server.py",
+  "log": "/Users/sivashkevich/moe/dflash_server.benchmark-20261022-9636.log",
+  "log_snapshot": "final-server-startup.log",
+  "verified_utc": "2026-10-23T02:57:01.985750+00:00",
+  "cmdline": [
+    "/opt/homebrew/Cellar/python@3.13/3.13.17/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python",
+    "-u",
+    "-B",
+    "/Users/sivashkevich/moe/dflash_server.py"
+  ]
+}

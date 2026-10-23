@@ -1,0 +1,104 @@
+2026-10-22 19:04:17 [INFO] mlx_server - ✅ TurboQuant MLX specialized loader available (and MLX tokenizer patch cleanly restored).
+INFO:     Started server process [95849]
+INFO:     Waiting for application startup.
+2026-10-22 19:04:17 [INFO] mlx_server - 🕒 Starting background idle model monitor...
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:11434 (Press CTRL+C to quit)
+INFO:     127.0.0.1:54840 - "GET /v1/models HTTP/1.1" 200 OK
+2026-10-22 19:04:20 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:20 [INFO] mlx_server - 🚀 Loading target model 'broadcom/mellum-2.1'...
+2026-10-22 19:04:22 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:1f06476763e04907b66eed09136cbf93' (Max Size: 16384)
+2026-10-22 19:04:22 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:23 [INFO] mlx_server - ⚡ Completed in 0.42s | Prefill: 212.3 tok/s | Gen: 53.5 tok/s
+INFO:     127.0.0.1:54841 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:23 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:23 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:3b4de7d4a1ff4098bfcfee065e88f2f4' (Max Size: 16384)
+2026-10-22 19:04:23 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:23 [INFO] mlx_server - ⚡ Completed in 0.23s | Prefill: 396.3 tok/s | Gen: 78.7 tok/s
+INFO:     127.0.0.1:54843 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:23 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:23 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:ee852ca0e55b45a3beb4d9b9b558a7a7' (Max Size: 16384)
+2026-10-22 19:04:23 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:23 [INFO] mlx_server - ⚡ Completed in 0.24s | Prefill: 389.4 tok/s | Gen: 78.5 tok/s
+INFO:     127.0.0.1:54844 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:23 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:23 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:1cc3f1e0bc3b4baca6669bc66aeac465' (Max Size: 16384)
+2026-10-22 19:04:23 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:23 [INFO] mlx_server - ⚡ Completed in 0.24s | Prefill: 388.0 tok/s | Gen: 79.4 tok/s
+INFO:     127.0.0.1:54845 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:23 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:23 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:60c0c4877146444287a3a2e4d9881e5e' (Max Size: 16384)
+2026-10-22 19:04:23 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:26 [INFO] mlx_server - ⚡ Completed in 3.11s | Prefill: 927.4 tok/s | Gen: 42.9 tok/s
+INFO:     127.0.0.1:54846 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:26 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:26 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:6b19a4fcce0042c8ada5fff28f918278' (Max Size: 16384)
+2026-10-22 19:04:26 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:29 [INFO] mlx_server - ⚡ Completed in 3.15s | Prefill: 917.5 tok/s | Gen: 42.9 tok/s
+INFO:     127.0.0.1:54847 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:29 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:29 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:2024bc43bb5f4e448034a5b874c3802e' (Max Size: 16384)
+2026-10-22 19:04:30 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:33 [INFO] mlx_server - ⚡ Completed in 3.11s | Prefill: 929.1 tok/s | Gen: 45.0 tok/s
+INFO:     127.0.0.1:54849 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:33 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:33 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:aaefa7c4686b43c4b3e85f7a26aed139' (Max Size: 16384)
+2026-10-22 19:04:33 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:34 [INFO] mlx_server - ⚡ Completed in 1.79s | Prefill: 565.9 tok/s | Gen: 83.2 tok/s
+INFO:     127.0.0.1:54850 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:34 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:34 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:16e54ee9d6a44403b72f378edc68d986' (Max Size: 16384)
+2026-10-22 19:04:34 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:36 [INFO] mlx_server - ⚡ Completed in 1.77s | Prefill: 543.7 tok/s | Gen: 84.9 tok/s
+INFO:     127.0.0.1:54851 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:36 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:36 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:61e3559797424abc8cb22217c0050044' (Max Size: 16384)
+2026-10-22 19:04:36 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:38 [INFO] mlx_server - ⚡ Completed in 1.74s | Prefill: 560.7 tok/s | Gen: 86.1 tok/s
+INFO:     127.0.0.1:54852 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:38 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:38 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:54dd9e48376a4fccbfbc4e596455d2f9' (Max Size: 16384)
+2026-10-22 19:04:38 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:41 [INFO] mlx_server - ⚡ Completed in 3.10s | Prefill: 931.7 tok/s | Gen: 43.7 tok/s
+INFO:     127.0.0.1:54853 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:41 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:41 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:44 [INFO] mlx_server - ⚡ Completed in 3.47s | Prefill: 847.0 tok/s | Gen: 67.2 tok/s
+INFO:     127.0.0.1:54854 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:44 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:44 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:2b9054c42c7e4a6285fdd9a8f1dc79ae' (Max Size: 16384)
+2026-10-22 19:04:44 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:48 [INFO] mlx_server - ⚡ Completed in 3.18s | Prefill: 927.3 tok/s | Gen: 67.3 tok/s
+INFO:     127.0.0.1:54856 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:48 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:48 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:28e4eed1fbc941efb492a4766debf3dc' (Max Size: 16384)
+2026-10-22 19:04:48 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:51 [INFO] mlx_server - ⚡ Completed in 3.10s | Prefill: 931.7 tok/s | Gen: 43.0 tok/s
+INFO:     127.0.0.1:54857 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:51 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:51 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:54 [INFO] mlx_server - ⚡ Completed in 3.48s | Prefill: 844.1 tok/s | Gen: 66.5 tok/s
+INFO:     127.0.0.1:54858 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:54 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:54 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:b30ee1f6eaf64645a12905111ca58f68' (Max Size: 16384)
+2026-10-22 19:04:54 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:04:57 [INFO] mlx_server - ⚡ Completed in 3.18s | Prefill: 926.3 tok/s | Gen: 67.5 tok/s
+INFO:     127.0.0.1:54859 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:04:57 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:04:57 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:24a894bf75434532a7bd1922923019ce' (Max Size: 16384)
+2026-10-22 19:04:57 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:01 [INFO] mlx_server - ⚡ Completed in 3.12s | Prefill: 926.4 tok/s | Gen: 44.4 tok/s
+INFO:     127.0.0.1:54861 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:01 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:01 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:04 [INFO] mlx_server - ⚡ Completed in 3.63s | Prefill: 810.1 tok/s | Gen: 61.5 tok/s
+INFO:     127.0.0.1:54863 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:04 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:04 [INFO] mlx_server - 🧠 Initializing new persistent KV Cache for key: 'broadcom/mellum-2.1:a065c56a69d3498c83cc912a2288838a' (Max Size: 16384)
+2026-10-22 19:05:04 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:08 [INFO] mlx_server - ⚡ Completed in 3.60s | Prefill: 818.5 tok/s | Gen: 62.7 tok/s
+INFO:     127.0.0.1:54865 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [95849]

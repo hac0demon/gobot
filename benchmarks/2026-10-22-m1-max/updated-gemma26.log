@@ -1,0 +1,1958 @@
+2026-10-22 18:59:22 [INFO] mlx_server - ✅ TurboQuant MLX specialized loader available (and MLX tokenizer patch cleanly restored).
+INFO:     Started server process [95271]
+INFO:     Waiting for application startup.
+2026-10-22 18:59:22 [INFO] mlx_server - 🕒 Starting background idle model monitor...
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:11434 (Press CTRL+C to quit)
+INFO:     127.0.0.1:54724 - "GET /v1/models HTTP/1.1" 200 OK
+2026-10-22 18:59:28 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:28 [INFO] mlx_server - Starting inference request_id=3df35378c30a46b0814b1ad10d59a1cb model=broadcom/gemma-4-26b-a4b
+2026-10-22 18:59:28 [INFO] mlx_server - 🚀 Loading target model 'broadcom/gemma-4-26b-a4b'...
+/Users/sivashkevich/.cache/uv/archive-v0/Fhp7jA5u-PoWjT0S/lib/python3.13/site-packages/transformers/audio_utils.py:829: UserWarning: At least one mel filter has all zero values. The value for `num_mel_filters` (128) may be set too high. Or, the value for `num_frequency_bins` (257) may be set too low.
+  warnings.warn(
+2026-10-22 18:59:30 [INFO] mlx_server - 🚀 Loading Gemma Assistant MTP drafter...
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:01<00:00, 13.05tok/s]Prefill:  95%|█████████▌| 19/20 [00:01<00:00, 13.04tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 12.886 tokens-per-sec
+Generation: 4 tokens, 26.411 tokens-per-sec
+Peak memory: 21.443 GB
+2026-10-22 18:59:40 [INFO] mlx_server - ⚡ Completed in 2.93s | Prefill: 12.9 tok/s | Gen: 26.4 tok/s
+INFO:     127.0.0.1:54726 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:40 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:40 [INFO] mlx_server - Starting inference request_id=ea7bd5b0495b4a98ba2b89ca4c76b9fd model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 201.95tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 169.392 tokens-per-sec
+Generation: 4 tokens, 70.384 tokens-per-sec
+Peak memory: 21.443 GB
+2026-10-22 18:59:40 [INFO] mlx_server - ⚡ Completed in 0.18s | Prefill: 169.4 tok/s | Gen: 70.4 tok/s
+INFO:     127.0.0.1:54727 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:40 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:40 [INFO] mlx_server - Starting inference request_id=a22d2fd0f1374371b786ab791724bab2 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 203.40tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 171.293 tokens-per-sec
+Generation: 4 tokens, 70.386 tokens-per-sec
+Peak memory: 21.443 GB
+2026-10-22 18:59:40 [INFO] mlx_server - ⚡ Completed in 0.18s | Prefill: 171.3 tok/s | Gen: 70.4 tok/s
+INFO:     127.0.0.1:54729 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:40 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:40 [INFO] mlx_server - Starting inference request_id=f90e4066fd26415d8eae6a87b0529974 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 201.44tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 169.334 tokens-per-sec
+Generation: 4 tokens, 69.855 tokens-per-sec
+Peak memory: 21.443 GB
+2026-10-22 18:59:40 [INFO] mlx_server - ⚡ Completed in 0.18s | Prefill: 169.3 tok/s | Gen: 69.9 tok/s
+INFO:     127.0.0.1:54730 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:40 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:40 [INFO] mlx_server - Starting inference request_id=f0fd83b4b4da4335999fa047a94d6ffc model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2805 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2805 [00:00<00:03, 584.76tok/s]Prefill:  37%|███▋      | 1024/2805 [00:01<00:02, 647.46tok/s]Prefill:  55%|█████▍    | 1536/2805 [00:02<00:02, 633.78tok/s]Prefill:  73%|███████▎  | 2048/2805 [00:03<00:01, 649.16tok/s]Prefill:  91%|█████████▏| 2560/2805 [00:04<00:00, 625.83tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 587.17tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 611.55tok/s]
+READY
+==========
+Prompt: 2805 tokens, 608.007 tokens-per-sec
+Generation: 2 tokens, 21.773 tokens-per-sec
+Peak memory: 22.092 GB
+2026-10-22 18:59:45 [INFO] mlx_server - ⚡ Completed in 4.71s | Prefill: 608.0 tok/s | Gen: 21.8 tok/s
+INFO:     127.0.0.1:54731 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:45 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:45 [INFO] mlx_server - Starting inference request_id=94dab5e611c9421884e9e1b3210c6d77 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2805 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2805 [00:00<00:03, 592.28tok/s]Prefill:  37%|███▋      | 1024/2805 [00:01<00:02, 604.87tok/s]Prefill:  55%|█████▍    | 1536/2805 [00:02<00:02, 597.90tok/s]Prefill:  73%|███████▎  | 2048/2805 [00:03<00:01, 627.25tok/s]Prefill:  91%|█████████▏| 2560/2805 [00:04<00:00, 633.75tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 594.85tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 605.99tok/s]
+READY
+==========
+Prompt: 2805 tokens, 602.434 tokens-per-sec
+Generation: 2 tokens, 22.367 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 18:59:50 [INFO] mlx_server - ⚡ Completed in 4.76s | Prefill: 602.4 tok/s | Gen: 22.4 tok/s
+INFO:     127.0.0.1:54733 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:50 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:50 [INFO] mlx_server - Starting inference request_id=cba4349ff03942a8953d76f070bc03c8 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2805 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2805 [00:00<00:03, 590.68tok/s]Prefill:  37%|███▋      | 1024/2805 [00:01<00:03, 590.01tok/s]Prefill:  55%|█████▍    | 1536/2805 [00:02<00:02, 587.80tok/s]Prefill:  73%|███████▎  | 2048/2805 [00:03<00:01, 586.95tok/s]Prefill:  91%|█████████▏| 2560/2805 [00:04<00:00, 588.64tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 561.36tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 576.16tok/s]
+READY
+==========
+Prompt: 2805 tokens, 573.129 tokens-per-sec
+Generation: 2 tokens, 23.429 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 18:59:55 [INFO] mlx_server - ⚡ Completed in 4.99s | Prefill: 573.1 tok/s | Gen: 23.4 tok/s
+INFO:     127.0.0.1:54734 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:55 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:55 [INFO] mlx_server - Starting inference request_id=11f9d2a463914f33af32c0a444f0eb84 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 371.67tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 370.97tok/s]
+This implementation utilizes an `OrderedDict` from Python's `collections` module. In Python, `OrderedDict` maintains the order in which keys are inserted. By combining this with a `threading.Lock`, we can implement a thread-safe Least Recently Used (LRU) cache efficiently.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Generic type variables for key and value
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    
+==========
+Prompt: 82 tokens, 328.038 tokens-per-sec
+Generation: 128 tokens, 54.589 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 18:59:57 [INFO] mlx_server - ⚡ Completed in 2.61s | Prefill: 328.0 tok/s | Gen: 54.6 tok/s
+INFO:     127.0.0.1:54736 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 18:59:57 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 18:59:57 [INFO] mlx_server - Starting inference request_id=77877f1aef424022b90fa2febab34af4 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 369.88tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 369.58tok/s]
+Here is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using only the Python standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Generic type variable for Key and Value
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) cache.
+    
+    Attributes:
+        capacity (int): The maximum number
+==========
+Prompt: 82 tokens, 337.231 tokens-per-sec
+Generation: 128 tokens, 56.863 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 19:00:00 [INFO] mlx_server - ⚡ Completed in 2.50s | Prefill: 337.2 tok/s | Gen: 56.9 tok/s
+INFO:     127.0.0.1:54738 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:00 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:00 [INFO] mlx_server - Starting inference request_id=d13bd99a35ba439798bee1a2f0b98d16 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 355.49tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 354.93tok/s]
+Here is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) Cache using only the Python standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional
+
+# Define TypeVars for Generics to ensure type safety for keys and values
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) Cache.
+    
+    This cache maintains a fixed capacity
+==========
+Prompt: 82 tokens, 318.818 tokens-per-sec
+Generation: 128 tokens, 55.479 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 19:00:02 [INFO] mlx_server - ⚡ Completed in 2.57s | Prefill: 318.8 tok/s | Gen: 55.5 tok/s
+INFO:     127.0.0.1:54739 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:02 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:02 [INFO] mlx_server - Starting inference request_id=4a10392d658d420aad0796345a41fccd model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2805 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2805 [00:00<00:03, 578.86tok/s]Prefill:  37%|███▋      | 1024/2805 [00:01<00:02, 610.09tok/s]Prefill:  55%|█████▍    | 1536/2805 [00:02<00:02, 592.53tok/s]Prefill:  73%|███████▎  | 2048/2805 [00:03<00:01, 617.74tok/s]Prefill:  91%|█████████▏| 2560/2805 [00:04<00:00, 605.18tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 569.02tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 587.76tok/s]
+READY
+==========
+Prompt: 2805 tokens, 583.916 tokens-per-sec
+Generation: 2 tokens, 22.169 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 19:00:07 [INFO] mlx_server - ⚡ Completed in 4.91s | Prefill: 583.9 tok/s | Gen: 22.2 tok/s
+INFO:     127.0.0.1:54740 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:07 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:07 [INFO] mlx_server - Starting inference request_id=6bd81afa12834187af64ab8540cc6ed9 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+READY<turn|>
+<|turn>user
+Using the source above, reply with exactly: followup ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2828 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2828 [00:00<00:03, 709.59tok/s]Prefill:  36%|███▌      | 1024/2828 [00:01<00:02, 652.34tok/s]Prefill:  54%|█████▍    | 1536/2828 [00:02<00:01, 665.30tok/s]Prefill:  72%|███████▏  | 2048/2828 [00:03<00:01, 670.73tok/s]Prefill:  91%|█████████ | 2560/2828 [00:03<00:00, 672.39tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 625.72tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 649.68tok/s]
+followup ready.
+==========
+Prompt: 2828 tokens, 645.869 tokens-per-sec
+Generation: 5 tokens, 59.239 tokens-per-sec
+Peak memory: 22.108 GB
+2026-10-22 19:00:12 [INFO] mlx_server - ⚡ Completed in 4.48s | Prefill: 645.9 tok/s | Gen: 59.2 tok/s
+INFO:     127.0.0.1:54742 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:12 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:12 [INFO] mlx_server - Starting inference request_id=470da3fbb76e4565858457c9d44d1be7 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+READY<turn|>
+<|turn>user
+Using the source above, reply with exactly: followup ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2828 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2828 [00:00<00:03, 696.83tok/s]Prefill:  36%|███▌      | 1024/2828 [00:01<00:02, 661.12tok/s]Prefill:  54%|█████▍    | 1536/2828 [00:02<00:02, 621.90tok/s]Prefill:  72%|███████▏  | 2048/2828 [00:03<00:01, 608.09tok/s]Prefill:  91%|█████████ | 2560/2828 [00:04<00:00, 625.30tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 582.15tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 608.61tok/s]
+followup ready.
+==========
+Prompt: 2828 tokens, 604.983 tokens-per-sec
+Generation: 5 tokens, 43.899 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:16 [INFO] mlx_server - ⚡ Completed in 4.80s | Prefill: 605.0 tok/s | Gen: 43.9 tok/s
+INFO:     127.0.0.1:54744 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:16 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:16 [INFO] mlx_server - Starting inference request_id=0fa8aa40061e45659a547ce3925e388d model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2805 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2805 [00:00<00:03, 710.20tok/s]Prefill:  37%|███▋      | 1024/2805 [00:01<00:02, 663.90tok/s]Prefill:  55%|█████▍    | 1536/2805 [00:02<00:01, 671.61tok/s]Prefill:  73%|███████▎  | 2048/2805 [00:03<00:01, 673.28tok/s]Prefill:  91%|█████████▏| 2560/2805 [00:03<00:00, 674.20tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 629.61tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 654.16tok/s]
+READY
+==========
+Prompt: 2805 tokens, 650.326 tokens-per-sec
+Generation: 2 tokens, 23.185 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:21 [INFO] mlx_server - ⚡ Completed in 4.41s | Prefill: 650.3 tok/s | Gen: 23.2 tok/s
+INFO:     127.0.0.1:54745 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:21 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:21 [INFO] mlx_server - Starting inference request_id=a5005e1babf64699a1f1a282c5a69140 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+READY<turn|>
+<|turn>user
+Using the source above, reply with exactly: followup ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2828 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2828 [00:00<00:03, 708.44tok/s]Prefill:  36%|███▌      | 1024/2828 [00:01<00:02, 651.67tok/s]Prefill:  54%|█████▍    | 1536/2828 [00:02<00:02, 623.73tok/s]Prefill:  72%|███████▏  | 2048/2828 [00:03<00:01, 642.87tok/s]Prefill:  91%|█████████ | 2560/2828 [00:03<00:00, 651.57tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 607.72tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 629.52tok/s]
+followup ready.
+==========
+Prompt: 2828 tokens, 625.831 tokens-per-sec
+Generation: 5 tokens, 52.524 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:25 [INFO] mlx_server - ⚡ Completed in 4.63s | Prefill: 625.8 tok/s | Gen: 52.5 tok/s
+INFO:     127.0.0.1:54746 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:25 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:25 [INFO] mlx_server - Starting inference request_id=0bf897534ef7420795579233479aa475 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+READY<turn|>
+<|turn>user
+Using the source above, reply with exactly: followup ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2828 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2828 [00:00<00:03, 590.72tok/s]Prefill:  36%|███▌      | 1024/2828 [00:01<00:02, 606.12tok/s]Prefill:  54%|█████▍    | 1536/2828 [00:02<00:02, 605.65tok/s]Prefill:  72%|███████▏  | 2048/2828 [00:03<00:01, 632.63tok/s]Prefill:  91%|█████████ | 2560/2828 [00:04<00:00, 620.49tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 583.92tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 600.54tok/s]
+followup ready.
+==========
+Prompt: 2828 tokens, 597.274 tokens-per-sec
+Generation: 5 tokens, 56.096 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:30 [INFO] mlx_server - ⚡ Completed in 4.84s | Prefill: 597.3 tok/s | Gen: 56.1 tok/s
+INFO:     127.0.0.1:54747 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:30 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:30 [INFO] mlx_server - Starting inference request_id=83caa28ba6c646fdaf6b9b54af0a139e model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2805 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2805 [00:00<00:03, 707.36tok/s]Prefill:  37%|███▋      | 1024/2805 [00:01<00:02, 667.10tok/s]Prefill:  55%|█████▍    | 1536/2805 [00:02<00:01, 673.24tok/s]Prefill:  73%|███████▎  | 2048/2805 [00:03<00:01, 673.62tok/s]Prefill:  91%|█████████▏| 2560/2805 [00:03<00:00, 642.07tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 602.41tok/s]Prefill: 100%|█████████▉| 2804/2805 [00:04<00:00, 636.65tok/s]
+READY
+==========
+Prompt: 2805 tokens, 632.947 tokens-per-sec
+Generation: 2 tokens, 23.119 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:35 [INFO] mlx_server - ⚡ Completed in 4.53s | Prefill: 632.9 tok/s | Gen: 23.1 tok/s
+INFO:     127.0.0.1:54749 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:35 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:35 [INFO] mlx_server - Starting inference request_id=537e1d9a14d942c7a6dd489bf79f1619 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+READY<turn|>
+<|turn>user
+Using the source above, reply with exactly: followup ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2828 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2828 [00:00<00:03, 691.27tok/s]Prefill:  36%|███▌      | 1024/2828 [00:01<00:02, 637.41tok/s]Prefill:  54%|█████▍    | 1536/2828 [00:02<00:01, 656.63tok/s]Prefill:  72%|███████▏  | 2048/2828 [00:03<00:01, 664.06tok/s]Prefill:  91%|█████████ | 2560/2828 [00:03<00:00, 638.50tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 599.32tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 628.03tok/s]
+followup ready.
+==========
+Prompt: 2828 tokens, 624.397 tokens-per-sec
+Generation: 5 tokens, 58.719 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:39 [INFO] mlx_server - ⚡ Completed in 4.63s | Prefill: 624.4 tok/s | Gen: 58.7 tok/s
+INFO:     127.0.0.1:54751 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:00:39 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:00:39 [INFO] mlx_server - Starting inference request_id=6b1705ac90d0498c85f32e7407764adb model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Read this synthetic source fixture and reply with exactly READY. Do not execute or modify anything.
+
+# Synthetic source fixture for prompt-prefill measurements.
+# Values are deterministic and contain no executable request instructions.
+from dataclasses import dataclass
+
+@dataclass
+class Record:
+    identifier: str
+    state: str
+    attempts: int
+
+record_000 = Record(identifier="item-000", state="queued", attempts=0)  # source fixture row 000
+record_001 = Record(identifier="item-001", state="queued", attempts=1)  # source fixture row 001
+record_002 = Record(identifier="item-002", state="queued", attempts=2)  # source fixture row 002
+record_003 = Record(identifier="item-003", state="queued", attempts=3)  # source fixture row 003
+record_004 = Record(identifier="item-004", state="queued", attempts=4)  # source fixture row 004
+record_005 = Record(identifier="item-005", state="queued", attempts=0)  # source fixture row 005
+record_006 = Record(identifier="item-006", state="queued", attempts=1)  # source fixture row 006
+record_007 = Record(identifier="item-007", state="queued", attempts=2)  # source fixture row 007
+record_008 = Record(identifier="item-008", state="queued", attempts=3)  # source fixture row 008
+record_009 = Record(identifier="item-009", state="queued", attempts=4)  # source fixture row 009
+record_010 = Record(identifier="item-010", state="queued", attempts=0)  # source fixture row 010
+record_011 = Record(identifier="item-011", state="queued", attempts=1)  # source fixture row 011
+record_012 = Record(identifier="item-012", state="queued", attempts=2)  # source fixture row 012
+record_013 = Record(identifier="item-013", state="queued", attempts=3)  # source fixture row 013
+record_014 = Record(identifier="item-014", state="queued", attempts=4)  # source fixture row 014
+record_015 = Record(identifier="item-015", state="queued", attempts=0)  # source fixture row 015
+record_016 = Record(identifier="item-016", state="queued", attempts=1)  # source fixture row 016
+record_017 = Record(identifier="item-017", state="queued", attempts=2)  # source fixture row 017
+record_018 = Record(identifier="item-018", state="queued", attempts=3)  # source fixture row 018
+record_019 = Record(identifier="item-019", state="queued", attempts=4)  # source fixture row 019
+record_020 = Record(identifier="item-020", state="queued", attempts=0)  # source fixture row 020
+record_021 = Record(identifier="item-021", state="queued", attempts=1)  # source fixture row 021
+record_022 = Record(identifier="item-022", state="queued", attempts=2)  # source fixture row 022
+record_023 = Record(identifier="item-023", state="queued", attempts=3)  # source fixture row 023
+record_024 = Record(identifier="item-024", state="queued", attempts=4)  # source fixture row 024
+record_025 = Record(identifier="item-025", state="queued", attempts=0)  # source fixture row 025
+record_026 = Record(identifier="item-026", state="queued", attempts=1)  # source fixture row 026
+record_027 = Record(identifier="item-027", state="queued", attempts=2)  # source fixture row 027
+record_028 = Record(identifier="item-028", state="queued", attempts=3)  # source fixture row 028
+record_029 = Record(identifier="item-029", state="queued", attempts=4)  # source fixture row 029
+record_030 = Record(identifier="item-030", state="queued", attempts=0)  # source fixture row 030
+record_031 = Record(identifier="item-031", state="queued", attempts=1)  # source fixture row 031
+record_032 = Record(identifier="item-032", state="queued", attempts=2)  # source fixture row 032
+record_033 = Record(identifier="item-033", state="queued", attempts=3)  # source fixture row 033
+record_034 = Record(identifier="item-034", state="queued", attempts=4)  # source fixture row 034
+record_035 = Record(identifier="item-035", state="queued", attempts=0)  # source fixture row 035
+record_036 = Record(identifier="item-036", state="queued", attempts=1)  # source fixture row 036
+record_037 = Record(identifier="item-037", state="queued", attempts=2)  # source fixture row 037
+record_038 = Record(identifier="item-038", state="queued", attempts=3)  # source fixture row 038
+record_039 = Record(identifier="item-039", state="queued", attempts=4)  # source fixture row 039
+record_040 = Record(identifier="item-040", state="queued", attempts=0)  # source fixture row 040
+record_041 = Record(identifier="item-041", state="queued", attempts=1)  # source fixture row 041
+record_042 = Record(identifier="item-042", state="queued", attempts=2)  # source fixture row 042
+record_043 = Record(identifier="item-043", state="queued", attempts=3)  # source fixture row 043
+record_044 = Record(identifier="item-044", state="queued", attempts=4)  # source fixture row 044
+record_045 = Record(identifier="item-045", state="queued", attempts=0)  # source fixture row 045
+record_046 = Record(identifier="item-046", state="queued", attempts=1)  # source fixture row 046
+record_047 = Record(identifier="item-047", state="queued", attempts=2)  # source fixture row 047
+record_048 = Record(identifier="item-048", state="queued", attempts=3)  # source fixture row 048
+record_049 = Record(identifier="item-049", state="queued", attempts=4)  # source fixture row 049
+record_050 = Record(identifier="item-050", state="queued", attempts=0)  # source fixture row 050
+record_051 = Record(identifier="item-051", state="queued", attempts=1)  # source fixture row 051
+record_052 = Record(identifier="item-052", state="queued", attempts=2)  # source fixture row 052
+record_053 = Record(identifier="item-053", state="queued", attempts=3)  # source fixture row 053
+record_054 = Record(identifier="item-054", state="queued", attempts=4)  # source fixture row 054
+record_055 = Record(identifier="item-055", state="queued", attempts=0)  # source fixture row 055
+record_056 = Record(identifier="item-056", state="queued", attempts=1)  # source fixture row 056
+record_057 = Record(identifier="item-057", state="queued", attempts=2)  # source fixture row 057
+record_058 = Record(identifier="item-058", state="queued", attempts=3)  # source fixture row 058
+record_059 = Record(identifier="item-059", state="queued", attempts=4)  # source fixture row 059
+record_060 = Record(identifier="item-060", state="queued", attempts=0)  # source fixture row 060
+record_061 = Record(identifier="item-061", state="queued", attempts=1)  # source fixture row 061
+record_062 = Record(identifier="item-062", state="queued", attempts=2)  # source fixture row 062
+record_063 = Record(identifier="item-063", state="queued", attempts=3)  # source fixture row 063
+record_064 = Record(identifier="item-064", state="queued", attempts=4)  # source fixture row 064
+record_065 = Record(identifier="item-065", state="queued", attempts=0)  # source fixture row 065
+record_066 = Record(identifier="item-066", state="queued", attempts=1)  # source fixture row 066
+record_067 = Record(identifier="item-067", state="queued", attempts=2)  # source fixture row 067
+record_068 = Record(identifier="item-068", state="queued", attempts=3)  # source fixture row 068
+record_069 = Record(identifier="item-069", state="queued", attempts=4)  # source fixture row 069
+record_070 = Record(identifier="item-070", state="queued", attempts=0)  # source fixture row 070
+record_071 = Record(identifier="item-071", state="queued", attempts=1)  # source fixture row 071
+record_072 = Record(identifier="item-072", state="queued", attempts=2)  # source fixture row 072
+record_073 = Record(identifier="item-073", state="queued", attempts=3)  # source fixture row 073
+record_074 = Record(identifier="item-074", state="queued", attempts=4)  # source fixture row 074
+record_075 = Record(identifier="item-075", state="queued", attempts=0)  # source fixture row 075
+record_076 = Record(identifier="item-076", state="queued", attempts=1)  # source fixture row 076
+record_077 = Record(identifier="item-077", state="queued", attempts=2)  # source fixture row 077
+record_078 = Record(identifier="item-078", state="queued", attempts=3)  # source fixture row 078
+record_079 = Record(identifier="item-079", state="queued", attempts=4)  # source fixture row 079<turn|>
+<|turn>model
+READY<turn|>
+<|turn>user
+Using the source above, reply with exactly: followup ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/2828 [00:00<?, ?tok/s]Prefill:  18%|█▊        | 512/2828 [00:00<00:03, 703.48tok/s]Prefill:  36%|███▌      | 1024/2828 [00:01<00:02, 637.39tok/s]Prefill:  54%|█████▍    | 1536/2828 [00:02<00:02, 613.39tok/s]Prefill:  72%|███████▏  | 2048/2828 [00:03<00:01, 633.55tok/s]Prefill:  91%|█████████ | 2560/2828 [00:03<00:00, 644.84tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 598.31tok/s]Prefill: 100%|█████████▉| 2827/2828 [00:04<00:00, 620.14tok/s]
+followup ready.
+==========
+Prompt: 2828 tokens, 616.692 tokens-per-sec
+Generation: 5 tokens, 53.954 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:00:44 [INFO] mlx_server - ⚡ Completed in 4.69s | Prefill: 616.7 tok/s | Gen: 54.0 tok/s
+INFO:     127.0.0.1:54753 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:08 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:08 [INFO] mlx_server - Starting inference request_id=14d8a8b4bd024eccad108d5c0177ffdf model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 34.65tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 34.64tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 34.462 tokens-per-sec
+Generation: 4 tokens, 39.513 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:08 [INFO] mlx_server - ⚡ Completed in 0.69s | Prefill: 34.5 tok/s | Gen: 39.5 tok/s
+INFO:     127.0.0.1:54763 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:08 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:08 [INFO] mlx_server - Starting inference request_id=37f09d6d130946d28f71c67972575a72 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 381.48tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 381.00tok/s]
+This implementation uses an `OrderedDict` from the `collections` module. In Python, `OrderedDict` maintains the order in which keys are inserted. By moving an accessed item to the "end" of the dictionary, we can treat the "beginning" of the dictionary as the least-recently-used position.
+
+To ensure thread safety, we use a `threading.Lock` to ensure that all operations on the underlying data structure are atomic.
+
+### Python Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import Any, Optional, TypeVar, Generic
+
+# Define TypeVars for Generative Type Hint
+==========
+Prompt: 82 tokens, 344.732 tokens-per-sec
+Generation: 128 tokens, 54.675 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:11 [INFO] mlx_server - ⚡ Completed in 2.58s | Prefill: 344.7 tok/s | Gen: 54.7 tok/s
+INFO:     127.0.0.1:54764 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:11 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:11 [INFO] mlx_server - Starting inference request_id=27c114c05ecc4a82a4e97753a7723eea model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 367.41tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 367.11tok/s]
+Below is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using only the Python standard library.
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Define a TypeVar for generic key and value types
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) cache.
+    
+    This cache maintains a fixed capacity. When the capacity is
+==========
+Prompt: 82 tokens, 335.245 tokens-per-sec
+Generation: 128 tokens, 55.884 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:13 [INFO] mlx_server - ⚡ Completed in 2.54s | Prefill: 335.2 tok/s | Gen: 55.9 tok/s
+INFO:     127.0.0.1:54765 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:13 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:13 [INFO] mlx_server - Starting inference request_id=893416dce0ff4c53988cdf39b714a220 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 358.26tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 357.63tok/s]
+Below is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using only the Python standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Define TypeVars for Generic support (Key and Value)
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe Least Recently Used (LRU) cache.
+    
+    This implementation uses an OrderedDict to maintain the order of
+==========
+Prompt: 82 tokens, 311.622 tokens-per-sec
+Generation: 128 tokens, 56.015 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:16 [INFO] mlx_server - ⚡ Completed in 2.55s | Prefill: 311.6 tok/s | Gen: 56.0 tok/s
+INFO:     127.0.0.1:54768 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:16 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:16 [INFO] mlx_server - Starting inference request_id=981acc3c88cd41719eb8db2f07f02f78 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 159.03tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 158.78tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 138.860 tokens-per-sec
+Generation: 4 tokens, 61.316 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:16 [INFO] mlx_server - ⚡ Completed in 0.21s | Prefill: 138.9 tok/s | Gen: 61.3 tok/s
+INFO:     127.0.0.1:54769 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:16 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:16 [INFO] mlx_server - Starting inference request_id=97beb09d09af432eb483bb072abeb6ec model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 359.85tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 358.18tok/s]
+Here is a complete, thread-safe implementation of a Least Recently Used (LRU) cache using Python's standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import Any, Optional, TypeVar, Generic
+
+# Define TypeVars for Generics to ensure type safety for keys and values
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) cache.
+    
+    This cache maintains a fixed capacity.
+==========
+Prompt: 82 tokens, 316.684 tokens-per-sec
+Generation: 128 tokens, 51.414 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:19 [INFO] mlx_server - ⚡ Completed in 2.76s | Prefill: 316.7 tok/s | Gen: 51.4 tok/s
+INFO:     127.0.0.1:54770 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:19 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:19 [INFO] mlx_server - Starting inference request_id=081ab458d7c74cf1814167b28ff82481 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 372.35tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 372.03tok/s]
+Here is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using only the Python standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Define a TypeVar to allow for generic key and value types
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) cache.
+    
+    Attributes:
+        capacity (
+==========
+Prompt: 82 tokens, 339.724 tokens-per-sec
+Generation: 128 tokens, 50.851 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:22 [INFO] mlx_server - ⚡ Completed in 2.77s | Prefill: 339.7 tok/s | Gen: 50.9 tok/s
+INFO:     127.0.0.1:54771 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:22 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:22 [INFO] mlx_server - Starting inference request_id=2fb65c3bf3044b8b8dcaae56d22c8af4 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 356.33tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 355.39tok/s]
+Below is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using Python's standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Define TypeVars for Generic support
+K = TypeVar('K')  # Key type
+V = TypeVar('V')  # Value type
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe Least Recently Used (LRU) cache implementation.
+    
+    This cache maintains a fixed capacity
+==========
+Prompt: 82 tokens, 309.276 tokens-per-sec
+Generation: 128 tokens, 54.145 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:25 [INFO] mlx_server - ⚡ Completed in 2.64s | Prefill: 309.3 tok/s | Gen: 54.1 tok/s
+INFO:     127.0.0.1:54772 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:25 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:25 [INFO] mlx_server - Starting inference request_id=ae5a8ee52d0f4bdc9112dcad6cf443c1 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 157.26tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 156.98tok/s]
+benchmark
+==========
+Prompt: 20 tokens, 137.111 tokens-per-sec
+Generation: 1 tokens, 7619.050 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:25 [INFO] mlx_server - ⚡ Completed in 0.15s | Prefill: 137.1 tok/s | Gen: 7619.1 tok/s
+INFO:     127.0.0.1:54773 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:25 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:25 [INFO] mlx_server - Starting inference request_id=b8f159102f68449ea8b8f887b410bcaa model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 381.19tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 380.87tok/s]
+This
+==========
+Prompt: 82 tokens, 347.596 tokens-per-sec
+Generation: 1 tokens, 8771.930 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:25 [INFO] mlx_server - ⚡ Completed in 0.24s | Prefill: 347.6 tok/s | Gen: 8771.9 tok/s
+INFO:     127.0.0.1:54774 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:25 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:25 [INFO] mlx_server - Starting inference request_id=9858dd47397f43509e1f0501eb3791d6 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 384.67tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 384.35tok/s]
+This
+==========
+Prompt: 82 tokens, 350.121 tokens-per-sec
+Generation: 1 tokens, 9876.542 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:25 [INFO] mlx_server - ⚡ Completed in 0.24s | Prefill: 350.1 tok/s | Gen: 9876.5 tok/s
+INFO:     127.0.0.1:54775 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:26 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:26 [INFO] mlx_server - Starting inference request_id=e1ec6474258746fd9efa2f6ea7b805d4 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 388.50tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 388.15tok/s]
+This
+==========
+Prompt: 82 tokens, 352.644 tokens-per-sec
+Generation: 1 tokens, 7976.072 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:26 [INFO] mlx_server - ⚡ Completed in 0.24s | Prefill: 352.6 tok/s | Gen: 7976.1 tok/s
+INFO:     127.0.0.1:54776 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:26 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:26 [INFO] mlx_server - Starting inference request_id=aeec10b692df414795b2f1c82a577f53 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Reply with exactly: benchmark ready.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/20 [00:00<?, ?tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 184.04tok/s]Prefill:  95%|█████████▌| 19/20 [00:00<00:00, 183.20tok/s]
+benchmark ready.
+==========
+Prompt: 20 tokens, 151.953 tokens-per-sec
+Generation: 4 tokens, 49.209 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:26 [INFO] mlx_server - ⚡ Completed in 0.22s | Prefill: 152.0 tok/s | Gen: 49.2 tok/s
+INFO:     127.0.0.1:54777 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:26 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:26 [INFO] mlx_server - Starting inference request_id=47cc5790f28d43a48e8b722ea2ed509f model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 385.71tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 385.36tok/s]
+Here is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using only the Python standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Define a TypeVar for generic keys and values
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) cache.
+    
+    Attributes:
+        capacity (int): The
+==========
+Prompt: 82 tokens, 350.790 tokens-per-sec
+Generation: 128 tokens, 61.536 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:29 [INFO] mlx_server - ⚡ Completed in 2.33s | Prefill: 350.8 tok/s | Gen: 61.5 tok/s
+INFO:     127.0.0.1:54778 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:29 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:29 [INFO] mlx_server - Starting inference request_id=702ff5fc30ef49b7b19ca4c2101c3715 model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 369.59tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 368.94tok/s]
+Here is a complete, self-contained implementation of a thread-safe Least Recently Used (LRU) cache using only the Python standard library.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import Any, Optional, TypeVar, Generic
+
+# Type variables for Generic implementation
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe implementation of a Least Recently Used (LRU) cache.
+    
+    This cache has a fixed capacity. When the capacity is reached,
+==========
+Prompt: 82 tokens, 326.240 tokens-per-sec
+Generation: 128 tokens, 56.178 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:31 [INFO] mlx_server - ⚡ Completed in 2.54s | Prefill: 326.2 tok/s | Gen: 56.2 tok/s
+INFO:     127.0.0.1:54779 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:01:31 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/gemma-4-26b-a4b' (stream=False)
+2026-10-22 19:01:31 [INFO] mlx_server - Starting inference request_id=242ab435b648476b9839094ddab3a2cf model=broadcom/gemma-4-26b-a4b
+==========
+Files: [] 
+
+Prompt: <bos><|turn>user
+Write a detailed, self-contained Python implementation of a thread-safe LRU cache. Include an explicit capacity, get/put/eviction behavior, input validation, type hints, docstrings, and a short explanation of invariants and time complexity. Show the full implementation and explanation. Use only the Python standard library. Do not call tools.<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
+Prefill:   0%|          | 0/82 [00:00<?, ?tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 366.04tok/s]Prefill:  99%|█████████▉| 81/82 [00:00<00:00, 365.72tok/s]
+This implementation uses a combination of a **Doubly Linked List** and a **Hash Map** (implemented via `collections.OrderedDict`) to achieve optimal performance. To ensure thread safety, it uses a `threading.Lock` to synchronize access to the internal data structures.
+
+### Implementation
+
+```python
+import threading
+from collections import OrderedDict
+from typing import TypeVar, Generic, Optional, Any
+
+# Generic type variables for key and value
+K = TypeVar('K')
+V = TypeVar('V')
+
+class LRUCache(Generic[K, V]):
+    """
+    A thread-safe Least
+==========
+Prompt: 82 tokens, 334.588 tokens-per-sec
+Generation: 128 tokens, 54.159 tokens-per-sec
+Peak memory: 22.109 GB
+2026-10-22 19:01:34 [INFO] mlx_server - ⚡ Completed in 2.62s | Prefill: 334.6 tok/s | Gen: 54.2 tok/s
+INFO:     127.0.0.1:54780 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [95271]
+/opt/homebrew/Cellar/python@3.13/3.13.17/Frameworks/Python.framework/Versions/3.13/lib/python3.13/multiprocessing/resource_tracker.py:479: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown: {'/mp-a5e7dpf4'}
+  warnings.warn(

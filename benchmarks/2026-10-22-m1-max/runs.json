@@ -1,0 +1,108 @@
+{
+  "run_provenance_version": 1,
+  "host": "Apple M1 Max",
+  "baseline": {
+    "source": "pre-launcher external server backup",
+    "path": "/Users/sivashkevich/moe/dflash_server.py.backup",
+    "source_sha256": "86d9c3eceb9772bc5e7052f268f79aa005f348833834330b572ad676a596c748",
+    "repository_commit": null,
+    "commit_note": "Baseline is an external source snapshot, not a Gobot repository commit."
+  },
+  "updated": {
+    "launcher": "/Users/sivashkevich/moe/dflash_server.py",
+    "repository_entry": "server/dflash_server.py",
+    "installed_launcher_commit": "f15bd0c",
+    "recorded_initial_server_commit": "44f22b2136f7c82954a30fd90c7a12304bea8a2e",
+    "gemma31_core_server_commit": "fde72f1f85b81aae10db0e9833de257b3f8977e2",
+    "commit_note": "The JSONL request rows do not record the process commit; only the Gemma 31B core launch is explicitly tied to fde72f1. Do not assign that commit to other updated runs without additional evidence."
+  },
+  "selected_launch_configuration": {
+    "prefill_step_tokens": 512,
+    "GOBOT_EMBEDDING_GC_COLLECT": "0",
+    "GOBOT_EMBEDDING_CLEAR_METAL_CACHE": "1",
+    "source_defaults_unchanged": true,
+    "launch_note": "Final selected launch overrides, distinct from unchanged source defaults. The 768 MiB cache budget is measured for Mellum long-prefix reuse; unsupported Gemma and TurboQuant routes do not use that prefix cache.",
+    "prefix_cache_budget_mib": 768,
+    "validation": "final-validation.json",
+    "runtime_snapshot": "current_server.json"
+  },
+  "mellum_cache_runs": {
+    "updated-mellum-stable-cache768.jsonl": {
+      "server_commit": "9cdc6fb",
+      "MLX_PREFIX_CACHE_BYTES": 805306368,
+      "MLX_PREFILL_STEP_SIZE": 512,
+      "note": "3/3 appended requests reused 2560 tokens; selected launch settings."
+    },
+    "updated-mellum-stable.jsonl": {
+      "server_commit": "9cdc6fb",
+      "MLX_PREFIX_CACHE_BYTES": 268435456,
+      "MLX_PREFILL_STEP_SIZE": 512,
+      "note": "Entry exceeded per-store budget; no cache reuse."
+    },
+    "updated-mellum-prefill2048.jsonl": {
+      "server_commit": "9cdc6fb",
+      "MLX_PREFIX_CACHE_BYTES": 805306368,
+      "MLX_PREFILL_STEP_SIZE": 2048,
+      "note": "Sensitivity run; 3/3 appended requests reused 2048 tokens."
+    }
+  },
+  "embedding_configurations": {
+    "baseline-embeddings.jsonl": {
+      "server": "baseline external backup",
+      "environment_overrides": {},
+      "status": "primary baseline"
+    },
+    "updated-embeddings.jsonl": {
+      "server": "updated launcher",
+      "environment_overrides": {},
+      "effective_defaults": {
+        "GOBOT_EMBEDDING_GC_COLLECT": "1",
+        "GOBOT_EMBEDDING_CLEAR_METAL_CACHE": "1"
+      },
+      "status": "primary updated default"
+    },
+    "updated-embeddings-no-cleanup.jsonl": {
+      "server": "updated launcher",
+      "environment_overrides": {
+        "GOBOT_EMBEDDING_GC_COLLECT": "0",
+        "GOBOT_EMBEDDING_CLEAR_METAL_CACHE": "0"
+      },
+      "status": "configuration ablation"
+    },
+    "updated-embeddings-no-gc-valid.jsonl": {
+      "server": "updated launcher",
+      "environment_overrides": {
+        "GOBOT_EMBEDDING_GC_COLLECT": "0"
+      },
+      "effective_defaults": {
+        "GOBOT_EMBEDDING_CLEAR_METAL_CACHE": "1"
+      },
+      "status": "configuration ablation; correct memory PID"
+    },
+    "updated-embeddings-no-clear.jsonl": {
+      "server": "updated launcher",
+      "environment_overrides": {
+        "GOBOT_EMBEDDING_CLEAR_METAL_CACHE": "0"
+      },
+      "effective_defaults": {
+        "GOBOT_EMBEDDING_GC_COLLECT": "1"
+      },
+      "status": "configuration ablation; override recorded by launcher command"
+    },
+    "updated-embeddings-no-gc.jsonl": {
+      "server": "updated launcher",
+      "environment_overrides": {
+        "GOBOT_EMBEDDING_GC_COLLECT": "0"
+      },
+      "status": "diagnostic only; memory samples used the wrong PID"
+    }
+  },
+  "data_exceptions": {
+    "baseline-gemma31.jsonl": "Core workloads completed in 10 request rows. Cache trials were intentionally stopped because this model configuration does not support them; raw file has no final summary row.",
+    "updated-gemma26-draft1.jsonl": "The initial draft-size-1 trial was invalid or truncated. Commit 6dc09ff rejects draft block size 1; retain this file as diagnostic only.",
+    "updated-mellum.jsonl": "Diagnostic only; wrong memory PID.",
+    "updated-embeddings-no-gc.jsonl": "Diagnostic only; wrong memory PID. Use updated-embeddings-no-gc-valid.jsonl.",
+    "invalid-model-probe.jsonl": "An accidental short alias resolved to an unsupported model and returned HTTP 400; it was not an intentional negative test."
+  },
+  "pending": []
+}

@@ -1,0 +1,204 @@
+2026-10-22 19:05:51 [INFO] mlx_server - ✅ TurboQuant MLX specialized loader available (and MLX tokenizer patch cleanly restored).
+INFO:     Started server process [96238]
+INFO:     Waiting for application startup.
+2026-10-22 19:05:51 [INFO] mlx_server - 🕒 Starting background idle model monitor...
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:11434 (Press CTRL+C to quit)
+INFO:     127.0.0.1:54883 - "GET /v1/models HTTP/1.1" 200 OK
+2026-10-22 19:05:52 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:52 [INFO] mlx_server - Starting inference request_id=06b34cf94dfb42e588b8a68f59070ba5 model=broadcom/mellum-2.1
+2026-10-22 19:05:52 [INFO] mlx_server - 🚀 Loading target model 'broadcom/mellum-2.1'...
+2026-10-22 19:05:53 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:53 [INFO] mlx_server - ⚡ Completed in 0.34s | Prefill: 107.7 tok/s | Gen: 74.4 tok/s
+INFO:     127.0.0.1:54884 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:53 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:53 [INFO] mlx_server - Starting inference request_id=d483851f15564572b0782b1a23933bc1 model=broadcom/mellum-2.1
+2026-10-22 19:05:53 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:53 [INFO] mlx_server - ⚡ Completed in 0.14s | Prefill: 200.0 tok/s | Gen: 115.7 tok/s
+INFO:     127.0.0.1:54886 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:53 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:53 [INFO] mlx_server - Starting inference request_id=7a80060a6b6b420b9de1e996640a1fcb model=broadcom/mellum-2.1
+2026-10-22 19:05:53 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:53 [INFO] mlx_server - ⚡ Completed in 0.14s | Prefill: 201.6 tok/s | Gen: 115.7 tok/s
+INFO:     127.0.0.1:54887 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:53 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:53 [INFO] mlx_server - Starting inference request_id=d0928004b1314881af60312783da36d8 model=broadcom/mellum-2.1
+2026-10-22 19:05:53 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:53 [INFO] mlx_server - ⚡ Completed in 0.14s | Prefill: 203.0 tok/s | Gen: 116.2 tok/s
+INFO:     127.0.0.1:54888 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:53 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:53 [INFO] mlx_server - Starting inference request_id=a43187c0a5ec46c1b98ca260d9b9e376 model=broadcom/mellum-2.1
+2026-10-22 19:05:53 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:05:57 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 819.9 tok/s | Gen: 104.7 tok/s
+INFO:     127.0.0.1:54890 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:05:57 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:05:57 [INFO] mlx_server - Starting inference request_id=7ff87bfde4d747b69b0e63fd80c92656 model=broadcom/mellum-2.1
+2026-10-22 19:05:57 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:00 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 819.5 tok/s | Gen: 105.4 tok/s
+INFO:     127.0.0.1:54894 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:00 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:00 [INFO] mlx_server - Starting inference request_id=f77da485e6ba4ec2a0a6f4ca4f6de155 model=broadcom/mellum-2.1
+2026-10-22 19:06:00 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:04 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 819.8 tok/s | Gen: 104.0 tok/s
+INFO:     127.0.0.1:54895 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:04 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:04 [INFO] mlx_server - Starting inference request_id=d767669100a945f2acaf773f1fa418ca model=broadcom/mellum-2.1
+2026-10-22 19:06:04 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:05 [INFO] mlx_server - ⚡ Completed in 1.67s | Prefill: 544.1 tok/s | Gen: 84.8 tok/s
+INFO:     127.0.0.1:54896 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:05 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:05 [INFO] mlx_server - Starting inference request_id=32ade678c075468a89e479a29329f8ea model=broadcom/mellum-2.1
+2026-10-22 19:06:05 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:07 [INFO] mlx_server - ⚡ Completed in 1.64s | Prefill: 542.1 tok/s | Gen: 86.7 tok/s
+INFO:     127.0.0.1:54897 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:07 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:07 [INFO] mlx_server - Starting inference request_id=7d8806439d4443d69e42af7137d0096b model=broadcom/mellum-2.1
+2026-10-22 19:06:07 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:09 [INFO] mlx_server - ⚡ Completed in 1.64s | Prefill: 544.2 tok/s | Gen: 86.4 tok/s
+INFO:     127.0.0.1:54898 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:09 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:09 [INFO] mlx_server - Starting inference request_id=830e61fa01394b0ca1ad6712fb026d47 model=broadcom/mellum-2.1
+2026-10-22 19:06:09 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:12 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 818.2 tok/s | Gen: 103.1 tok/s
+INFO:     127.0.0.1:54900 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:12 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:12 [INFO] mlx_server - Starting inference request_id=70c013e1f81a4369a4e90cbc3e06ce4c model=broadcom/mellum-2.1
+2026-10-22 19:06:12 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:16 [INFO] mlx_server - ⚡ Completed in 3.46s | Prefill: 832.6 tok/s | Gen: 88.4 tok/s
+INFO:     127.0.0.1:54901 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:16 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:16 [INFO] mlx_server - Starting inference request_id=c01767bf03e54fcd9eef5e082db4682f model=broadcom/mellum-2.1
+2026-10-22 19:06:16 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:19 [INFO] mlx_server - ⚡ Completed in 3.61s | Prefill: 800.7 tok/s | Gen: 72.2 tok/s
+INFO:     127.0.0.1:54903 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:19 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:19 [INFO] mlx_server - Starting inference request_id=743c4663f8d046c0b5c5d3f010b59c12 model=broadcom/mellum-2.1
+2026-10-22 19:06:19 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:23 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 818.7 tok/s | Gen: 100.8 tok/s
+INFO:     127.0.0.1:54904 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:23 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:23 [INFO] mlx_server - Starting inference request_id=3fe7d606315d40a081217d529c22313a model=broadcom/mellum-2.1
+2026-10-22 19:06:23 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:26 [INFO] mlx_server - ⚡ Completed in 3.47s | Prefill: 830.5 tok/s | Gen: 88.9 tok/s
+INFO:     127.0.0.1:54905 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:26 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:26 [INFO] mlx_server - Starting inference request_id=f82218ba427c4ad89a9378f7fcbdae7f model=broadcom/mellum-2.1
+2026-10-22 19:06:26 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:30 [INFO] mlx_server - ⚡ Completed in 3.46s | Prefill: 831.6 tok/s | Gen: 89.4 tok/s
+INFO:     127.0.0.1:54906 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:30 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:30 [INFO] mlx_server - Starting inference request_id=322374b45453473191d0684e50dd07d6 model=broadcom/mellum-2.1
+2026-10-22 19:06:30 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:33 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 818.8 tok/s | Gen: 97.3 tok/s
+INFO:     127.0.0.1:54908 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:33 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:33 [INFO] mlx_server - Starting inference request_id=477938e6bf8b43289a59dfbc7c481a00 model=broadcom/mellum-2.1
+2026-10-22 19:06:33 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:37 [INFO] mlx_server - ⚡ Completed in 3.51s | Prefill: 821.6 tok/s | Gen: 88.5 tok/s
+INFO:     127.0.0.1:54909 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:06:37 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:06:37 [INFO] mlx_server - Starting inference request_id=86370ac5c3074ab4ab8a11bba3e3008d model=broadcom/mellum-2.1
+2026-10-22 19:06:37 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:06:40 [INFO] mlx_server - ⚡ Completed in 3.54s | Prefill: 813.2 tok/s | Gen: 88.8 tok/s
+INFO:     127.0.0.1:54911 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:21 [INFO] mlx_server - 📥 Received OPENAI request for 'mellum' (stream=False)
+INFO:     127.0.0.1:54956 - "POST /v1/chat/completions HTTP/1.1" 400 Bad Request
+2026-10-22 19:10:37 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:37 [INFO] mlx_server - Starting inference request_id=d9b1966bd92241f19e97be92cea0ce1a model=broadcom/mellum-2.1
+2026-10-22 19:10:37 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:37 [INFO] mlx_server - ⚡ Completed in 0.34s | Prefill: 75.2 tok/s | Gen: 66.2 tok/s
+INFO:     127.0.0.1:54964 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:37 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:37 [INFO] mlx_server - Starting inference request_id=19488ff49ee64dc09ba4340a5fc80de8 model=broadcom/mellum-2.1
+2026-10-22 19:10:37 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:37 [INFO] mlx_server - ⚡ Completed in 0.14s | Prefill: 204.2 tok/s | Gen: 116.4 tok/s
+INFO:     127.0.0.1:54965 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:37 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:37 [INFO] mlx_server - Starting inference request_id=e3d32177b00e47d8843d9105cce5ba54 model=broadcom/mellum-2.1
+2026-10-22 19:10:37 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:37 [INFO] mlx_server - ⚡ Completed in 0.14s | Prefill: 203.1 tok/s | Gen: 117.8 tok/s
+INFO:     127.0.0.1:54966 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:37 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:37 [INFO] mlx_server - Starting inference request_id=ba879fe60f474f73b8e53a5ecc60ed01 model=broadcom/mellum-2.1
+2026-10-22 19:10:37 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:37 [INFO] mlx_server - ⚡ Completed in 0.14s | Prefill: 202.1 tok/s | Gen: 116.5 tok/s
+INFO:     127.0.0.1:54967 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:37 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:37 [INFO] mlx_server - Starting inference request_id=8e8520c081f04c63aaa568b39c8d4946 model=broadcom/mellum-2.1
+2026-10-22 19:10:38 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:41 [INFO] mlx_server - ⚡ Completed in 3.40s | Prefill: 832.8 tok/s | Gen: 88.3 tok/s
+INFO:     127.0.0.1:54968 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:41 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:41 [INFO] mlx_server - Starting inference request_id=8514ce1da63f4f1fa2b2dea548dab291 model=broadcom/mellum-2.1
+2026-10-22 19:10:41 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:44 [INFO] mlx_server - ⚡ Completed in 3.41s | Prefill: 830.8 tok/s | Gen: 88.3 tok/s
+INFO:     127.0.0.1:54970 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:44 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:44 [INFO] mlx_server - Starting inference request_id=450afd2dfd84480e8c39ede613f881ba model=broadcom/mellum-2.1
+2026-10-22 19:10:44 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:48 [INFO] mlx_server - ⚡ Completed in 3.43s | Prefill: 824.3 tok/s | Gen: 90.6 tok/s
+INFO:     127.0.0.1:54972 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:48 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:48 [INFO] mlx_server - Starting inference request_id=6309aed2b48643cd955b89ae1aa8d173 model=broadcom/mellum-2.1
+2026-10-22 19:10:48 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:49 [INFO] mlx_server - ⚡ Completed in 1.62s | Prefill: 543.6 tok/s | Gen: 87.7 tok/s
+INFO:     127.0.0.1:54975 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:49 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:49 [INFO] mlx_server - Starting inference request_id=bef559770b074af2a86c57f18fa331cd model=broadcom/mellum-2.1
+2026-10-22 19:10:49 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:51 [INFO] mlx_server - ⚡ Completed in 1.62s | Prefill: 544.7 tok/s | Gen: 87.8 tok/s
+INFO:     127.0.0.1:54976 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:51 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:51 [INFO] mlx_server - Starting inference request_id=89c0d25e960943acafd696f494c214c4 model=broadcom/mellum-2.1
+2026-10-22 19:10:51 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:53 [INFO] mlx_server - ⚡ Completed in 1.62s | Prefill: 542.0 tok/s | Gen: 87.8 tok/s
+INFO:     127.0.0.1:54977 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:53 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:53 [INFO] mlx_server - Starting inference request_id=baa5b6cca4454b949155052a6346f1a7 model=broadcom/mellum-2.1
+2026-10-22 19:10:53 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:56 [INFO] mlx_server - ⚡ Completed in 3.37s | Prefill: 840.6 tok/s | Gen: 87.3 tok/s
+INFO:     127.0.0.1:54978 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:56 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:56 [INFO] mlx_server - Starting inference request_id=4ddb35c8fb914b029734787aaab8fdf3 model=broadcom/mellum-2.1
+2026-10-22 19:10:56 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:10:59 [INFO] mlx_server - ⚡ Completed in 3.45s | Prefill: 835.4 tok/s | Gen: 84.2 tok/s
+INFO:     127.0.0.1:54979 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:10:59 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:10:59 [INFO] mlx_server - Starting inference request_id=d0f49718b67c4654820163dd18286035 model=broadcom/mellum-2.1
+2026-10-22 19:10:59 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:03 [INFO] mlx_server - ⚡ Completed in 3.43s | Prefill: 840.1 tok/s | Gen: 85.1 tok/s
+INFO:     127.0.0.1:54986 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:11:03 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:11:03 [INFO] mlx_server - Starting inference request_id=aa2236ae52594aac97d8398d247b681b model=broadcom/mellum-2.1
+2026-10-22 19:11:03 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:06 [INFO] mlx_server - ⚡ Completed in 3.41s | Prefill: 830.8 tok/s | Gen: 85.0 tok/s
+INFO:     127.0.0.1:54988 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:11:06 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:11:06 [INFO] mlx_server - Starting inference request_id=aaa898226c944029ab7443087ba78260 model=broadcom/mellum-2.1
+2026-10-22 19:11:06 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:10 [INFO] mlx_server - ⚡ Completed in 3.44s | Prefill: 837.5 tok/s | Gen: 85.3 tok/s
+INFO:     127.0.0.1:54990 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:11:10 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:11:10 [INFO] mlx_server - Starting inference request_id=b78fc24eba9245c2a7f4913a784a3b69 model=broadcom/mellum-2.1
+2026-10-22 19:11:10 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:13 [INFO] mlx_server - ⚡ Completed in 3.43s | Prefill: 841.7 tok/s | Gen: 85.5 tok/s
+INFO:     127.0.0.1:54992 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:11:13 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:11:13 [INFO] mlx_server - Starting inference request_id=4dd12f8d7bfe441d896ba61471c3b0fc model=broadcom/mellum-2.1
+2026-10-22 19:11:13 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:17 [INFO] mlx_server - ⚡ Completed in 3.34s | Prefill: 847.6 tok/s | Gen: 86.3 tok/s
+INFO:     127.0.0.1:54995 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:11:17 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:11:17 [INFO] mlx_server - Starting inference request_id=1b79f1e97a5d4bdcb7fe7cdfb50cace0 model=broadcom/mellum-2.1
+2026-10-22 19:11:17 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:20 [INFO] mlx_server - ⚡ Completed in 3.41s | Prefill: 846.2 tok/s | Gen: 86.9 tok/s
+INFO:     127.0.0.1:54997 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:11:20 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:11:20 [INFO] mlx_server - Starting inference request_id=db6703de6fdb44a282d56dc47c6ef96a model=broadcom/mellum-2.1
+2026-10-22 19:11:20 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:11:23 [INFO] mlx_server - ⚡ Completed in 3.48s | Prefill: 829.2 tok/s | Gen: 84.2 tok/s
+INFO:     127.0.0.1:54998 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [96238]

@@ -1,0 +1,32 @@
+2026-10-22 19:55:40 [INFO] mlx_server - ✅ TurboQuant MLX specialized loader available (and MLX tokenizer patch cleanly restored).
+INFO:     Started server process [9636]
+INFO:     Waiting for application startup.
+2026-10-22 19:55:40 [INFO] mlx_server - 🕒 Starting background idle model monitor...
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:11434 (Press CTRL+C to quit)
+INFO:     127.0.0.1:56272 - "GET /v1/models HTTP/1.1" 200 OK
+2026-10-22 19:55:58 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:55:58 [INFO] mlx_server - Starting inference request_id=f9cb30a7dded47d5939678781bb03c2a model=broadcom/mellum-2.1
+2026-10-22 19:55:58 [INFO] mlx_server - 🚀 Loading target model 'broadcom/mellum-2.1'...
+2026-10-22 19:55:59 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:56:02 [INFO] mlx_server - ⚡ Completed in 3.57s | Prefill: 816.3 tok/s | Gen: 71.6 tok/s
+INFO:     127.0.0.1:56278 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:56:02 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:56:02 [INFO] mlx_server - 🚀 Loading target model 'unclemusclez/jina-embeddings-v2-base-code'...
+2026-10-22 19:56:03 [INFO] mlx_server - ⚡ Embedding completed in 0.31s | Speed: 1731.0 tok/s
+mx.metal.clear_cache is deprecated and will be removed in a future version. Use mx.clear_cache instead.
+INFO:     127.0.0.1:56282 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:56:03 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:56:03 [INFO] mlx_server - Starting inference request_id=0f230800a8224c1da96bc57cd8c88c71 model=broadcom/mellum-2.1
+2026-10-22 19:56:03 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:56:03 [INFO] mlx_server - ⚡ Completed in 0.43s | Prefill: 713.1 tok/s | Gen: 102.6 tok/s
+INFO:     127.0.0.1:56283 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:56:03 [INFO] mlx_server - 📥 Received OPENAI request for 'broadcom/mellum-2.1' (stream=False)
+2026-10-22 19:56:03 [INFO] mlx_server - Starting inference request_id=2e869d53c77c4a96b850deeb756ebfa1 model=broadcom/mellum-2.1
+2026-10-22 19:56:03 [INFO] mlx_server - 🚀 Initiating pure-text generation stream...
+2026-10-22 19:56:07 [INFO] mlx_server - ⚡ Completed in 3.47s | Prefill: 830.7 tok/s | Gen: 89.4 tok/s
+INFO:     127.0.0.1:56284 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+2026-10-22 19:56:07 [ERROR] mlx_server - ❌ Invalid Request Payload: [{'type': 'greater_than_equal', 'loc': ('body', 'draft_block_size'), 'msg': 'Input should be greater than or equal to 2', 'input': 1, 'ctx': {'ge': 2}}]
+INFO:     127.0.0.1:56286 - "POST /v1/chat/completions HTTP/1.1" 400 Bad Request
+2026-10-22 19:56:07 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+INFO:     127.0.0.1:56287 - "POST /v1/embeddings HTTP/1.1" 400 Bad Request

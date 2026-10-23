@@ -1,0 +1,78 @@
+2026-10-22 19:23:47 [INFO] mlx_server - ✅ TurboQuant MLX specialized loader available (and MLX tokenizer patch cleanly restored).
+INFO:     Started server process [1895]
+INFO:     Waiting for application startup.
+2026-10-22 19:23:47 [INFO] mlx_server - 🕒 Starting background idle model monitor...
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:11434 (Press CTRL+C to quit)
+INFO:     127.0.0.1:55534 - "GET /v1/models HTTP/1.1" 200 OK
+2026-10-22 19:23:48 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:48 [INFO] mlx_server - 🚀 Loading target model 'unclemusclez/jina-embeddings-v2-base-code'...
+2026-10-22 19:23:48 [INFO] mlx_server - ⚡ Embedding completed in 0.25s | Speed: 60.6 tok/s
+INFO:     127.0.0.1:55536 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:48 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:48 [INFO] mlx_server - ⚡ Embedding completed in 0.01s | Speed: 2281.7 tok/s
+INFO:     127.0.0.1:55537 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:48 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:48 [INFO] mlx_server - ⚡ Embedding completed in 0.01s | Speed: 2280.6 tok/s
+INFO:     127.0.0.1:55538 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:48 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:48 [INFO] mlx_server - ⚡ Embedding completed in 0.01s | Speed: 1894.6 tok/s
+INFO:     127.0.0.1:55539 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:48 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:48 [INFO] mlx_server - ⚡ Embedding completed in 0.03s | Speed: 12385.5 tok/s
+INFO:     127.0.0.1:55540 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:48 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 21913.0 tok/s
+INFO:     127.0.0.1:55541 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 21920.8 tok/s
+INFO:     127.0.0.1:55542 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.01s | Speed: 15209.2 tok/s
+INFO:     127.0.0.1:55543 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.01s | Speed: 14678.7 tok/s
+INFO:     127.0.0.1:55544 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.01s | Speed: 11328.3 tok/s
+INFO:     127.0.0.1:55545 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 7367.4 tok/s
+INFO:     127.0.0.1:55546 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 7841.5 tok/s
+INFO:     127.0.0.1:55547 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.10s | Speed: 14343.9 tok/s
+INFO:     127.0.0.1:55548 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.09s | Speed: 16441.0 tok/s
+INFO:     127.0.0.1:55549 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.08s | Speed: 17687.1 tok/s
+INFO:     127.0.0.1:55550 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.09s | Speed: 16465.5 tok/s
+INFO:     127.0.0.1:55551 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.08s | Speed: 17656.2 tok/s
+INFO:     127.0.0.1:55552 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:49 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:49 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 22117.7 tok/s
+INFO:     127.0.0.1:55553 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:50 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:50 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 25428.1 tok/s
+INFO:     127.0.0.1:55554 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:50 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:50 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 19774.2 tok/s
+INFO:     127.0.0.1:55556 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:50 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:50 [INFO] mlx_server - ⚡ Embedding completed in 0.03s | Speed: 17106.4 tok/s
+INFO:     127.0.0.1:55558 - "POST /v1/embeddings HTTP/1.1" 200 OK
+2026-10-22 19:23:50 [INFO] mlx_server - 📥 Received EMBEDDING request for 'unclemusclez/jina-embeddings-v2-base-code'
+2026-10-22 19:23:50 [INFO] mlx_server - ⚡ Embedding completed in 0.02s | Speed: 20334.0 tok/s
+INFO:     127.0.0.1:55559 - "POST /v1/embeddings HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [1895]
