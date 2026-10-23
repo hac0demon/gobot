@@ -302,3 +302,50 @@ func TestWorkspaceCheckpointRejectsUnsafeOrUnboundedTargets(t *testing.T) {
 		t.Fatalf("oversized snapshot was accepted: checkpoint=%v err=%v", checkpoint, err)
 	}
 }
+
+func TestWorkspaceCheckpointCapturesApplyPatchTargetsAcrossFiles(t *testing.T) {
+	inCheckpointWorkspace(t)
+	args := json.RawMessage(`{"files":[{"path":"one.txt","operation":"create","content":"one"},{"path":"nested/two.txt","operation":"create","content":"two"}]}`)
+	checkpoint, err := BeginWorkspaceCheckpoint("apply_patch", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkpoint == nil || len(checkpoint.Entries) != 2 {
+		t.Fatalf("expected both patch targets captured: %#v", checkpoint)
+	}
+	got := map[string]bool{}
+	for _, entry := range checkpoint.Entries {
+		got[filepath.ToSlash(entry.Path)] = true
+	}
+	if !got["one.txt"] || !got["nested/two.txt"] {
+		t.Fatalf("wrong patch targets: %#v", got)
+	}
+}
+
+func TestWorkspaceCheckpointStatusReflectsCurrentRestorability(t *testing.T) {
+	inCheckpointWorkspace(t)
+	if err := os.WriteFile("target.txt", []byte("before"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := BeginWorkspaceCheckpoint("write_file", []byte(`{"path":"target.txt","content":"after"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("target.txt", []byte("after"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CompleteWorkspaceCheckpoint(checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	status := LastWorkspaceCheckpointStatus()
+	if !status.Available || status.Reason != "write_file" || len(status.Targets) != 1 || status.Targets[0] != "target.txt" {
+		t.Fatalf("unexpected available checkpoint status: %#v", status)
+	}
+	if err := os.WriteFile("target.txt", []byte("later edit"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	status = LastWorkspaceCheckpointStatus()
+	if status.Available || status.Issue == "" {
+		t.Fatalf("changed target still appeared restorable: %#v", status)
+	}
+}

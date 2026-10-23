@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"gobot/pkg/tools"
 )
 
 const (
@@ -42,7 +44,15 @@ var checkpointState struct {
 // BeginWorkspaceCheckpoint snapshots only known local file-edit targets. Unknown
 // mutating commands deliberately receive no automatic restore checkpoint.
 func BeginWorkspaceCheckpoint(reason string, rawArgs []byte) (*WorkspaceCheckpoint, error) {
-	paths, supported, err := checkpointTargetPaths(reason, rawArgs)
+	root, err := filepath.Abs(".")
+	if err != nil {
+		return nil, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	paths, supported, err := checkpointTargetPaths(reason, rawArgs, root)
 	if err != nil {
 		clearWorkspaceCheckpoint()
 		return nil, err
@@ -59,14 +69,6 @@ func BeginWorkspaceCheckpoint(reason string, rawArgs []byte) (*WorkspaceCheckpoi
 	clearWorkspaceCheckpoint()
 	if len(paths) == 0 || len(paths) > checkpointMaxFiles {
 		return nil, fmt.Errorf("checkpoint target count must be between 1 and %d", checkpointMaxFiles)
-	}
-	root, err := filepath.Abs(".")
-	if err != nil {
-		return nil, err
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, err
 	}
 	checkpoint := &WorkspaceCheckpoint{Root: root, Reason: reason}
 	seen := make(map[string]bool, len(paths))
@@ -213,7 +215,7 @@ func RestoreLastCheckpoint() error {
 	return nil
 }
 
-func checkpointTargetPaths(tool string, rawArgs []byte) ([]string, bool, error) {
+func checkpointTargetPaths(tool string, rawArgs []byte, workspaceRoot string) ([]string, bool, error) {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, false, err
@@ -256,6 +258,9 @@ func checkpointTargetPaths(tool string, rawArgs []byte) ([]string, bool, error) 
 			paths = append(paths, path)
 		}
 		return paths, true, nil
+	case "apply_patch":
+		paths, err := tools.ExportPatchTargetPaths(json.RawMessage(rawArgs), workspaceRoot)
+		return paths, true, err
 	default:
 		return nil, false, nil
 	}
