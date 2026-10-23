@@ -42,6 +42,32 @@ model-specific:
 
 ## Embeddings
 
+## Live chat streaming
+
+OpenAI-compatible `/v1/chat/completions`, Anthropic-compatible `/v1/messages`,
+and Ollama `/api/chat` streams begin the native generation before sending their
+first response event. They forward text as the LM-LM, MLX-VLM, or DFlash token
+iterator yields it; they do not wait for the completed response and split it
+into artificial chunks. Non-streaming requests keep their existing response
+path. The Go HTTP client requests this mode only when its `ChatRequest.OnDelta`
+callback is set.
+
+Generation still owns the single serialized MLX worker until the native
+iterator returns. The response handoff queue is bounded; a disconnected client
+cancels the waiter and marks its generation canceled, while the native worker
+remains leased until it observes cancellation between yielded tokens and exits.
+This does not interrupt a native MLX call that is currently inside a token step.
+
+The stream filter releases ordinary visible text as soon as it can distinguish
+it from protocol syntax. Known Gemma and Qwen reasoning is sent on the separate
+reasoning channel after its close marker. Tool-shaped regions stay buffered
+until final parsing validates the complete call and its arguments. Markdown
+examples are protected. An incomplete/ambiguous region may therefore appear
+only after generation finishes; an internal disagreement with the canonical
+final parser ends the stream as an error rather than reporting a successful
+completion. Usage, timing, and prompt-cache metadata are sent on the final
+OpenAI event; tool calls are emitted only after complete generation.
+
 The registered Jina code embedder has an 8192-token model/tokenizer limit.
 Requests above the effective model limit are rejected; the server does not
 silently truncate them. OpenAI and Ollama embedding endpoints share the same

@@ -8,6 +8,7 @@ import re
 import uuid
 import time
 import json
+import queue
 import psutil
 import logging
 import statistics
@@ -23,10 +24,12 @@ try:
     from .protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from .runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
     from .speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
+    from .streaming import BoundedTokenChannel, IncrementalProtocolFilter
 except ImportError:
     from protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
     from speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
+    from streaming import BoundedTokenChannel, IncrementalProtocolFilter
 
 import mlx.core as mx
 from mlx_vlm import load, generate
@@ -901,6 +904,7 @@ def _sync_execute_generation_inner(
     chat_template_kwargs: Optional[Dict[str, Any]] = None,
     request_id: Optional[str] = None,
     _worker_request_id: Optional[str] = None,
+    _on_delta=None,
 ):
     """The synchronous MLX loop, owned until native generation really returns."""
     friendly_name = model_name.lower().replace(":latest", "")
@@ -1057,6 +1061,31 @@ def _sync_execute_generation_inner(
         
         # --- GENERATION ROUTING (DFLASH VS STANDARD) ---
         response_text = ""
+        stream_parser_family = config_data.get("tool_call_parser", config_data.get("family", "generic"))
+        stream_family_lower = str(stream_parser_family).lower()
+        if stream_family_lower.startswith("qwen"):
+            stream_reasoning_suffix = "<think>\n"
+        elif stream_family_lower.startswith("gemma"):
+            stream_reasoning_suffix = "<|channel>thought\n"
+        else:
+            stream_reasoning_suffix = None
+        stream_reasoning_prefilled = (
+            stream_reasoning_suffix is not None
+            and isinstance(final_prompt, str)
+            and final_prompt.endswith(stream_reasoning_suffix)
+        )
+        safe_text = IncrementalProtocolFilter(
+            stream_parser_family, reasoning_prefilled=stream_reasoning_prefilled
+        )
+
+        def publish_text(fragment):
+            safe = safe_text.push(str(fragment or ""))
+            if _on_delta is not None:
+                if safe.get("content"):
+                    _on_delta({"content": safe["content"]})
+                if safe.get("reasoning"):
+                    _on_delta({"reasoning": safe["reasoning"]})
+
         gen_tokens = None
         generated_token_ids = []
         
@@ -1104,6 +1133,7 @@ def _sync_execute_generation_inner(
                     last_dflash_chunk = chunk
                     chunk_text = chunk if isinstance(chunk, str) else chunk.text
                     response_text += chunk_text
+                    publish_text(chunk_text)
                     token = getattr(chunk, "token", None)
                     if token is not None:
                         generated_token_ids.append(int(token))
@@ -1165,15 +1195,34 @@ def _sync_execute_generation_inner(
                     gen_kwargs["draft_kind"] = "mtp"
                     gen_kwargs["draft_block_size"] = effective_draft_block_size
 
-                generation_result = generate(**gen_kwargs)
-                if manager.request_cancelled(cancellation_id):
-                    if apc_manager is not None:
-                        # APC cannot observe cancellation inside buffered VLM
-                        # generation. Drop its snapshots before the native lease
-                        # is released, including any data committed in the call.
-                        manager.apc_manager = None
-                    return None
-                response_text = generation_result.text
+                if _on_delta is None:
+                    generation_result = generate(**gen_kwargs)
+                    if manager.request_cancelled(cancellation_id):
+                        if apc_manager is not None:
+                            manager.apc_manager = None
+                        return None
+                    response_text = generation_result.text
+                else:
+                    from mlx_vlm import stream_generate as stream_vlm_generate
+                    generation_result = None
+                    vlm_stream = stream_vlm_generate(**gen_kwargs)
+                    try:
+                        for generation_result in vlm_stream:
+                            if manager.request_cancelled(cancellation_id):
+                                if apc_manager is not None:
+                                    manager.apc_manager = None
+                                return None
+                            response_text += generation_result.text
+                            publish_text(generation_result.text)
+                            token = getattr(generation_result, "token", None)
+                            if token is not None:
+                                generated_token_ids.append(int(token))
+                    finally:
+                        close = getattr(vlm_stream, "close", None)
+                        if callable(close):
+                            close()
+                    if generation_result is None:
+                        raise RuntimeError("VLM stream ended without a generation result")
                 gen_tokens = getattr(generation_result, "generation_tokens", None)
                 if gen_tokens is not None:
                     gen_tokens = int(gen_tokens)
@@ -1321,6 +1370,7 @@ def _sync_execute_generation_inner(
 
                         chunk = response.text if hasattr(response, "text") else str(response)
                         response_text += chunk
+                        publish_text(chunk)
                         token = getattr(response, "token", None)
                         if token is not None:
                             generated_token_ids.append(int(token))
@@ -1402,6 +1452,12 @@ def _sync_execute_generation_inner(
             tools=tools,
             reasoning_prefilled=reasoning_prefilled,
         )
+        if _on_delta is not None:
+            safe_suffix = safe_text.finish(parsed.content, parsed.reasoning or "")
+            if safe_suffix.get("content"):
+                _on_delta({"content": safe_suffix["content"]})
+            if safe_suffix.get("reasoning"):
+                _on_delta({"reasoning": safe_suffix["reasoning"]})
         for parse_error in parsed.errors:
             logger.warning("Tool-call parse error: %s", parse_error)
         actual_prefill_tokens = max(0, prompt_tokens - cache_plan["cache_hit_tokens"])
@@ -1685,6 +1741,11 @@ async def _execute_generation(*args, **kwargs):
         worker_request_id = manager.create_request()
         call_kwargs = dict(kwargs)
         call_kwargs["_worker_request_id"] = worker_request_id
+        on_delta = call_kwargs.get("_on_delta")
+        if on_delta is not None:
+            call_kwargs["_on_delta"] = lambda event: on_delta(
+                event, lambda: manager.request_cancelled(worker_request_id)
+            )
         return await _run_native(_sync_execute_generation, *args,
                                  _tracking_request_id=worker_request_id, **call_kwargs)
 
@@ -1695,7 +1756,7 @@ async def _execute_generation_for_request(client_request: Optional[Request], *ar
         return await _execute_generation(*args, **kwargs)
     generation = asyncio.create_task(_execute_generation(*args, **kwargs))
     try:
-        while not generation.done():
+        while True:
             done, _ = await asyncio.wait((generation,), timeout=0.05)
             if done:
                 break
@@ -1726,6 +1787,174 @@ async def _run_native(function, *args, _tracking_request_id=None, **kwargs):
 # ---------------------------------------------------------
 # SSE STREAM GENERATORS
 # ---------------------------------------------------------
+async def live_generation_stream(client_request, dialect: str, model_name: str,
+                                 request_id: Optional[str], generation_kwargs: dict):
+    """Yield live token deltas while the serialized native worker is generating."""
+    channel = BoundedTokenChannel(capacity=16)
+
+    def on_delta(event, cancelled):
+        channel.put(event, cancelled)
+
+    generation_kwargs = dict(generation_kwargs)
+    generation_kwargs["_on_delta"] = on_delta
+    generation = asyncio.create_task(_execute_generation(**generation_kwargs))
+    msg_id = f"msg_{uuid.uuid4().hex}"
+    completion_id = f"chatcmpl-{uuid.uuid4()}"
+    created = int(time.time())
+    openai_base = {"id": completion_id, "object": "chat.completion.chunk",
+                   "created": created, "model": model_name, "request_id": request_id}
+
+    def event(payload, name=None):
+        prefix = f"event: {name}\n" if name else ""
+        return f"{prefix}data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    if dialect == "openai":
+        yield event({**openai_base, "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]})
+    elif dialect == "anthropic":
+        yield event({"type": "message_start", "request_id": request_id,
+                     "message": {"id": msg_id, "type": "message", "role": "assistant",
+                                 "model": model_name, "content": [], "stop_reason": None,
+                                 "stop_sequence": None, "usage": {"input_tokens": 0, "output_tokens": 0}}}, "message_start")
+
+    block_indices = {}
+    next_block_index = 0
+    started_blocks = set()
+    try:
+        while True:
+            if client_request is not None and await client_request.is_disconnected():
+                channel.close()
+                generation.cancel()
+                return
+            try:
+                item = await asyncio.to_thread(channel.get, 0.1)
+            except queue.Empty:
+                if generation.done():
+                    break
+                continue
+            if dialect == "openai":
+                delta = {}
+                if item.get("content"):
+                    delta["content"] = item["content"]
+                if item.get("reasoning"):
+                    delta["reasoning_content"] = item["reasoning"]
+                if delta:
+                    yield event({**openai_base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]})
+            elif dialect == "anthropic":
+                for key, block_type, delta_type, index in (
+                    ("reasoning", "thinking", "thinking_delta", None),
+                    ("content", "text", "text_delta", None),
+                ):
+                    fragment = item.get(key)
+                    if not fragment:
+                        continue
+                    if key not in block_indices:
+                        block_indices[key] = next_block_index
+                        next_block_index += 1
+                    index = block_indices[key]
+                    if key not in started_blocks:
+                        started_blocks.add(key)
+                        block = {"type": block_type, "thinking" if key == "reasoning" else "text": ""}
+                        yield event({"type": "content_block_start", "index": index, "content_block": block}, "content_block_start")
+                    delta_key = "thinking" if key == "reasoning" else "text"
+                    yield event({"type": "content_block_delta", "index": index,
+                                 "delta": {"type": delta_type, delta_key: fragment}}, "content_block_delta")
+            else:
+                message = {"role": "assistant", "content": item.get("content", "")}
+                if item.get("reasoning"):
+                    message["thinking"] = item["reasoning"]
+                if message["content"] or message.get("thinking"):
+                    yield json.dumps({"model": model_name, "request_id": request_id,
+                                      "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                      "message": message, "done": False}, ensure_ascii=False) + "\n"
+
+        result = await generation
+        if result is None:
+            raise RuntimeError("generation was cancelled before completion")
+        clean_text, tool_calls, prompt_tokens, completion_tokens, reasoning, finish_reason, metrics = result
+        # Final parsing can release a suffix held behind an ambiguous protocol
+        # marker. The client has already received the safe prefix.
+        if dialect == "openai":
+            if reasoning:
+                yield event({**openai_base, "choices": [{"index": 0, "delta": {"reasoning_content": reasoning}, "finish_reason": None}]})
+            if tool_calls:
+                for index, call in enumerate(tool_calls):
+                    yield event({**openai_base, "choices": [{"index": 0, "delta": {"tool_calls": [{
+                        "index": index, "id": call["id"], "type": "function", "function": call["function"]
+                    }]}, "finish_reason": None}]})
+            yield event({**openai_base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                         "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                                   "total_tokens": (prompt_tokens + completion_tokens) if completion_tokens is not None else None,
+                                   "prompt_tokens_details": {"cached_tokens": metrics.get("cached_tokens", 0)}},
+                         "prompt_cache": metrics, "timings": metrics.get("timings", {})})
+            yield "data: [DONE]\n\n"
+        elif dialect == "anthropic":
+            if reasoning and "reasoning" not in started_blocks:
+                block_indices["reasoning"] = next_block_index
+                next_block_index += 1
+                started_blocks.add("reasoning")
+                yield event({"type": "content_block_start", "index": block_indices["reasoning"],
+                             "content_block": {"type": "thinking", "thinking": ""}}, "content_block_start")
+                yield event({"type": "content_block_delta", "index": block_indices["reasoning"],
+                             "delta": {"type": "thinking_delta", "thinking": reasoning}}, "content_block_delta")
+            for key in sorted(started_blocks, key=lambda name: block_indices[name]):
+                yield event({"type": "content_block_stop", "index": block_indices[key]}, "content_block_stop")
+            next_index = next_block_index
+            stop_reason = "tool_use" if tool_calls else ("max_tokens" if finish_reason == "length" else "end_turn")
+            for call in tool_calls:
+                try:
+                    arguments = json.loads(call["function"]["arguments"])
+                except (KeyError, TypeError, json.JSONDecodeError):
+                    arguments = {}
+                block = {"type": "tool_use", "id": call["id"].replace("call_", "toolu_"),
+                         "name": call["function"]["name"], "input": arguments}
+                yield event({"type": "content_block_start", "index": next_index, "content_block": block}, "content_block_start")
+                yield event({"type": "content_block_stop", "index": next_index}, "content_block_stop")
+                next_index += 1
+            yield event({"type": "message_delta", "prompt_cache": metrics,
+                         "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                         "usage": {"output_tokens": completion_tokens}}, "message_delta")
+            yield event({"type": "message_stop"}, "message_stop")
+        else:
+            if reasoning:
+                yield json.dumps({"model": model_name, "request_id": request_id,
+                                  "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                  "message": {"role": "assistant", "content": "", "thinking": reasoning}, "done": False}) + "\n"
+            if tool_calls:
+                ollama_tools = []
+                for call in tool_calls:
+                    try:
+                        arguments = json.loads(call["function"]["arguments"])
+                    except (KeyError, TypeError, json.JSONDecodeError):
+                        arguments = {}
+                    ollama_tools.append({"function": {"name": call["function"]["name"], "arguments": arguments}})
+                yield json.dumps({"model": model_name, "request_id": request_id,
+                                  "message": {"role": "assistant", "content": "", "tool_calls": ollama_tools}, "done": False}) + "\n"
+            yield json.dumps({"model": model_name, "request_id": request_id,
+                              "message": {"role": "assistant", "content": ""}, "done": True,
+                              "done_reason": "length" if finish_reason == "length" else ("tool_calls" if tool_calls else "stop"),
+                              "prompt_eval_count": prompt_tokens, "eval_count": completion_tokens,
+                              "prompt_cache": metrics}, ensure_ascii=False) + "\n"
+    except asyncio.CancelledError:
+        channel.close()
+        generation.cancel()
+        try:
+            await generation
+        except asyncio.CancelledError:
+            pass
+        raise
+    except Exception as exc:
+        message = str(getattr(exc, "detail", exc))
+        if dialect == "openai":
+            yield event({"error": {"message": message, "type": "server_error"}})
+        elif dialect == "anthropic":
+            yield event({"type": "error", "error": {"type": "api_error", "message": message}}, "error")
+        else:
+            yield json.dumps({"error": message}, ensure_ascii=False) + "\n"
+    finally:
+        channel.close()
+        if not generation.done():
+            generation.cancel()
+
 async def openai_sse_generator(model_name: str, clean_text: str, tool_calls: list, p_tokens: int, c_tokens: int,
                                reasoning: Optional[str] = None, finish_reason: str = "stop",
                                request_id: Optional[str] = None, generation_metrics: Optional[dict] = None):
@@ -1905,6 +2134,17 @@ async def chat_completions(request: ChatCompletionRequest, client_request: Reque
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    if request.stream:
+        return StreamingResponse(live_generation_stream(client_request, "openai", request.model,
+            request.request_id, dict(model_name=request.model, formatted_messages=formatted_messages,
+                has_image=has_image, tools=request.tools, max_tokens=request.max_tokens,
+                temperature=request.temperature, top_p=request.p if request.p is not None else request.top_p,
+                session_id=request.session_id or request.user, dflash_block_size=request.dflash_block_size,
+                draft_block_size=request.draft_block_size, dflash_reasoning_effort=request.dflash_reasoning_effort,
+                top_k=request.top_k, thinking=request.thinking, preserve_thinking=request.preserve_thinking,
+                reasoning_effort=request.reasoning_effort, chat_template_kwargs=request.chat_template_kwargs,
+                request_id=request.request_id)), media_type="text/event-stream")
+
     clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation_for_request(
         client_request,
         model_name=request.model,
@@ -2019,6 +2259,17 @@ async def anthropic_messages(request: AnthropicMessagesRequest, client_request: 
         formatted_messages.extend(tool_results)
 
     session_id = request.metadata.get("user_id") if request.metadata else None
+
+    if request.stream:
+        return StreamingResponse(live_generation_stream(client_request, "anthropic", request.model,
+            request.request_id, dict(model_name=request.model, formatted_messages=formatted_messages,
+                has_image=has_image, tools=request.tools, max_tokens=request.max_tokens,
+                temperature=request.temperature, top_p=request.p if request.p is not None else request.top_p,
+                session_id=request.session_id or session_id, dflash_block_size=request.dflash_block_size,
+                draft_block_size=request.draft_block_size, dflash_reasoning_effort=request.dflash_reasoning_effort,
+                top_k=request.top_k, thinking=request.thinking, preserve_thinking=request.preserve_thinking,
+                reasoning_effort=request.reasoning_effort, chat_template_kwargs=request.chat_template_kwargs,
+                request_id=request.request_id)), media_type="text/event-stream")
 
     clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation_for_request(
         client_request,
@@ -2192,6 +2443,20 @@ async def ollama_chat(request: OllamaChatRequest, client_request: Request = None
     
     # Strip :latest to match your strict registry keys
     clean_model_name = request.model.replace(":latest", "")
+
+    if request.stream:
+        return StreamingResponse(live_generation_stream(client_request, "ollama", request.model,
+            request.request_id, dict(model_name=clean_model_name, formatted_messages=formatted_messages,
+                has_image=has_image, tools=request.tools, max_tokens=max_tokens,
+                temperature=temperature, top_p=top_p, session_id=None,
+                dflash_block_size=opts.get("dflash_block_size"),
+                draft_block_size=(request.draft_block_size if request.draft_block_size is not None else opts.get("draft_block_size")),
+                dflash_reasoning_effort=opts.get("dflash_reasoning_effort"), top_k=top_k,
+                thinking=(request.thinking if request.thinking is not None else opts.get("enable_thinking")),
+                preserve_thinking=request.preserve_thinking if request.preserve_thinking is not None else opts.get("preserve_thinking"),
+                reasoning_effort=request.reasoning_effort or opts.get("reasoning_effort"),
+                chat_template_kwargs=(request.chat_template_kwargs if request.chat_template_kwargs is not None else opts.get("chat_template_kwargs")),
+                request_id=request.request_id)), media_type="application/x-ndjson")
     
     clean_text, tool_calls, p_tokens, c_tokens, reasoning, finish_reason, generation_metrics = await _execute_generation_for_request(
         client_request,
