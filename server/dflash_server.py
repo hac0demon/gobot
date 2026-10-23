@@ -20,10 +20,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 import uvicorn
 try:
-    from .protocol import model_capabilities, normalize_messages, parse_model_output, template_messages, thinking_enabled
+    from .protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from .runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
 except ImportError:
-    from protocol import model_capabilities, normalize_messages, parse_model_output, template_messages, thinking_enabled
+    from protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
 
 import mlx.core as mx
@@ -730,6 +730,9 @@ class ChatCompletionRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: Optional[str] = None
     thinking: Optional[Union[bool, str, Dict[str, Any]]] = None
+    preserve_thinking: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
+    chat_template_kwargs: Optional[Dict[str, Any]] = None
     top_k: Optional[int] = Field(default=None, ge=1)
     p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stream: Optional[bool] = Field(default=False)
@@ -752,6 +755,9 @@ class AnthropicMessagesRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: Optional[str] = None
     thinking: Optional[Union[bool, str, Dict[str, Any]]] = None
+    preserve_thinking: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
+    chat_template_kwargs: Optional[Dict[str, Any]] = None
     top_k: Optional[int] = Field(default=None, ge=1)
     p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stream: Optional[bool] = Field(default=False)
@@ -777,6 +783,9 @@ class OllamaChatRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: Optional[str] = None
     thinking: Optional[Union[bool, str, Dict[str, Any]]] = None
+    preserve_thinking: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
+    chat_template_kwargs: Optional[Dict[str, Any]] = None
 
 class OllamaShowRequest(BaseModel):
     name: Optional[str] = None
@@ -812,6 +821,9 @@ def _sync_execute_generation_inner(
     dflash_reasoning_effort: Optional[str] = None,
     top_k: Optional[int] = None,
     thinking: Any = None,
+    preserve_thinking: Optional[bool] = None,
+    reasoning_effort: Optional[str] = None,
+    chat_template_kwargs: Optional[Dict[str, Any]] = None,
     request_id: Optional[str] = None,
     _worker_request_id: Optional[str] = None,
 ):
@@ -827,6 +839,25 @@ def _sync_execute_generation_inner(
     model_last_accessed[friendly_name] = time.time()
     config_data = MODEL_REGISTRY[friendly_name]
     logger.info("Starting inference request_id=%s model=%s", request_id or "(unset)", friendly_name)
+    template_defaults = dict(config_data.get("chat_template_defaults") or {})
+    if config_data.get("default_reasoning") and "enable_thinking" not in template_defaults:
+        template_defaults["enable_thinking"] = True
+    try:
+        template_options = resolve_chat_template_options(
+            config_data.get("family", "generic"),
+            thinking=thinking,
+            preserve_thinking=preserve_thinking,
+            chat_template_kwargs=chat_template_kwargs,
+            reasoning_effort=reasoning_effort,
+            defaults=template_defaults,
+        )
+        reserved_template_options = {"tools", "tokenize", "add_generation_prompt"}
+        conflicts = reserved_template_options.intersection(template_options)
+        if conflicts:
+            names = ", ".join(sorted(conflicts))
+            raise ValueError(f"chat_template_kwargs cannot override server-controlled fields: {names}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     model, draft_model, processor, config_obj = manager.get_model_bundle(friendly_name, text_only=(not has_image))
     
     try:
@@ -835,8 +866,6 @@ def _sync_execute_generation_inner(
         raise HTTPException(status_code=400, detail=f"Invalid tool history: {e}")
 
     try:
-        default_thinking = True if config_data.get("default_reasoning") else None
-        enable_thinking = thinking_enabled(thinking, default=default_thinking)
         if model_capabilities(config_data)["backend"] == "mlx_lm":
             conversation = []
             for message in template_input:
@@ -850,21 +879,19 @@ def _sync_execute_generation_inner(
                 conversation.append(item)
             if not hasattr(processor, "apply_chat_template"):
                 raise RuntimeError("mlx_lm tokenizer does not provide a chat template")
-            template_kwargs = {"tokenize": False, "add_generation_prompt": True, "tools": tools}
-            if enable_thinking is not None:
-                template_kwargs["enable_thinking"] = enable_thinking
+            template_kwargs = {
+                "tokenize": False, "add_generation_prompt": True, "tools": tools,
+                **template_options,
+            }
             final_prompt = processor.apply_chat_template(conversation, **template_kwargs)
         else:
-            template_kwargs = {}
-            if enable_thinking is not None:
-                template_kwargs["enable_thinking"] = enable_thinking
             final_prompt = apply_chat_template(
                 processor,
                 config_obj,
                 template_input,
                 tools=tools,
                 num_images=1 if has_image else 0,
-                **template_kwargs
+                **template_options
             )
     except HTTPException:
         raise
@@ -1186,12 +1213,27 @@ def _sync_execute_generation_inner(
         generation_label = f"{gen_tps:.1f}" if gen_tps is not None else "n/a"
         logger.info(f"⚡ Completed in {duration:.2f}s | Prefill: {prefill_label} tok/s | Gen: {generation_label} tok/s")
         
+        parser_family = config_data.get("tool_call_parser", config_data.get("family", "generic"))
+        parser_family_lower = str(parser_family).lower()
+        if parser_family_lower.startswith("qwen"):
+            reasoning_prefill_suffix = "<think>\n"
+        elif parser_family_lower.startswith("gemma"):
+            reasoning_prefill_suffix = "<|channel>thought\n"
+        else:
+            reasoning_prefill_suffix = None
+        reasoning_prefilled = (
+            reasoning_prefill_suffix is not None
+            and isinstance(final_prompt, str)
+            and final_prompt.endswith(reasoning_prefill_suffix)
+        )
         parsed = parse_model_output(
             response_text,
-            family=config_data.get("tool_call_parser", config_data.get("family", "generic")),
+            family=parser_family,
             max_tokens=max_tokens,
             generated_tokens=gen_tokens,
             finish_reason=native_finish_reason,
+            tools=tools,
+            reasoning_prefilled=reasoning_prefilled,
         )
         for parse_error in parsed.errors:
             logger.warning("Tool-call parse error: %s", parse_error)
@@ -1634,6 +1676,9 @@ async def chat_completions(request: ChatCompletionRequest, client_request: Reque
         dflash_reasoning_effort=request.dflash_reasoning_effort,
         top_k=request.top_k,
         thinking=request.thinking,
+        preserve_thinking=request.preserve_thinking,
+        reasoning_effort=request.reasoning_effort,
+        chat_template_kwargs=request.chat_template_kwargs,
         request_id=request.request_id,
     )
 
@@ -1745,6 +1790,9 @@ async def anthropic_messages(request: AnthropicMessagesRequest, client_request: 
         dflash_reasoning_effort=request.dflash_reasoning_effort,
         top_k=request.top_k,
         thinking=request.thinking,
+        preserve_thinking=request.preserve_thinking,
+        reasoning_effort=request.reasoning_effort,
+        chat_template_kwargs=request.chat_template_kwargs,
         request_id=request.request_id,
     )
 
@@ -1913,7 +1961,14 @@ async def ollama_chat(request: OllamaChatRequest, client_request: Request = None
         dflash_block_size=opts.get("dflash_block_size"),
         dflash_reasoning_effort=opts.get("dflash_reasoning_effort"),
         top_k=top_k,
-        thinking=request.thinking,
+        thinking=(request.thinking if request.thinking is not None else opts.get("enable_thinking")),
+        preserve_thinking=request.preserve_thinking if request.preserve_thinking is not None else opts.get("preserve_thinking"),
+        reasoning_effort=request.reasoning_effort or opts.get("reasoning_effort"),
+        chat_template_kwargs=(
+            request.chat_template_kwargs
+            if request.chat_template_kwargs is not None
+            else opts.get("chat_template_kwargs")
+        ),
         request_id=request.request_id,
     )
     

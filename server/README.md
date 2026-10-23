@@ -16,11 +16,15 @@ model-specific:
 - The Mellum route opts into detached MLX-LM state snapshots for its supported
   `KVCache` and `RotatingKVCache` layers. Snapshotting is allowlisted and tested
   against the runtime cache classes; unsupported layouts start cold.
-- Gemma VLM, hybrid, TurboQuant, and speculative routes do not inherit Mellum's
-  snapshot eligibility. Their route configuration and runtime cache type must
-  be checked before claiming prefix reuse.
+- Prefix caching is disabled for the configured Gemma 4 26B MTP route and
+  Gemma 4 31B Polar TurboQuant route. The native VLM APC self-check does not
+  validate the external TurboQuant cache layout, so those profiles run cold.
+- Other Gemma VLM, hybrid, TurboQuant, and speculative routes do not inherit
+  Mellum's snapshot eligibility. Their route configuration and runtime cache
+  type must be checked before claiming prefix reuse.
 - The configured `MLX_PREFIX_CACHE_BYTES` budget is divided between cache
-  stores. A model warmup loads model weights; it does not by itself establish a
+  stores (one third each for exact prefixes, Mellum snapshots, and VLM APC).
+  A model warmup loads model weights; it does not by itself establish a
   reusable prompt prefix.
 
 Prefill is chunked, with a default step of 512 tokens controlled by
@@ -29,6 +33,22 @@ output must fit the model context limit. Anthropic-compatible `thinking` blocks
 can contain local model reasoning, but they are unsigned: the server does not
 produce Anthropic provider signatures, so clients that require signed extended
 thinking may reject them.
+
+## Qwen profiles
+
+The server includes Qwen 3.6–3.8 XML tool-call parsing and template controls,
+but the current registry does not contain Qwen model paths. To use a local
+installation, add a registry entry for that installed model with its actual
+path, `backend: "mlx_lm"`, a Qwen `family` such as `qwen3.6` or `qwen3.8`,
+and `tool_call_parser` set to the matching family. The server does not invent
+or download model paths.
+
+OpenAI, Anthropic-compatible, and Ollama chat requests accept
+`thinking`, `preserve_thinking`, `reasoning_effort`, and
+`chat_template_kwargs`. Qwen 3.8 accepts `low`, `medium`, or `xhigh` for
+`reasoning_effort`; Qwen 3.6 does not use that option. The server controls
+template tokenization, generation-prompt creation, and tool definitions;
+`chat_template_kwargs` cannot replace those values.
 
 ## Tests and environment
 
@@ -46,6 +66,22 @@ repository does not include a Python dependency lockfile. The optional
 TurboQuant backend also requires its separate package. Verify the actual
 serving environment before interpreting a passing stub test as a model-load or
 performance check.
+
+The workstation serving runtime inspected for this version used MLX 0.32.4,
+MLX-LM 0.32.2, MLX-VLM 0.7.10, TurboQuant-MLX-Full 0.30.0, FastAPI 0.159.1,
+and Pydantic 2.14.1. With a compatible environment active, launch from the
+repository root with:
+
+```sh
+python -m server.dflash_server
+```
+
+This starts Uvicorn on `127.0.0.1:11434`. A no-model cache smoke check against
+the installed MLX cache classes is opt-in:
+
+```sh
+GOBOT_TEST_MLX=1 python -m unittest server.tests.test_mlx_cache_snapshot_smoke
+```
 
 Tests and source changes in this checkout do not update or restart an already
 running workstation service. Confirm the active launcher and process before

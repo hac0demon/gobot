@@ -8,7 +8,7 @@ import types
 import unittest
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
@@ -56,6 +56,7 @@ class ServerEndpointTests(unittest.TestCase):
                       {"role": "tool", "tool_call_id": "call-7", "name": "lookup", "content": "done"}],
             tools=[], max_tokens=20, temperature=0.2, top_p=0.9, p=None, top_k=None,
             user=None, session_id="session-1", request_id="req-1", thinking={"type": "enabled"},
+            preserve_thinking=True, reasoning_effort="low", chat_template_kwargs={"custom": "kept"},
             stream=False, dflash_block_size=None, dflash_reasoning_effort=None,
         )
         cache_metrics = {"cache_status": "hit", "cached_tokens": 2, "cache_hit": True,
@@ -73,10 +74,74 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertEqual(kwargs["session_id"], "session-1")
         self.assertEqual(kwargs["request_id"], "req-1")
         self.assertEqual(kwargs["thinking"], {"type": "enabled"})
+        self.assertTrue(kwargs["preserve_thinking"])
+        self.assertEqual(kwargs["reasoning_effort"], "low")
+        self.assertEqual(kwargs["chat_template_kwargs"], {"custom": "kept"})
         messages = kwargs["formatted_messages"]
         self.assertEqual(messages[0]["tool_calls"][0]["id"], "call-7")
         self.assertEqual(messages[0]["reasoning_content"], "thinking")
         self.assertEqual(messages[1]["tool_call_id"], "call-7")
+
+    def test_anthropic_and_ollama_wire_template_controls_to_generation(self):
+        server = self.server
+        execute = AsyncMock(return_value=("ok", [], 1, 1, None, "stop", {}))
+        anthropic = server.AnthropicMessagesRequest(
+            model="test/qwen", messages=[{"role": "user", "content": "hi"}],
+            thinking=True, preserve_thinking=True, reasoning_effort="medium",
+            chat_template_kwargs={"custom": "anthropic"},
+        )
+        with patch.object(server, "_execute_generation_for_request", execute):
+            asyncio.run(server.anthropic_messages(anthropic))
+        anth_kwargs = execute.await_args.kwargs
+        self.assertTrue(anth_kwargs["thinking"])
+        self.assertTrue(anth_kwargs["preserve_thinking"])
+        self.assertEqual(anth_kwargs["reasoning_effort"], "medium")
+        self.assertEqual(anth_kwargs["chat_template_kwargs"], {"custom": "anthropic"})
+
+        execute.reset_mock()
+        ollama = server.OllamaChatRequest(
+            model="test/qwen", messages=[{"role": "user", "content": "hi"}],
+            stream=False, preserve_thinking=False, reasoning_effort="low",
+            chat_template_kwargs={}, options={
+                "enable_thinking": True, "preserve_thinking": True,
+                "reasoning_effort": "medium", "chat_template_kwargs": {"custom": "nested"},
+            },
+        )
+        with patch.object(server, "_execute_generation_for_request", execute):
+            asyncio.run(server.ollama_chat(ollama))
+        ollama_kwargs = execute.await_args.kwargs
+        self.assertTrue(ollama_kwargs["thinking"])
+        self.assertFalse(ollama_kwargs["preserve_thinking"])
+        self.assertEqual(ollama_kwargs["reasoning_effort"], "low")
+        self.assertEqual(ollama_kwargs["chat_template_kwargs"], {})
+
+    def test_template_request_fields_are_typed_and_reserved_fields_cannot_be_overridden(self):
+        request = self.server.ChatCompletionRequest(
+            model="test/qwen", messages=[], preserve_thinking=True,
+            reasoning_effort="medium", chat_template_kwargs={"temperature": 0.2},
+        )
+        self.assertTrue(request.preserve_thinking)
+        self.assertEqual(request.reasoning_effort, "medium")
+        self.assertEqual(request.chat_template_kwargs, {"temperature": 0.2})
+
+        load_model = Mock()
+        invalid = self.server.ChatCompletionRequest(
+            model="test/qwen", messages=[], chat_template_kwargs={"tools": []}
+        )
+        with patch.dict(self.server.MODEL_REGISTRY, {
+            "test/qwen": {"family": "qwen3.6", "backend": "mlx_lm"}
+        }):
+            with patch.object(self.server.manager, "get_model_bundle", load_model):
+                # Validation happens before backend loading.
+                with self.assertRaises(self.server.HTTPException) as raised:
+                    self.server._sync_execute_generation_inner(
+                        model_name=invalid.model, formatted_messages=[], has_image=False, tools=[{}],
+                        max_tokens=1, temperature=0.1, top_p=1.0, session_id=None,
+                        chat_template_kwargs=invalid.chat_template_kwargs,
+                    )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("server-controlled fields: tools", str(raised.exception.detail))
+        load_model.assert_not_called()
 
     def test_openai_invalid_content_returns_400_before_generation(self):
         request = SimpleNamespace(model="broadcom/mellum-2.1", stream=False,
@@ -300,6 +365,116 @@ class ServerEndpointTests(unittest.TestCase):
                                         top_p=0.9, session_id="s", thinking=False, request_id="r-snapshot",
                                     )
         self.assertEqual(saved, [(31, 32, 33, 34)])
+
+    def test_qwen_template_controls_and_prefilled_thinking_reach_parser(self):
+        server = self.server
+        seen = []
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                seen.append(kwargs)
+                return "<think>\n"
+
+            def encode(self, text, **kwargs):
+                return [31, 32, 33]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        def stream_generate(**kwargs):
+            return iter([SimpleNamespace(
+                text=("started thinking</think><|channel|>final\nSubmitted."
+                      "<tool_call><function=submit>\n<parameter=count>\n5\n</parameter>"
+                      "</function></tool_call>"),
+                token=81, generation_tokens=1, prompt_tps=20.0,
+                generation_tps=10.0, finish_reason="stop",
+            )])
+
+        config = {"family": "qwen3.6", "tool_call_parser": "qwen3.6", "backend": "mlx_lm",
+                  "max_context_size": 32}
+        plan = {"cache": None, "prompt_suffix": (31, 32, 33), "identity": None,
+                "session_id": "s", "cache_hit_tokens": 0, "cache_status": "disabled"}
+        tools = [{"type": "function", "function": {
+            "name": "submit", "parameters": {
+                "type": "object", "properties": {"count": {"type": "integer"}},
+            },
+        }}]
+        with patch.dict(server.MODEL_REGISTRY, {"test/qwen": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                    with patch.object(server.stats_tracker, "record"):
+                        with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                            result = server._sync_execute_generation(
+                                model_name="test/qwen",
+                                formatted_messages=[{"role": "user", "content": "submit five"}],
+                                has_image=False, tools=tools, max_tokens=8, temperature=0.2, top_p=0.9,
+                                session_id="s", thinking=None, preserve_thinking=True,
+                                reasoning_effort=None, chat_template_kwargs={"custom_flag": "kept"},
+                                request_id="r-qwen",
+                            )
+        self.assertTrue(seen[0]["enable_thinking"])
+        self.assertTrue(seen[0]["preserve_thinking"])
+        self.assertEqual(seen[0]["custom_flag"], "kept")
+        self.assertEqual(result[0], "Submitted.")
+        self.assertEqual(result[4], "started thinking")
+        self.assertEqual(result[1][0]["function"]["name"], "submit")
+        self.assertEqual(json.loads(result[1][0]["function"]["arguments"]), {"count": 5})
+
+    def test_gemma_prefilled_thought_is_detected_from_actual_prompt_suffix(self):
+        server = self.server
+        seen = []
+        completion = (
+            "Private reasoning.<channel|><|channel>final\nSubmitted."
+            "<|tool_call>call:submit{count:5}<tool_call|>"
+        )
+
+        class Processor:
+            def encode(self, text, **kwargs):
+                return [31, 32, 33]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        def render(*args, **kwargs):
+            seen.append(kwargs)
+            return "<|channel>thought\n"
+
+        def generate(**kwargs):
+            return SimpleNamespace(text=completion, prompt_tokens=3, generation_tokens=1,
+                                   prompt_tps=20.0, generation_tps=10.0, finish_reason="stop")
+
+        class Tokenizer:
+            def encode(self, text, **kwargs):
+                return [31, 32, 33]
+
+        config = {"family": "gemma4", "tool_call_parser": "gemma4", "backend": "mlx_vlm",
+                  "vision": True, "max_context_size": 32}
+        plan = {"cache": None, "prompt_suffix": (31, 32, 33), "identity": None,
+                "session_id": "s", "cache_hit_tokens": 0, "cache_status": "unsupported_route"}
+        tools = [{"type": "function", "function": {
+            "name": "submit", "parameters": {
+                "type": "object", "properties": {"count": {"type": "integer"}},
+            },
+        }}]
+        with patch.dict(server.MODEL_REGISTRY, {"test/gemma": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Processor(), {})):
+                with patch.object(server, "apply_chat_template", side_effect=render):
+                    with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                        with patch.object(server.stats_tracker, "record"):
+                            with patch.object(server, "generate", side_effect=generate):
+                                result = server._sync_execute_generation(
+                                    model_name="test/gemma", formatted_messages=[{"role": "user", "content": "submit"}],
+                                    has_image=False, tools=tools, max_tokens=8, temperature=0.2, top_p=0.9,
+                                    session_id="s", thinking=True, request_id="r-gemma-prefill",
+                                )
+        self.assertTrue(seen[0]["enable_thinking"])
+        self.assertEqual(result[0], "Submitted.")
+        self.assertEqual(result[4], "Private reasoning.")
+        self.assertEqual(json.loads(result[1][0]["function"]["arguments"]), {"count": 5})
 
     def test_sync_generation_rejects_prompt_plus_output_over_context(self):
         server = self.server
