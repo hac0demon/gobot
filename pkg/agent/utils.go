@@ -583,7 +583,7 @@ func extractToolDetail(fnName string, rawArgs json.RawMessage) string {
 	_ = json.Unmarshal(rawArgs, &args)
 
 	switch fnName {
-	case "run_terminal_command", "shell_exec":
+	case "run_terminal_command", "shell_exec", "shell_job_start":
 		if cmd, ok := args["command"].(string); ok {
 			return cmd
 		}

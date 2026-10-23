@@ -1,11 +1,91 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func TestSecurityGuardModeCanCycleDuringAuthorization(t *testing.T) {
+	guard := NewSecurityGuard()
+	guard.SetApprovalCallback(func(request ApprovalRequest) ApprovalDecision {
+		if request.Mode < ModeAuto || request.Mode > ModeManual {
+			t.Errorf("approval request captured invalid mode %v", request.Mode)
+		}
+		return ApprovalAllowOnce
+	})
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		for i := 0; i < 2000; i++ {
+			guard.CycleMode()
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		for i := 0; i < 2000; i++ {
+			guard.AuthorizeExecution("write_file", true, "target.txt")
+			_ = guard.GetMode()
+		}
+	}()
+	workers.Wait()
+}
+
+func TestShellJobStartUsesTerminalCommandPolicy(t *testing.T) {
+	const command = "rm -rf ./danger-zone"
+	guard := NewSecurityGuard()
+	guard.SetMode(ModeAuto)
+	var approval ApprovalRequest
+	guard.SetApprovalCallback(func(request ApprovalRequest) ApprovalDecision {
+		approval = request
+		return ApprovalAllowOnce
+	})
+	args, _ := json.Marshal(map[string]string{"command": command})
+	if got := extractToolDetail("shell_job_start", args); got != command {
+		t.Fatalf("shell_job_start detail = %q, want exact command %q", got, command)
+	}
+	if allowed, _ := guard.AuthorizeExecution("shell_job_start", true, command); !allowed {
+		t.Fatal("explicit one-time approval should authorize the job")
+	}
+	if approval.ToolName != "shell_job_start" || approval.Detail != command || approval.SafeguardReason == "" {
+		t.Fatalf("approval did not include exact shell command/safeguard: %+v", approval)
+	}
+}
+
+func TestPlanModeAllowsReadOnlyShellJobAndBlocksMutation(t *testing.T) {
+	guard := NewSecurityGuard()
+	guard.SetMode(ModePlan)
+	called := false
+	guard.SetApprovalCallback(func(ApprovalRequest) ApprovalDecision {
+		called = true
+		return ApprovalAllowOnce
+	})
+	if allowed, reason := guard.AuthorizeExecution("shell_job_start", true, "git status --short"); !allowed {
+		t.Fatalf("read-only shell job blocked in plan mode: %s", reason)
+	}
+	if allowed, _ := guard.AuthorizeExecution("shell_job_start", true, "touch marker"); allowed {
+		t.Fatal("mutating shell job allowed in plan mode")
+	}
+	if called {
+		t.Fatal("plan mode should block a mutating command without an approval callback")
+	}
+}
+
+func TestApplyPatchFollowsAcceptEditsMode(t *testing.T) {
+	guard := NewSecurityGuard()
+	guard.SetMode(ModeAcceptEdits)
+	guard.SetApprovalCallback(func(ApprovalRequest) ApprovalDecision {
+		t.Fatal("apply_patch should not prompt in accept-edits mode")
+		return ApprovalDeny
+	})
+	if allowed, reason := guard.AuthorizeExecution("apply_patch", true, "patch contents"); !allowed {
+		t.Fatalf("apply_patch blocked in accept-edits mode: %s", reason)
+	}
+}
 
 func TestIsSafeReadCommandConservativeClassification(t *testing.T) {
 	allowed := []string{

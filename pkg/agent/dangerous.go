@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -62,6 +63,7 @@ var dangerousSubstrings = []string{
 }
 
 type SecurityGuard struct {
+	modeMu         sync.RWMutex
 	mode           OperatingMode
 	sessionAllowed map[string]bool
 	projectAllowed map[string]bool
@@ -181,14 +183,20 @@ func (s *SecurityGuard) saveProjectWhitelist() {
 }
 
 func (s *SecurityGuard) GetMode() OperatingMode {
+	s.modeMu.RLock()
+	defer s.modeMu.RUnlock()
 	return s.mode
 }
 
 func (s *SecurityGuard) SetMode(m OperatingMode) {
+	s.modeMu.Lock()
 	s.mode = m
+	s.modeMu.Unlock()
 }
 
 func (s *SecurityGuard) CycleMode() OperatingMode {
+	s.modeMu.Lock()
+	defer s.modeMu.Unlock()
 	s.mode = (s.mode + 1) % 4
 	return s.mode
 }
@@ -333,10 +341,11 @@ func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
 }
 
 func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, detail string) (bool, string) {
+	mode := s.GetMode()
 	truncatedDetail := TruncateString(detail, 140)
-	terminal := toolName == "run_terminal_command" || toolName == "shell_exec"
+	terminal := toolName == "run_terminal_command" || toolName == "shell_exec" || toolName == "shell_job_start"
 	readOnlyCommand := terminal && IsSafeReadCommand(detail)
-	if s.mode == ModePlan && ((isDangerous && !terminal) || isPlanModeMutation(toolName) || (terminal && !readOnlyCommand)) {
+	if mode == ModePlan && ((isDangerous && !terminal) || isPlanModeMutation(toolName) || (terminal && !readOnlyCommand)) {
 		return false, "Blocked in Read-Only (PLAN) mode."
 	}
 
@@ -348,8 +357,8 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 			needsPrompt = true
 		}
 	}
-	if !needsPrompt && readOnlyCommand && (s.mode == ModeAuto || s.mode == ModeAcceptEdits || s.mode == ModePlan) {
-		fmt.Printf("\033[33m%s Auto-authorizing read-only command [%s]\033[0m\n", s.mode.Emoji(), truncatedDetail)
+	if !needsPrompt && readOnlyCommand && (mode == ModeAuto || mode == ModeAcceptEdits || mode == ModePlan) {
+		fmt.Printf("\033[33m%s Auto-authorizing read-only command [%s]\033[0m\n", mode.Emoji(), truncatedDetail)
 		return true, ""
 	}
 
@@ -361,12 +370,12 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 		allowed = allowed || s.sessionAllowed[toolName] || s.projectAllowed[toolName]
 	}
 	if allowed {
-		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (explicitly allowed)\033[0m\n", s.mode.Emoji(), toolName, truncatedDetail)
+		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (explicitly allowed)\033[0m\n", mode.Emoji(), toolName, truncatedDetail)
 		return true, ""
 	}
 
 	// 4. Mode-based prompt routing
-	switch s.mode {
+	switch mode {
 	case ModeAuto:
 		if isDangerous || terminal {
 			needsPrompt = true
@@ -389,7 +398,7 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	}
 	if s.approval != nil {
 		return s.applyApprovalDecision(s.approval(ApprovalRequest{
-			ToolName: toolName, Detail: detail, SafeguardReason: safeguardReason, Mode: s.mode,
+			ToolName: toolName, Detail: detail, SafeguardReason: safeguardReason, Mode: mode,
 		}), cacheKey)
 	}
 	if s.nonInteractive {
@@ -400,7 +409,7 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	drainStdin()
 
 	// 5. Interactive 4-Option Prompt with Safeguard Notice
-	fmt.Printf("\n\033[31m⚠️  PERMISSION REQUESTED [%s]\033[0m\n", s.mode.String())
+	fmt.Printf("\n\033[31m⚠️  PERMISSION REQUESTED [%s]\033[0m\n", mode.String())
 	fmt.Printf("   Tool:   \033[1m%s\033[0m\n", toolName)
 	if detail != "" {
 		fmt.Printf("   Detail: \033[36m%s\033[0m\n", truncatedDetail)
@@ -443,7 +452,7 @@ func isPlanModeMutation(toolName string) bool {
 
 func isEditTool(toolName string) bool {
 	switch toolName {
-	case "write_file", "code_editor", "batch_write_files", "modify_file_regex":
+	case "write_file", "code_editor", "batch_write_files", "modify_file_regex", "apply_patch":
 		return true
 	default:
 		return false
