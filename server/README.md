@@ -31,6 +31,12 @@ model-specific:
   during prefill or between yielded tokens can affect native throughput timing.
 - The configured `MLX_PREFIX_CACHE_BYTES` budget is divided between cache
   stores (one third each for exact prefixes, Mellum snapshots, and VLM APC).
+  In the 2026-10-22 Mellum benchmark, a reusable 2560-token stable prefill
+  snapshot occupied 102,737,920 bytes; the default 256 MiB total budget gives
+  each store 89,478,485 bytes and cannot retain that snapshot. For workloads
+  with similarly long Mellum prefixes, `MLX_PREFIX_CACHE_BYTES=805306368`
+  provides 256 MiB per store. This is a measured example, not a guarantee for
+  every prompt or cache layout; the configured byte budget remains the bound.
   A model warmup loads model weights; it does not by itself establish a
   reusable prompt prefix.
 
