@@ -3,6 +3,7 @@ package events
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"time"
 )
@@ -29,6 +30,7 @@ type Event struct {
 type Emitter struct {
 	Format    string // "text", "json", "stream-json"
 	SessionID string
+	Writer    io.Writer
 }
 
 func (e *Emitter) Emit(evtType EventType, data any) {
@@ -42,5 +44,9 @@ func (e *Emitter) Emit(evtType EventType, data any) {
 		Data:      data,
 	}
 	bytes, _ := json.Marshal(evt)
-	fmt.Fprintln(os.Stdout, string(bytes))
+	writer := e.Writer
+	if writer == nil {
+		writer = os.Stdout
+	}
+	fmt.Fprintln(writer, string(bytes))
 }

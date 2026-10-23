@@ -26,6 +26,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "exec" {
+		os.Exit(runHeadlessExec(os.Args[2:]))
+	}
 	// 1. Declare standard CLI flags
 	enableRouter := flag.Bool("enable-router", false, "Enable dynamic LLM router classification (default: false)")
 	timeoutSec := flag.Int("timeout", 360, "Timeout in seconds for API communications")

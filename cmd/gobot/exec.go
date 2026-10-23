@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"gobot/pkg/agent"
@@ -21,7 +26,7 @@ import (
 	"gobot/pkg/types"
 )
 
-func runHeadlessExec(args []string) {
+func runHeadlessExec(args []string) int {
 	execFlags := flag.NewFlagSet("exec", flag.ExitOnError)
 	promptFlag := execFlags.String("prompt", "", "Prompt instruction for headless execution")
 	fileFlag := execFlags.String("file", "", "Path to task specification file")
@@ -32,37 +37,50 @@ func runHeadlessExec(args []string) {
 	_ = execFlags.Parse(args)
 
 	sessionID := newHeadlessSessionID()
+	stdout := os.Stdout
 	emitter := &events.Emitter{
 		Format:    *outputFormat,
 		SessionID: sessionID,
+		Writer:    stdout,
+	}
+	if *outputFormat != "text" && *outputFormat != "json" && *outputFormat != "stream-json" {
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("unsupported output format %q", *outputFormat))
+		return 1
+	}
+	redirectStdout := *outputFormat == "json" || *outputFormat == "stream-json"
+	if redirectStdout {
+		os.Stdout = os.Stderr
+		defer func() { os.Stdout = stdout }()
 	}
 
-	emitter.Emit(events.EventSessionStart, map[string]string{
-		"mode":   *modeFlag,
-		"output": *outputFormat,
-	})
+	if *outputFormat == "stream-json" {
+		emitter.Emit(events.EventSessionStart, map[string]string{
+			"mode":   *modeFlag,
+			"output": *outputFormat,
+		})
+	}
 
 	// 1. Validate Input Source
 	var taskPrompt string
 	if *fileFlag != "" {
 		data, err := os.ReadFile(filepath.Clean(*fileFlag))
 		if err != nil {
-			emitter.Emit(events.EventError, fmt.Sprintf("Failed reading task file '%s': %v", *fileFlag, err))
-			os.Exit(1)
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed reading task file %q: %w", *fileFlag, err))
+			return 1
 		}
 		taskPrompt = string(data)
 	} else if *promptFlag != "" {
 		taskPrompt = *promptFlag
 	} else {
-		emitter.Emit(events.EventError, "Either --prompt or --file must be provided for headless execution.")
-		os.Exit(1)
+		emitHeadlessError(emitter, stdout, *outputFormat, errors.New("either --prompt or --file must be provided for headless execution"))
+		return 1
 	}
 
 	// 3. System Initialization
 	modelsCfg, err := config.LoadModelsConfig()
 	if err != nil {
-		emitter.Emit(events.EventError, fmt.Sprintf("Failed loading models config: %v", err))
-		os.Exit(1)
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed loading models config: %w", err))
+		return 1
 	}
 
 	client := agent.NewConfiguredHTTPClient(*timeoutSec)
@@ -71,18 +89,28 @@ func runHeadlessExec(args []string) {
 	targetModel := modelsCfg.DefaultLocalModel
 	maxCtx := agent.GetModelContextLength(client, agent.GetBaseURL(), targetModel)
 
-	loopCtx, err := newHeadlessLoopContext(sessionID, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, *modeFlag)
+	loopCtx, shellJobs, err := newHeadlessLoopContext(sessionID, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, *modeFlag)
 	if err != nil {
-		emitter.Emit(events.EventError, fmt.Sprintf("Failed initializing headless session: %v", err))
-		os.Exit(1)
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed initializing headless session: %w", err))
+		return 1
 	}
+	defer func() { _ = shellJobs.Close() }()
 	security := loopCtx.Security
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutSec)*time.Second)
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, cancel := context.WithTimeout(signalCtx, time.Duration(*timeoutSec)*time.Second)
 	defer cancel()
 
 	// 4. Run Execution Loop
 	var execErr error
+	if *outputFormat == "text" {
+		loopCtx.OnDelta = func(delta types.StreamDelta) { _, _ = fmt.Fprint(stdout, delta.Content) }
+	} else if *outputFormat == "stream-json" {
+		loopCtx.OnDelta = func(delta types.StreamDelta) {
+			emitter.Emit(events.EventLLMChunk, map[string]string{"content": delta.Content, "reasoning": delta.Reasoning})
+		}
+	}
 	if security.GetMode() == agent.ModePlan {
 		planner := agent.NewPlanExecuteLoop(10)
 		execErr = planner.Run(ctx, loopCtx)
@@ -90,24 +118,69 @@ func runHeadlessExec(args []string) {
 		loop := agent.NewHierarchicalLoop(10, 6)
 		execErr = loop.Run(ctx, loopCtx)
 	}
+	if *outputFormat == "text" && loopCtx.OnDelta != nil {
+		fmt.Fprintln(stdout)
+	}
 
 	// 5. Exit Code Mapping
 	if execErr != nil {
-		emitter.Emit(events.EventError, map[string]string{
-			"error": execErr.Error(),
-		})
+		emitHeadlessError(emitter, stdout, *outputFormat, execErr)
 
 		// Return Exit Code 2 for security permission denials, Exit Code 1 for standard runtime failures
 		if execErr.Error() == "User disallowed execution." {
-			os.Exit(2)
+			return 2
 		}
-		os.Exit(1)
+		return 1
 	}
 
-	emitter.Emit(events.EventTurnComplete, map[string]string{
-		"status": "success",
-	})
-	os.Exit(0)
+	if *outputFormat == "stream-json" {
+		emitter.Emit(events.EventTurnComplete, map[string]string{"status": "success"})
+	} else if *outputFormat == "json" {
+		_ = json.NewEncoder(stdout).Encode(headlessResult{SessionID: sessionID, Status: "success", Message: latestAssistantMessage(loopCtx.Messages)})
+	}
+	return 0
+}
+
+type headlessResult struct {
+	SessionID string                 `json:"session_id"`
+	Status    agent.TaskStatus       `json:"status"`
+	Message   string                 `json:"message,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	Question  *agent.QuestionRequest `json:"question,omitempty"`
+	Evidence  string                 `json:"evidence,omitempty"`
+}
+
+func latestAssistantMessage(messages *[]types.Message) string {
+	if messages == nil {
+		return ""
+	}
+	for i := len(*messages) - 1; i >= 0; i-- {
+		if (*messages)[i].Role == "assistant" && (*messages)[i].Content != "" {
+			return (*messages)[i].Content
+		}
+	}
+	return ""
+}
+
+func emitHeadlessError(emitter *events.Emitter, output io.Writer, format string, err error) {
+	result := headlessResult{Status: agent.TaskFailed, Error: err.Error()}
+	if emitter != nil {
+		result.SessionID = emitter.SessionID
+	}
+	var outcome *agent.LoopOutcomeError
+	if errors.As(err, &outcome) {
+		result.Status = outcome.State
+		result.Question = outcome.Question
+		result.Evidence = outcome.Evidence
+	}
+	switch format {
+	case "stream-json":
+		emitter.Emit(events.EventError, result)
+	case "json":
+		_ = json.NewEncoder(output).Encode(result)
+	default:
+		fmt.Fprintln(os.Stderr, err)
+	}
 }
 
 func newHeadlessSessionID() string {
@@ -122,7 +195,7 @@ func newHeadlessLoopContext(
 	llmClient types.LLMClient,
 	emitter *events.Emitter,
 	mode string,
-) (*agent.LoopContext, error) {
+) (*agent.LoopContext, *tools.ShellJobTools, error) {
 	security := agent.NewSecurityGuard()
 	security.SetNonInteractive(true)
 	switch mode {
@@ -146,18 +219,30 @@ func newHeadlessLoopContext(
 
 	sessionDir := filepath.Join(".gobot", "sessions", sessionID)
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
-		return nil, fmt.Errorf("create session directory: %w", err)
+		return nil, nil, fmt.Errorf("create session directory: %w", err)
 	}
+	workspaceRoot, err := os.Getwd()
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve workspace root: %w", err)
+	}
+	registry.Register(&tools.ApplyPatchTool{WorkspaceRoot: workspaceRoot})
+	shellJobs, err := tools.NewShellJobTools(sessionDir, workspaceRoot)
+	if err != nil {
+		return nil, nil, fmt.Errorf("initialize session shell jobs: %w", err)
+	}
+	registry.RegisterMulti(shellJobs)
 	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
 	sessionPromptPath, err := promptManager.CreateSessionPrompt(sessionDir)
 	if err != nil {
-		return nil, fmt.Errorf("initialize session prompt: %w", err)
+		_ = shellJobs.Close()
+		return nil, nil, fmt.Errorf("initialize session prompt: %w", err)
 	}
 	dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
 	if err != nil {
 		dynamicSystemPrompt, err = promptManager.LoadCommonPrompt()
 		if err != nil {
-			return nil, fmt.Errorf("load common prompt: %w", err)
+			_ = shellJobs.Close()
+			return nil, nil, fmt.Errorf("load common prompt: %w", err)
 		}
 	}
 	skillsLoader := skills.NewLoader()
@@ -168,7 +253,7 @@ func newHeadlessLoopContext(
 		userTurnContent += "\n\n--- DYNAMIC CONTEXT (TAIL) ---\n[RELEVANT MEMORY CONTEXT]:\n" + memoryContext
 	}
 	messages := []types.Message{{Role: "system", Content: fullSystemContent}, {Role: "user", Content: userTurnContent}}
-	return &agent.LoopContext{
+	loopCtx := &agent.LoopContext{
 		HTTPClient:       client,
 		LLMClient:        llmClient,
 		ModelID:          &targetModel,
@@ -182,5 +267,21 @@ func newHeadlessLoopContext(
 		SessionDir:       sessionDir,
 		SessionID:        sessionID,
 		Emitter:          emitter,
-	}, nil
+	}
+	if emitter != nil {
+		loopCtx.OnDelta = func(delta types.StreamDelta) {
+			emitter.Emit(events.EventLLMChunk, delta)
+		}
+	}
+	loopCtx.ContextState, err = agent.NewSessionContextState(workspaceRoot, sessionDir, maxCtx)
+	if err != nil {
+		_ = shellJobs.Close()
+		return nil, nil, fmt.Errorf("load session context: %w", err)
+	}
+	loopCtx.Metrics = &agent.SessionMetrics{}
+	if err := agent.ConfigureSessionRuntime(loopCtx, workspaceRoot); err != nil {
+		_ = shellJobs.Close()
+		return nil, nil, fmt.Errorf("configure headless session runtime: %w", err)
+	}
+	return loopCtx, shellJobs, nil
 }
