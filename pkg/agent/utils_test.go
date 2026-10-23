@@ -2,12 +2,15 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	gobotContext "gobot/pkg/context"
+	"gobot/pkg/prompts"
 	"gobot/pkg/types"
 )
 
@@ -227,10 +230,84 @@ func TestTrimOldToolResults(t *testing.T) {
 
 	trimmed := TrimOldToolResults(messages, 1)
 
-	if !strings.Contains(trimmed[1].Content, "superseded") {
-		t.Errorf("failed to truncate old tool output: %s", trimmed[1].Content)
+	if trimmed[1].Content != messages[1].Content || trimmed[3].Content != messages[3].Content {
+		t.Fatal("compatibility helper must not destructively mask tool output")
 	}
-	if trimmed[3].Content != strings.Repeat("B", 1000) {
-		t.Errorf("incorrectly truncated recent tool output")
+}
+
+func TestArchiveSessionHistoryIsAtomicAndPreservesFullMessages(t *testing.T) {
+	dir := t.TempDir()
+	messages := []types.Message{
+		{Role: "assistant", ToolCalls: []types.ToolCall{{ID: "call-1", Type: "function", Function: types.ToolCallFunction{Name: "read", Arguments: `{"path":"x"}`}}}},
+		{Role: "tool", ToolCallID: "call-1", Content: strings.Repeat("full output ", 4000)},
+	}
+	if err := ArchiveSessionHistory(dir, messages); err != nil {
+		t.Fatal(err)
+	}
+	archives, err := filepath.Glob(filepath.Join(dir, "history-archive-*.json"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("expected one immutable archive, got %v (err=%v)", archives, err)
+	}
+	data, err := os.ReadFile(archives[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored []types.Message
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored[1].Content != messages[1].Content || restored[0].ToolCalls[0].ID != "call-1" || restored[1].ToolCallID != "call-1" {
+		t.Fatal("archive changed or dropped tool history")
+	}
+	if err := SaveSessionHistory(dir, messages); err != nil {
+		t.Fatalf("atomic current history save failed: %v", err)
+	}
+}
+
+func TestPruneContextArchivesBeforeSummarizingAndRetainsHistoryOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	promptManager := prompts.NewManager(filepath.Join(dir, "prompts"))
+	if err := promptManager.EnsureDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	model := "model"
+	messages := []types.Message{{Role: "system", Content: "system"}, {Role: "user", Content: strings.Repeat("goal ", 9000)}}
+	original := append([]types.Message(nil), messages...)
+	client := &scriptedLLM{errors: []error{fmt.Errorf("summary unavailable")}}
+	manager := gobotContext.NewContextManager(20, 8192, nil, "", promptManager)
+	lctx := &LoopContext{Messages: &messages, ModelID: &model, MaxContextLength: 8192, CtxManager: manager, LLMClient: client, SessionDir: filepath.Join(dir, "session")}
+	err := PruneContextIfNecessary(context.Background(), lctx)
+	if err == nil || !strings.Contains(err.Error(), "original history retained") {
+		t.Fatalf("expected a reported summary error, got %v", err)
+	}
+	if len(messages) != len(original) || messages[1].Content != original[1].Content {
+		t.Fatal("failed summary mutated active history")
+	}
+	archives, err := filepath.Glob(filepath.Join(lctx.SessionDir, "history-archive-*.json"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("pre-compaction history was not archived: %v (err=%v)", archives, err)
+	}
+}
+
+func TestPruneContextReportsArchiveFailureWithoutChangingHistory(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	promptManager := prompts.NewManager(filepath.Join(dir, "prompts"))
+	if err := promptManager.EnsureDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	model := "model"
+	messages := []types.Message{{Role: "system", Content: "s"}, {Role: "user", Content: strings.Repeat("goal ", 9000)}}
+	original := messages[1].Content
+	lctx := &LoopContext{Messages: &messages, ModelID: &model, MaxContextLength: 8192, CtxManager: gobotContext.NewContextManager(20, 8192, nil, "", promptManager), LLMClient: &scriptedLLM{}, SessionDir: filepath.Join(blocker, "session")}
+	err := PruneContextIfNecessary(context.Background(), lctx)
+	if err == nil || !strings.Contains(err.Error(), "archive history") {
+		t.Fatalf("expected reported archive error, got %v", err)
+	}
+	if messages[1].Content != original {
+		t.Fatal("archive failure changed active history")
 	}
 }

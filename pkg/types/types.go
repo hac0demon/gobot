@@ -102,9 +102,9 @@ type LLMClient interface {
 func EstimateMessageTokens(messages []Message, tools interface{}) int {
 	totalChars := 0
 	for _, msg := range messages {
-		totalChars += len(msg.Content) + len(msg.Role) + len(msg.Name)
+		totalChars += len(msg.Content) + len(msg.ReasoningContent) + len(msg.Role) + len(msg.Name) + len(msg.ToolCallID)
 		for _, tc := range msg.ToolCalls {
-			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
+			totalChars += len(tc.ID) + len(tc.Type) + len(tc.Function.Name) + len(tc.Function.Arguments)
 		}
 	}
 
@@ -123,9 +123,6 @@ func CalculateDynamicMaxTokens(messages []Message, tools interface{}, maxContext
 		maxContext = 32768
 	}
 
-	// 1. Enforce 65% maximum input context ceiling (reserves 35% for thinking & output)
-	maxInputCeiling := int(float64(maxContext) * 0.65)
-
 	// Set sensible default if no desired tokens are provided
 	if desiredOutputTokens <= 0 {
 		desiredOutputTokens = 4096
@@ -133,16 +130,13 @@ func CalculateDynamicMaxTokens(messages []Message, tools interface{}, maxContext
 
 	promptTokens := EstimateMessageTokens(messages, tools)
 
-	// Check if input prompt breaches 65% hard ceiling
-	if promptTokens > maxInputCeiling {
-		return 0, fmt.Errorf("input context (%d tokens) exceeds the 65%% input limit (%d tokens of %d total window)",
-			promptTokens, maxInputCeiling, maxContext)
-	}
-
 	availableOutputSpace := maxContext - promptTokens
+	if availableOutputSpace <= 0 {
+		return 0, fmt.Errorf("input context (%d tokens) leaves no room in the %d token window", promptTokens, maxContext)
+	}
 	safeguardedMaxTokens := desiredOutputTokens
 
-	// Clamp to available space if desired output exceeds remaining context
+	// Reserve actual prompt space, including tools and reasoning, before clamping output.
 	if availableOutputSpace < safeguardedMaxTokens {
 		safeguardedMaxTokens = availableOutputSpace
 	}

@@ -42,11 +42,11 @@ func (cm *ContextManager) SetMaxTokens(maxTokens int) {
 }
 
 func (cm *ContextManager) EstimateTokens(messages []GenericMessage) int {
-	totalChars := 0
+	converted := make([]types.Message, 0, len(messages))
 	for _, m := range messages {
-		totalChars += len(m.Content) + len(m.Role) + len(m.Name)
+		converted = append(converted, types.Message{Role: m.Role, Content: m.Content, Name: m.Name, ToolCallID: m.ToolCallID})
 	}
-	return totalChars / 4
+	return types.EstimateMessageTokens(converted, nil)
 }
 
 func (cm *ContextManager) ShouldTrim(messages []GenericMessage) bool {
@@ -63,10 +63,13 @@ func (cm *ContextManager) Summarize(
 	ctx context.Context,
 	client types.LLMClient,
 	modelID string,
+	maxContextLength int,
 	messages []types.Message,
+	tools interface{},
+	futureOutputReserve int,
 ) ([]types.Message, error) {
 	if cm.summarizer == nil {
 		return nil, fmt.Errorf("summarizer is not configured in ContextManager")
 	}
-	return cm.summarizer.GenerateProtocol(ctx, client, modelID, cm.maxTokens, messages)
+	return cm.summarizer.GenerateProtocol(ctx, client, modelID, maxContextLength, messages, tools, futureOutputReserve)
 }

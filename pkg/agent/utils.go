@@ -1,10 +1,10 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gobot/pkg/config"
 	"gobot/pkg/types"
@@ -394,71 +394,93 @@ func RepairToolCallArguments(raw string) string {
 	return raw
 }
 
-// DeduplicateContextAttachments prevents context bloat by ensuring auto-attached files
-// are only kept the FIRST time they appear in the conversation history.
-func DeduplicateContextAttachments(messages *[]types.Message) {
-	seen := make(map[string]bool)
-	headerRe := regexp.MustCompile(`\[ATTACHED (?:FILE CONTEXT|PACKAGE FILES): (.*?)\]:`)
-
-	for i := range *messages {
-		if (*messages)[i].Role == "user" || (*messages)[i].Role == "system" {
-			content := (*messages)[i].Content
-			matches := headerRe.FindAllStringSubmatchIndex(content, -1)
-			if len(matches) == 0 {
-				continue
-			}
-
-			var result strings.Builder
-			lastIndex := 0
-
-			for j, match := range matches {
-				// match[0]:match[1] is the full header: "[ATTACHED FILE CONTEXT: path]:"
-				// match[2]:match[3] is the captured path
-				path := content[match[2]:match[3]]
-
-				// Find where this block ends (start of the NEXT match, or end of string)
-				endOfBlock := len(content)
-				if j+1 < len(matches) {
-					endOfBlock = matches[j+1][0]
-				}
-
-				// Write any standard text that appeared before this header
-				result.WriteString(content[lastIndex:match[0]])
-
-				if seen[path] {
-					// Duplicate found: Write the header, substitute the payload, and skip the original block
-					result.WriteString(content[match[0]:match[1]])
-					result.WriteString("\n(Content omitted - already present in earlier context)\n\n")
-				} else {
-					// First time seeing this file: Mark as seen and write the header + full content
-					seen[path] = true
-					result.WriteString(content[match[0]:endOfBlock])
-				}
-
-				lastIndex = endOfBlock
-			}
-
-			// Write any remaining text after the last block
-			result.WriteString(content[lastIndex:])
-			(*messages)[i].Content = result.String()
-		}
-	}
-}
-
-func SaveSessionHistory(sessionDir string, messages []types.Message) {
+func SaveSessionHistory(sessionDir string, messages []types.Message) error {
 	if sessionDir == "" {
-		return
+		return nil
 	}
-
-	_ = os.MkdirAll(sessionDir, 0755)
-	historyPath := filepath.Join(sessionDir, "history.json")
-
+	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+		return fmt.Errorf("create session directory: %w", err)
+	}
 	data, err := json.MarshalIndent(messages, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("encode session history: %w", err)
 	}
+	return atomicWriteSessionFile(sessionDir, "history.json", ".history-current-*.tmp", data)
+}
 
-	_ = os.WriteFile(historyPath, data, 0644)
+// ArchiveSessionHistory saves an immutable, complete pre-compaction snapshot.
+func ArchiveSessionHistory(sessionDir string, messages []types.Message) error {
+	if strings.TrimSpace(sessionDir) == "" {
+		return errors.New("session directory is empty")
+	}
+	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+		return fmt.Errorf("create session directory: %w", err)
+	}
+	data, err := json.MarshalIndent(messages, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode session history: %w", err)
+	}
+	tmp, err := os.CreateTemp(sessionDir, ".history-archive-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create history archive: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := writeSyncedFile(tmp, data, 0600); err != nil {
+		return fmt.Errorf("write history archive: %w", err)
+	}
+	archiveName := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(tmpPath), ".tmp"), ".") + ".json"
+	if err := os.Rename(tmpPath, filepath.Join(sessionDir, archiveName)); err != nil {
+		return fmt.Errorf("publish history archive: %w", err)
+	}
+	if err := syncDirectory(sessionDir); err != nil {
+		return fmt.Errorf("sync history archive directory: %w", err)
+	}
+	return nil
+}
+
+func atomicWriteSessionFile(dir, name, pattern string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return fmt.Errorf("create temporary history file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := writeSyncedFile(tmp, data, 0644); err != nil {
+		return fmt.Errorf("write temporary history file: %w", err)
+	}
+	if err := os.Rename(tmpPath, filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("replace session history: %w", err)
+	}
+	if err := syncDirectory(dir); err != nil {
+		return fmt.Errorf("sync session directory: %w", err)
+	}
+	return nil
+}
+
+func writeSyncedFile(file *os.File, data []byte, mode os.FileMode) error {
+	if err := file.Chmod(mode); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func syncDirectory(dir string) error {
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return file.Sync()
 }
 
 func GetBaseURL() string {
@@ -706,110 +728,59 @@ func EnrichPromptWithFileContext(ctx context.Context, lctx *LoopContext, input s
 }
 
 func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.Message {
-	trimmed := make([]types.Message, len(messages))
-	copy(trimmed, messages)
-
-	cutoffIdx := len(trimmed) - keepRecentTurns
-	if cutoffIdx < 1 {
-		cutoffIdx = 1
-	}
-
-	for i := 1; i < len(trimmed); i++ {
-		if trimmed[i].Role == "tool" {
-			if i < cutoffIdx && len(trimmed[i].Content) > 300 {
-				trimmed[i].Content = fmt.Sprintf(
-					"[Tool output from earlier turn truncated - Content superseded (%d bytes released)]",
-					len(trimmed[i].Content),
-				)
-			} else if len(trimmed[i].Content) > 25000 {
-				trimmed[i].Content = trimmed[i].Content[:25000] + "\n... [Legacy Tool Output Hard Truncated to Recover Context]"
-			}
-		}
-	}
-
-	return trimmed
+	// Kept as a compatibility helper. Tool outputs are immutable in conversation
+	// history; compaction archives the full history before applying a bounded view.
+	return append([]types.Message(nil), messages...)
 }
 
-func PruneContextIfNecessary(lctx *LoopContext) {
-	if lctx == nil || lctx.Messages == nil || len(*lctx.Messages) < 8 || lctx.CtxManager == nil {
-		return
+func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
+	if lctx == nil || lctx.Messages == nil || lctx.ModelID == nil {
+		return nil
 	}
-
-	*lctx.Messages = TrimOldToolResults(*lctx.Messages, 6)
-
-	totalTokens := EstimateMessageTokens(*lctx.Messages, nil)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	maxWindow := lctx.MaxContextLength
-	threshold := int(float64(maxWindow) * 0.65)
-
-	if totalTokens < threshold {
-		return
+	if maxWindow <= 0 {
+		maxWindow = 32768
 	}
-
-	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d/%d tokens (65%% threshold). Summarizing history via SESSION_PROTOCOL...\033[0m\n", totalTokens, maxWindow)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
-	defer cancel()
-
-	compressedMessages, err := lctx.CtxManager.Summarize(
-		ctx,
-		lctx.LLMClient,
-		*lctx.ModelID,
-		*lctx.Messages,
-	)
-
+	var toolsDef interface{}
+	if lctx.Registry != nil {
+		toolsDef = lctx.Registry.GetDefinitions()
+	}
+	outputReserve := min(4096, maxWindow/3)
+	if outputReserve < 1 {
+		outputReserve = 1
+	}
+	totalTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	if totalTokens+outputReserve <= maxWindow {
+		return nil
+	}
+	if lctx.CtxManager == nil {
+		return fmt.Errorf("context requires compaction (%d prompt + %d output tokens exceeds %d), but no context manager is configured", totalTokens, outputReserve, maxWindow)
+	}
+	if strings.TrimSpace(lctx.SessionDir) == "" {
+		return fmt.Errorf("context requires compaction but session history cannot be archived because the session directory is empty")
+	}
+	if err := ArchiveSessionHistory(lctx.SessionDir, *lctx.Messages); err != nil {
+		return fmt.Errorf("archive history before context compaction: %w", err)
+	}
+	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d prompt + %d output tokens exceeds %d; summarizing archived history.\033[0m\n", totalTokens, outputReserve, maxWindow)
+	compressedMessages, err := lctx.CtxManager.Summarize(ctx, lctx.LLMClient, *lctx.ModelID, maxWindow, *lctx.Messages, toolsDef, outputReserve)
 	if err != nil {
-		fmt.Printf("\033[31m⚠️ LLM Context Summarization failed (%v). Falling back to emergency truncation.\033[0m\n", err)
-		fallbackTruncateMessages(lctx)
-		return
+		return fmt.Errorf("context summarization failed; original history retained: %w", err)
 	}
-
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if used := EstimateMessageTokens(compressedMessages, toolsDef) + outputReserve; used > maxWindow {
+		return fmt.Errorf("context summarization produced %d tokens including tools and output reserve, exceeding window %d; original history retained", used, maxWindow)
+	}
 	*lctx.Messages = compressedMessages
 	lctx.CompactionCount++
-
-	newTokens := EstimateMessageTokens(*lctx.Messages, nil)
-	fmt.Printf("\033[32m✔ Context successfully compressed to %d tokens using SESSION_PROTOCOL\033[0m\n", newTokens)
-
-	if lctx.CompactionCount >= 2 || newTokens > int(float64(maxWindow)*0.60) {
-		promptProactiveHandoff(ctx, lctx, newTokens, maxWindow)
-	}
-}
-
-func fallbackTruncateMessages(lctx *LoopContext) {
-	if len(*lctx.Messages) <= 2 {
-		return
-	}
-	systemMsg := (*lctx.Messages)[0]
-
-	recent := (*lctx.Messages)[len(*lctx.Messages)-2:]
-	*lctx.Messages = append([]types.Message{systemMsg}, recent...)
-
-	for i := 1; i < len(*lctx.Messages); i++ {
-		if len((*lctx.Messages)[i].Content) > 30000 {
-			(*lctx.Messages)[i].Content = (*lctx.Messages)[i].Content[:30000] + "\n... [EMERGENCY TRUNCATION TO RECOVER CONTEXT]"
-		}
-	}
-}
-
-func promptProactiveHandoff(ctx context.Context, lctx *LoopContext, currentTokens, maxWindow int) {
-	drainStdin()
-
-	fmt.Printf("\n\033[33m💡 [CONTEXT PRESSURE WARNING]: History has been compressed %d times (%d/%d tokens).\033[0m\n",
-		lctx.CompactionCount, currentTokens, maxWindow)
-	fmt.Println("   To prevent quality degradation, it is recommended to create a handoff document and start a fresh session.")
-	fmt.Print("\033[1;33mWould you like to generate a handoff document now? [y/N]: \033[0m")
-
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(strings.ToLower(input))
-
-	if input == "y" || input == "yes" {
-		docPath, err := GenerateHandoffDocument(ctx, lctx, "")
-		if err == nil {
-			fmt.Printf("\033[32m✔ Handoff document generated at '%s'. Resume in a new session with '--resume'.\033[0m\n\n", docPath)
-		} else {
-			fmt.Printf("\033[31m❌ Failed generating handoff document: %v\033[0m\n\n", err)
-		}
-	}
+	newTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	fmt.Printf("\033[32m✔ Context compressed to %d prompt tokens (output reserve %d)\033[0m\n", newTokens, outputReserve)
+	return nil
 }
 
 func EstimateMessageTokens(messages []types.Message, tools interface{}) int {

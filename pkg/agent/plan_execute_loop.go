@@ -38,6 +38,9 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			(*lctx.Messages)[lastIdx].Content = EnrichPromptWithFileContext(ctx, lctx, (*lctx.Messages)[lastIdx].Content)
 		}
 	}
+	if err := PruneContextIfNecessary(ctx, lctx); err != nil {
+		return err
+	}
 
 	// 1. Attempt plan generation on the current active model.
 	plan, err := p.generatePlan(ctx, lctx)
@@ -59,7 +62,9 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 	}
 
-	p.persist(lctx)
+	if err := p.persist(lctx); err != nil {
+		return fmt.Errorf("persist generated plan: %w", err)
+	}
 
 	fmt.Printf("\n\033[35m📋 Initial Plan Generated (%d steps):\033[0m\n", len(plan.Steps))
 	for i, step := range plan.Steps {
@@ -87,7 +92,9 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			fmt.Printf("\033[31m❌ Error executing step %d: %v\033[0m\n", i+1, err)
 		}
 
-		p.persist(lctx)
+		if persistErr := p.persist(lctx); persistErr != nil {
+			return fmt.Errorf("persist executed step: %w", persistErr)
+		}
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -123,10 +130,14 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		replansAtIndex++
 		totalReplans++
 		fmt.Printf("\033[32m🔄 Plan updated; executing revised step: %s\033[0m\n", plan.Steps[i])
-		p.persist(lctx)
+		if err := p.persist(lctx); err != nil {
+			return fmt.Errorf("persist replanned history: %w", err)
+		}
 	}
 
-	p.persist(lctx)
+	if err := p.persist(lctx); err != nil {
+		return fmt.Errorf("persist completed history: %w", err)
+	}
 	fmt.Println("\033[32m✔ Plan-and-Execute task sequence completed!\033[0m")
 	return nil
 }
@@ -224,6 +235,9 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 	*lctx.Messages = append(*lctx.Messages, types.Message{Role: "user", Content: stepDirective})
 	failedCalls := make(map[string]string)
 	for round := 0; round < maxPlanStepToolRounds; round++ {
+		if err := PruneContextIfNecessary(ctx, lctx); err != nil {
+			return false, err
+		}
 		var toolsDef interface{}
 		if lctx.Registry != nil {
 			toolsDef = lctx.Registry.GetDefinitions()
@@ -282,7 +296,6 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 				failedCalls[toolCall.Function.Name] = outcome.Text
 			}
 			*lctx.Messages = append(*lctx.Messages, types.Message{Role: "tool", Name: toolCall.Function.Name, ToolCallID: toolCall.ID, Content: outcome.Text})
-			p.persist(lctx)
 			if outcome.Status == ToolStatusCanceled {
 				for _, skipped := range assistantMsg.ToolCalls[callIndex+1:] {
 					*lctx.Messages = append(*lctx.Messages, types.Message{
@@ -290,7 +303,9 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 						Content: "[TOOL NOT EXECUTED]: A preceding tool call was canceled.",
 					})
 				}
-				p.persist(lctx)
+				if err := p.persist(lctx); err != nil {
+					return false, fmt.Errorf("persist canceled tool results: %w", err)
+				}
 				if outcome.Err != nil {
 					return false, outcome.Err
 				}
@@ -299,6 +314,9 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 				}
 				return false, fmt.Errorf("tool %q was canceled", toolCall.Function.Name)
 			}
+		}
+		if err := p.persist(lctx); err != nil {
+			return false, fmt.Errorf("persist tool batch: %w", err)
 		}
 	}
 	if len(failedCalls) > 0 {
@@ -361,8 +379,9 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
 	return result.Steps, nil
 }
 
-func (p *PlanExecuteLoop) persist(lctx *LoopContext) {
+func (p *PlanExecuteLoop) persist(lctx *LoopContext) error {
 	if lctx.SessionDir != "" {
-		SaveSessionHistory(lctx.SessionDir, *lctx.Messages)
+		return SaveSessionHistory(lctx.SessionDir, *lctx.Messages)
 	}
+	return nil
 }

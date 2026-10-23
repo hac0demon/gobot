@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -13,6 +14,26 @@ func TestEstimateMessageTokens(t *testing.T) {
 	tokens := EstimateMessageTokens(messages, nil)
 	if tokens <= 0 {
 		t.Fatalf("expected positive token count, got %d", tokens)
+	}
+}
+
+func TestEstimateMessageTokensIncludesReasoningAndToolArguments(t *testing.T) {
+	base := []Message{{Role: "assistant", Content: "visible"}}
+	withHiddenPayload := []Message{{
+		Role: "assistant", Content: "visible", ReasoningContent: "private reasoning payload",
+		ToolCalls: []ToolCall{{ID: "call-id", Type: "function", Function: ToolCallFunction{Name: "edit", Arguments: `{"code":"long argument"}`}}},
+	}}
+	if got, baseTokens := EstimateMessageTokens(withHiddenPayload, nil), EstimateMessageTokens(base, nil); got <= baseTokens {
+		t.Fatalf("estimator ignored reasoning/tool payloads: base=%d full=%d", baseTokens, got)
+	}
+}
+
+func TestEstimateMessageTokensIncludesToolSchemas(t *testing.T) {
+	messages := []Message{{Role: "user", Content: "hello"}}
+	withoutTools := EstimateMessageTokens(messages, nil)
+	withTools := EstimateMessageTokens(messages, map[string]any{"name": "run", "description": strings.Repeat("schema detail ", 100)})
+	if withTools <= withoutTools {
+		t.Fatalf("estimator ignored tool schemas: without=%d with=%d", withoutTools, withTools)
 	}
 }
 
@@ -52,7 +73,7 @@ func TestCalculateDynamicMaxTokens(t *testing.T) {
 		{
 			name: "Prompt exceeds max context limit",
 			messages: []Message{
-				// 35000 chars = 10000 tokens. Exceeds 65% of 8192 (5324 ceiling).
+				// 35000 chars = 10000 tokens, larger than the whole context window.
 				{Role: "user", Content: string(make([]byte, 35000))},
 			},
 			maxContext:          8192,

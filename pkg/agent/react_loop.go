@@ -80,7 +80,9 @@ func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
 			"status": "success",
 		})
 	}
-	r.persist(lctx)
+	if err := r.persist(lctx); err != nil {
+		return fmt.Errorf("persist session history: %w", err)
+	}
 	fmt.Println()
 
 	return err
@@ -91,8 +93,9 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		return fmt.Errorf("ReAct loop depth limit reached (%d/%d)", depth, r.MaxDepth)
 	}
 
-	DeduplicateContextAttachments(lctx.Messages)
-	PruneContextIfNecessary(lctx)
+	if err := PruneContextIfNecessary(ctx, lctx); err != nil {
+		return err
+	}
 
 	var toolsDef interface{}
 	if lctx.Registry != nil {
@@ -183,7 +186,11 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	}
 
 	*lctx.Messages = append(*lctx.Messages, assistantMsg)
-	r.persist(lctx)
+	if len(assistantMsg.ToolCalls) == 0 {
+		if err := r.persist(lctx); err != nil {
+			return fmt.Errorf("persist assistant response: %w", err)
+		}
+	}
 
 	if len(assistantMsg.ToolCalls) > 0 {
 		sig := ""
@@ -208,7 +215,9 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 					Content:    "[SYSTEM INTERVENTION]: Repeated tool call blocked after three identical consecutive attempts. Change the arguments or approach.",
 				})
 			}
-			r.persist(lctx)
+			if err := r.persist(lctx); err != nil {
+				return fmt.Errorf("persist blocked tool results: %w", err)
+			}
 			return fmt.Errorf("repeated tool call batch blocked after %d attempts", r.repeatCount)
 
 		} else if r.repeatCount == 2 {
@@ -235,7 +244,9 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 						Content: "[TOOL NOT EXECUTED]: A preceding tool call was canceled.",
 					})
 				}
-				r.persist(lctx)
+				if err := r.persist(lctx); err != nil {
+					return fmt.Errorf("persist canceled tool results: %w", err)
+				}
 				if outcome.Err != nil {
 					return outcome.Err
 				}
@@ -261,7 +272,9 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 			}
 		}
 
-		r.persist(lctx)
+		if err := r.persist(lctx); err != nil {
+			return fmt.Errorf("persist tool results: %w", err)
+		}
 
 		return r.step(ctx, lctx, depth+1)
 	}
@@ -298,8 +311,9 @@ func firstFailedTool(failed map[string]string) string {
 	return "unknown tool"
 }
 
-func (r *ReActLoop) persist(lctx *LoopContext) {
+func (r *ReActLoop) persist(lctx *LoopContext) error {
 	if lctx.SessionDir != "" {
-		SaveSessionHistory(lctx.SessionDir, *lctx.Messages)
+		return SaveSessionHistory(lctx.SessionDir, *lctx.Messages)
 	}
+	return nil
 }
