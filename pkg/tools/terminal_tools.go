@@ -67,11 +67,15 @@ func (t *RunTerminalCommandTool) Execute(ctx context.Context, rawArgs json.RawMe
 	if stderr.Len() > 0 {
 		results = append(results, fmt.Sprintf("[stderr]\n%s", strings.TrimSpace(stderr.String())))
 	}
-	if err != nil && len(results) == 0 {
-		return fmt.Sprintf("Command error: %v", err), nil
+	output := strings.Join(results, "\n")
+	if ctxErr := cmdCtx.Err(); ctxErr != nil {
+		return output, fmt.Errorf("command context ended: %w", ctxErr)
+	}
+	if err != nil {
+		return output, fmt.Errorf("command failed: %w", err)
 	}
 	if len(results) == 0 {
 		return "Command executed successfully with no output.", nil
 	}
-	return strings.Join(results, "\n"), nil
+	return output, nil
 }
