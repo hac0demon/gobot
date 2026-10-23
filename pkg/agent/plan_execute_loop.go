@@ -3,10 +3,18 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
+
 	"gobot/pkg/acp"
 	"gobot/pkg/types"
-	"strings"
+)
+
+const (
+	maxPlanStepToolRounds = 6
+	maxReplansPerStep     = 2
+	maxReplansPerRun      = 4
 )
 
 type PlanExecuteLoop struct {
@@ -31,20 +39,22 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 	}
 
-	// 1. Attempt plan generation on current active model (preserves warm KV cache)
+	// 1. Attempt plan generation on the current active model.
 	plan, err := p.generatePlan(ctx, lctx)
 
-	// 2. Escalate to 31B model ONLY if planning failed on default model
-	if err != nil || len(plan.Steps) == 0 {
-		if !lctx.DisableEscalation && lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+	// 2. Escalate only on planner failure, unless the caller disabled escalation.
+	if err != nil || plan == nil || len(plan.Steps) == 0 {
+		if !lctx.DisableEscalation && lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && lctx.ModelID != nil && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
 			fmt.Printf("\033[33m⚡ Initial model planning failed. Escalating to [%s] for plan generation...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
 			SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
 
 			plan, err = p.generatePlan(ctx, lctx)
 		}
 
-		if err != nil || len(plan.Steps) == 0 {
-			fmt.Printf("\033[31m❌ Planning phase failed or returned 0 steps. Falling back to direct ReAct mode.\033[0m\n")
+		if err != nil || plan == nil || len(plan.Steps) == 0 {
+			if err == nil {
+				err = fmt.Errorf("planner returned no steps")
+			}
 			return fmt.Errorf("planning phase failed: %w", err)
 		}
 	}
@@ -58,8 +68,13 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	fmt.Println()
 
 	// 3. Sequential Step Execution
-	for i := 0; i < len(plan.Steps); i++ {
+	replansAtIndex := 0
+	totalReplans := 0
+	for i := 0; i < len(plan.Steps); {
 		if i >= p.MaxDepth {
+			if lctx.DisableEscalation {
+				return fmt.Errorf("plan reached maximum depth %d while escalation is disabled", p.MaxDepth)
+			}
 			fmt.Println("\033[31m⚠️ Maximum plan depth reached. Delegating remaining tasks via ACP...\033[0m")
 			return acp.DelegateTask(ctx, "claude-agent-acp", fmt.Sprintf("%s\n\nRemaining plan steps: %v", plan.Task, plan.Steps[i:]))
 		}
@@ -73,24 +88,42 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		}
 
 		p.persist(lctx)
-
-		// 4. Re-plan on Failure with Lazy Tier Escalation
-		if !stepCompleted {
-			fmt.Printf("\033[33m⚠️ Step %d failed to complete. Triggering re-evaluation...\033[0m\n", i+1)
-
-			// Escalate model tier if default model failed step execution
-			if !lctx.DisableEscalation && lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
-				fmt.Printf("\033[33m⚡ Escalating model to [%s] for dynamic replanning...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
-				SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-
-			newSteps, replanErr := p.replan(ctx, lctx, plan.Task, i, plan.Steps)
-			if replanErr == nil && len(newSteps) > 0 {
-				plan.Steps = append(plan.Steps[:i], newSteps...)
-				fmt.Printf("\033[32m🔄 Plan updated! Remaining steps: %d\033[0m\n", len(plan.Steps)-i)
-				p.persist(lctx)
-			}
+			return err
 		}
+		if stepCompleted {
+			i++
+			replansAtIndex = 0
+			continue
+		}
+		if replansAtIndex >= maxReplansPerStep || totalReplans >= maxReplansPerRun {
+			if err == nil {
+				err = fmt.Errorf("step did not complete")
+			}
+			return fmt.Errorf("step %d failed after %d replans (%d total): %w", i+1, replansAtIndex, totalReplans, err)
+		}
+
+		fmt.Printf("\033[33m⚠️ Step %d failed to complete. Triggering re-evaluation...\033[0m\n", i+1)
+		if !lctx.DisableEscalation && lctx.ModelsConfig != nil && lctx.ModelsConfig.ComplexLocalModel != "" && lctx.ModelID != nil && *lctx.ModelID != lctx.ModelsConfig.ComplexLocalModel {
+			fmt.Printf("\033[33m⚡ Escalating model to [%s] for dynamic replanning...\033[0m\n", lctx.ModelsConfig.ComplexLocalModel)
+			SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
+		}
+
+		newSteps, replanErr := p.replan(ctx, lctx, plan.Task, i, plan.Steps)
+		if replanErr != nil {
+			return fmt.Errorf("replanning failed after step %d: %w", i+1, replanErr)
+		}
+		if len(newSteps) == 0 {
+			return fmt.Errorf("replanning failed after step %d: planner returned no revised steps", i+1)
+		}
+		plan.Steps = append(append([]string(nil), plan.Steps[:i]...), newSteps...)
+		replansAtIndex++
+		totalReplans++
+		fmt.Printf("\033[32m🔄 Plan updated; executing revised step: %s\033[0m\n", plan.Steps[i])
+		p.persist(lctx)
 	}
 
 	p.persist(lctx)
@@ -189,76 +222,89 @@ Return ONLY a valid JSON object matching this schema:
 func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, stepNum, totalSteps int, stepDesc string) (bool, error) {
 	stepDirective := fmt.Sprintf("[ACTIVE PLAN STEP %d/%d]: %s\nExecute only the tools required to complete this step.", stepNum, totalSteps, stepDesc)
 	*lctx.Messages = append(*lctx.Messages, types.Message{Role: "user", Content: stepDirective})
-
-	var toolsDef interface{}
-	if lctx.Registry != nil {
-		toolsDef = lctx.Registry.GetDefinitions()
-	}
-
-	// --- ADAPTER INITIALIZATION ---
-	adapter := GetToolAdapter(*lctx.ModelID)
-	InjectAdapterInstructions(lctx.Messages, adapter)
-	// ------------------------------
-
-	maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
-	if err != nil {
-		return false, fmt.Errorf("context allocation error: %w", err)
-	}
-
-	reqPayload := types.ChatRequest{
-		Model:       *lctx.ModelID,
-		Messages:    adapter.PrepareMessagesForRequest(*lctx.Messages),
-		Tools:       toolsDef,
-		Temperature: 0.1,
-		MaxTokens:   maxTokens,
-	}
-
-	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
-	if err != nil {
-		return false, err
-	}
-	if len(chatResp.Choices) == 0 {
-		return false, fmt.Errorf("failed to decode response")
-	}
-
-	// 1. Calculate prompt context tokens directly using EstimateMessageTokens
-	usedTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
-	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
-
-	assistantMsg := chatResp.Choices[0].Message
-
-	// --- USE THE DYNAMIC ADAPTER TO PARSE TOOLS ---
-	if len(assistantMsg.ToolCalls) == 0 {
-		extractedCalls, cleanedContent := adapter.ParseToolCalls(assistantMsg.Content)
-		if len(extractedCalls) > 0 {
-			assistantMsg.ToolCalls = extractedCalls
-			assistantMsg.Content = cleanedContent
+	failedCalls := make(map[string]string)
+	for round := 0; round < maxPlanStepToolRounds; round++ {
+		var toolsDef interface{}
+		if lctx.Registry != nil {
+			toolsDef = lctx.Registry.GetDefinitions()
 		}
-	}
-	// ----------------------------------------------
-
-	assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
-
-	if assistantMsg.Content != "" {
-		fmt.Printf("\n%s \033[1mGoBot Executor:\033[%s]\033[0m %s: %s\n",
-			lctx.Security.GetMode().Emoji(), *lctx.ModelID, usageTag, assistantMsg.Content)
-	}
-
-	*lctx.Messages = append(*lctx.Messages, assistantMsg)
-
-	if len(assistantMsg.ToolCalls) > 0 {
-		for _, toolCall := range assistantMsg.ToolCalls {
-			toolResult := ExecuteToolCall(ctx, lctx, toolCall)
-			*lctx.Messages = append(*lctx.Messages, types.Message{
-				Role:       "tool",
-				ToolCallID: toolCall.ID,
-				Content:    toolResult,
-			})
+		adapter := GetToolAdapter(*lctx.ModelID)
+		InjectAdapterInstructions(lctx.Messages, adapter)
+		maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
+		if err != nil {
+			return false, fmt.Errorf("context allocation error: %w", err)
+		}
+		reqPayload := types.ChatRequest{
+			Model: *lctx.ModelID, Messages: adapter.PrepareMessagesForRequest(*lctx.Messages),
+			Tools: toolsDef, Temperature: 0.1, MaxTokens: maxTokens,
+		}
+		chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
+		if err != nil {
+			return false, err
+		}
+		if chatResp == nil || len(chatResp.Choices) == 0 {
+			return false, fmt.Errorf("failed to decode response")
+		}
+		usedTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+		usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
+		assistantMsg := chatResp.Choices[0].Message
+		finishReason := chatResp.Choices[0].FinishReason
+		if len(assistantMsg.ToolCalls) == 0 {
+			extractedCalls, cleanedContent := adapter.ParseToolCalls(assistantMsg.Content)
+			if len(extractedCalls) > 0 {
+				assistantMsg.ToolCalls = extractedCalls
+				assistantMsg.Content = cleanedContent
+			}
+		}
+		assistantMsg.Content = CleanModelResponseContent(assistantMsg.Content)
+		if assistantMsg.Content != "" {
+			emoji := "🤖"
+			if lctx.Security != nil {
+				emoji = lctx.Security.GetMode().Emoji()
+			}
+			fmt.Printf("\n%s \033[1mGoBot Executor:\033[%s]\033[0m %s: %s\n", emoji, *lctx.ModelID, usageTag, assistantMsg.Content)
+		}
+		*lctx.Messages = append(*lctx.Messages, assistantMsg)
+		if len(assistantMsg.ToolCalls) == 0 {
+			if finishReason == "length" {
+				return false, fmt.Errorf("model response was truncated before step completion")
+			}
+			if len(failedCalls) > 0 {
+				return false, fmt.Errorf("step has unresolved tool failure: %s", firstFailedTool(failedCalls))
+			}
+			return true, nil
+		}
+		for callIndex, toolCall := range assistantMsg.ToolCalls {
+			outcome := ExecuteToolCallWithOutcome(ctx, lctx, toolCall)
+			if outcome.Status == ToolStatusSuccess {
+				delete(failedCalls, toolCall.Function.Name)
+			} else {
+				failedCalls[toolCall.Function.Name] = outcome.Text
+			}
+			*lctx.Messages = append(*lctx.Messages, types.Message{Role: "tool", Name: toolCall.Function.Name, ToolCallID: toolCall.ID, Content: outcome.Text})
 			p.persist(lctx)
+			if outcome.Status == ToolStatusCanceled {
+				for _, skipped := range assistantMsg.ToolCalls[callIndex+1:] {
+					*lctx.Messages = append(*lctx.Messages, types.Message{
+						Role: "tool", Name: skipped.Function.Name, ToolCallID: skipped.ID,
+						Content: "[TOOL NOT EXECUTED]: A preceding tool call was canceled.",
+					})
+				}
+				p.persist(lctx)
+				if outcome.Err != nil {
+					return false, outcome.Err
+				}
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				return false, fmt.Errorf("tool %q was canceled", toolCall.Function.Name)
+			}
 		}
 	}
-
-	return true, nil
+	if len(failedCalls) > 0 {
+		return false, fmt.Errorf("step exceeded %d tool rounds with unresolved failure: %s", maxPlanStepToolRounds, firstFailedTool(failedCalls))
+	}
+	return false, fmt.Errorf("step exceeded %d tool rounds before completion", maxPlanStepToolRounds)
 }
 
 func (p *PlanExecuteLoop) replan(ctx context.Context, lctx *LoopContext, originalTask string, currentIdx int, steps []string) ([]string, error) {

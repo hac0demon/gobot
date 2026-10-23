@@ -1,73 +1,54 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"gobot/pkg/types"
+	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"gobot/pkg/events"
-	"regexp"
+	"gobot/pkg/types"
 )
 
 type ReActLoop struct {
 	MaxDepth    int
 	lastToolSig string
 	repeatCount int
+	failedCalls map[string]string
+	escalated   bool
 }
 
 func NewReActLoop(maxDepth int) *ReActLoop {
 	return &ReActLoop{MaxDepth: maxDepth}
 }
 
-// Helper to generate a unique key for a tool call
+// toolCallSignature canonicalizes full JSON arguments so formatting differences collapse,
+// while distinct edits to the same path remain distinct calls.
 func toolCallSignature(tc types.ToolCall) string {
-	if tc.Function.Name == "write_file" || tc.Function.Name == "code_editor" {
-		pathMatch := regexp.MustCompile(`"filepath"\s*:\s*"([^"]+)"`).FindStringSubmatch(tc.Function.Arguments)
-		if len(pathMatch) == 0 {
-			// write_file uses "path" instead of "filepath"
-			pathMatch = regexp.MustCompile(`"path"\s*:\s*"([^"]+)"`).FindStringSubmatch(tc.Function.Arguments)
-		}
-		path := "unknown_path"
-		if len(pathMatch) > 1 {
-			path = pathMatch[1]
-		}
-		return fmt.Sprintf("%s:%s", tc.Function.Name, path)
-	}
-
-	// Normalize whitespace to prevent LLM formatting variations from breaking the duplicate check
-	cleanArgs := strings.ReplaceAll(tc.Function.Arguments, " ", "")
-	cleanArgs = strings.ReplaceAll(cleanArgs, "\n", "")
-	return fmt.Sprintf("%s:%s", tc.Function.Name, cleanArgs)
-}
-
-func isDuplicateToolCall(messages []types.Message, sig string) bool {
-	if len(messages) == 0 {
-		return false
-	}
-	lastMsg := messages[len(messages)-1]
-	if lastMsg.Role == "tool" {
-		// Check last 2 tool responses in context history
-		for i := len(messages) - 1; i >= 0 && i >= len(messages)-4; i-- {
-			if messages[i].Role == "assistant" {
-				for _, tc := range messages[i].ToolCalls {
-					if toolCallSignature(tc) == sig {
-						return true
-					}
-				}
+	var args any
+	decoder := json.NewDecoder(bytes.NewBufferString(tc.Function.Arguments))
+	decoder.UseNumber()
+	if err := decoder.Decode(&args); err == nil {
+		var trailing any
+		if err := decoder.Decode(&trailing); err == io.EOF {
+			if canonical, err := json.Marshal(args); err == nil {
+				return tc.Function.Name + ":" + string(canonical)
 			}
 		}
 	}
-	return false
+	return tc.Function.Name + ":" + strings.Join(strings.Fields(tc.Function.Arguments), " ")
 }
 
 func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
 	registerSessionArtifactTools(lctx)
 	r.lastToolSig = ""
 	r.repeatCount = 0
+	r.failedCalls = make(map[string]string)
+	r.escalated = false
 
 	if len(*lctx.Messages) > 0 {
 		lastIdx := len(*lctx.Messages) - 1
@@ -106,53 +87,8 @@ func (r *ReActLoop) Run(ctx context.Context, lctx *LoopContext) error {
 }
 
 func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) error {
-	escalationThreshold := r.MaxDepth / 2
-	if escalationThreshold < 2 {
-		escalationThreshold = 2
-	}
-
-	lastUserPrompt := ExtractLastUserPrompt(*lctx.Messages)
-
-	// Escalate model tier if turn depth threshold is reached OR prompt length exceeds fast probe token limit
-	if !lctx.DisableEscalation &&
-		(depth >= escalationThreshold || ShouldEscalateTier(lastUserPrompt, 1500)) &&
-		lctx.ModelsConfig != nil &&
-		lctx.ModelsConfig.ComplexLocalModel != "" &&
-		*lctx.ModelID == lctx.ModelsConfig.DefaultLocalModel {
-
-		SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
-		lctx.HTTPClient.Timeout = 1200 * time.Second
-
-		fmt.Printf("\033[33m🔄 [Threshold Exceeded] Escalated model to [%s] (Max Context: %d tokens)\033[0m\n", *lctx.ModelID, lctx.MaxContextLength)
-	}
 	if depth >= r.MaxDepth {
-		if r.MaxDepth <= 4 {
-			return fmt.Errorf("fast probe depth limit reached (%d/%d)", depth, r.MaxDepth)
-		}
-
-		lastUserMsg := "Task stalled in local loop. Complete remaining steps."
-		for i := len(*lctx.Messages) - 1; i >= 0; i-- {
-			if (*lctx.Messages)[i].Role == "user" && !strings.HasPrefix((*lctx.Messages)[i].Content, "[SYSTEM") {
-				lastUserMsg = (*lctx.Messages)[i].Content
-				break
-			}
-		}
-		fullPrompt := fmt.Sprintf("%s\n\n%s", (*lctx.Messages)[0].Content, lastUserMsg)
-
-		// Trigger interactive 4-option dialog
-		shouldResume, err := PromptACPHandoffDialog(ctx, lctx, fullPrompt)
-		if err != nil {
-			return err
-		}
-
-		if shouldResume {
-			// User provided custom instructions (Option 3).
-			// Recursively restart the step loop with depth 0 to give the agent a fresh budget of turns.
-			return r.step(ctx, lctx, 0)
-		}
-
-		// For Options 1, 2, and 4, gracefully exit the step loop without crashing the app
-		return nil
+		return fmt.Errorf("ReAct loop depth limit reached (%d/%d)", depth, r.MaxDepth)
 	}
 
 	DeduplicateContextAttachments(lctx.Messages)
@@ -183,7 +119,13 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 
 	chatResp, err := lctx.LLMClient.CallLLM(ctx, reqPayload)
 	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && r.escalateAfterFailure(lctx) {
+			return r.step(ctx, lctx, depth)
+		}
 		return err
+	}
+	if chatResp == nil || len(chatResp.Choices) == 0 {
+		return fmt.Errorf("LLM returned no choices")
 	}
 
 	// 1. Calculate prompt context tokens directly using EstimateMessageTokens
@@ -257,62 +199,53 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 		}
 
 		if r.repeatCount >= 3 {
-			// HARD BREAKER: Satisfy Jinja schema by providing a 'tool' response for every tool call
 			fmt.Println("\033[31m⛔ Hard Loop Breaker: Blocking repeated tool call.\033[0m")
-
 			for _, tc := range assistantMsg.ToolCalls {
 				*lctx.Messages = append(*lctx.Messages, types.Message{
 					Role:       "tool",
 					Name:       tc.Function.Name,
 					ToolCallID: tc.ID,
-					Content: "[SYSTEM INTERVENTION]: Tool execution BLOCKED. You have called this exact tool with these exact arguments 3 times in a row, resulting in an infinite loop. " +
-						"If a file is too large and being truncated, DO NOT keep reading it. Use 'search_grep' to find the specific lines you need. " +
-						"You MUST change your approach now.",
+					Content:    "[SYSTEM INTERVENTION]: Repeated tool call blocked after three identical consecutive attempts. Change the arguments or approach.",
 				})
 			}
-
-			// Reset the counters so the next (different) tool call is allowed to execute normally
-			r.repeatCount = 0
-			r.lastToolSig = ""
-
 			r.persist(lctx)
-			return r.step(ctx, lctx, depth+1)
+			return fmt.Errorf("repeated tool call batch blocked after %d attempts", r.repeatCount)
 
 		} else if r.repeatCount == 2 {
 			fmt.Printf("\033[33m⚠️ Loop detected. Injecting reflection nudge into tool results.\033[0m\n")
 			// Do not append a 'user' role message here — we will attach the warning directly into tool responses below
 		}
 
-		type toolResult struct {
-			id      string
-			content string
-		}
+		for callIndex, tc := range assistantMsg.ToolCalls {
+			outcome := ExecuteToolCallWithOutcome(ctx, lctx, tc)
 
-		resultsChan := make(chan toolResult, len(assistantMsg.ToolCalls))
-		var wg sync.WaitGroup
-
-		for _, tc := range assistantMsg.ToolCalls {
-			sig := toolCallSignature(tc)
-
-			if isDuplicateToolCall(*lctx.Messages, sig) {
-				duplicateErr := fmt.Sprintf(
-					"SYSTEM ERROR: Duplicate call to '%s' with parameters '%s' blocked. "+
-						"This operation previously failed or produced no new information. "+
-						"DO NOT repeat this tool call. Use directory listing or pattern search to discover the correct parameters.",
-					tc.Function.Name, tc.Function.Arguments,
-				)
+			if outcome.Status == ToolStatusSuccess {
+				delete(r.failedCalls, tc.Function.Name)
+			} else {
+				r.failedCalls[tc.Function.Name] = outcome.Text
+			}
+			toolResult := outcome.Text
+			if outcome.Status == ToolStatusCanceled {
 				*lctx.Messages = append(*lctx.Messages, types.Message{
-					Role:       "tool",
-					Name:       tc.Function.Name,
-					Content:    duplicateErr,
-					ToolCallID: tc.ID,
+					Role: "tool", Name: tc.Function.Name, Content: toolResult, ToolCallID: tc.ID,
 				})
-				continue
+				for _, skipped := range assistantMsg.ToolCalls[callIndex+1:] {
+					*lctx.Messages = append(*lctx.Messages, types.Message{
+						Role: "tool", Name: skipped.Function.Name, ToolCallID: skipped.ID,
+						Content: "[TOOL NOT EXECUTED]: A preceding tool call was canceled.",
+					})
+				}
+				r.persist(lctx)
+				if outcome.Err != nil {
+					return outcome.Err
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return fmt.Errorf("tool %q was canceled", tc.Function.Name)
 			}
 
-			toolResult := ExecuteToolCall(ctx, lctx, tc)
-
-			// If repeat count was 2, append the reflection warning directly to the tool output
+			// If repeat count was 2, append the reflection warning directly to the tool output.
 			if r.repeatCount == 2 {
 				toolResult += fmt.Sprintf("\n\n[SYSTEM WARNING]: Do not repeat call to '%s'. Try a different tool or approach.", tc.Function.Name)
 			}
@@ -323,24 +256,46 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 				Content:    toolResult,
 				ToolCallID: tc.ID,
 			})
-		}
-
-		wg.Wait()
-		close(resultsChan)
-
-		for res := range resultsChan {
-			*lctx.Messages = append(*lctx.Messages, types.Message{
-				Role:       "tool",
-				ToolCallID: res.id,
-				Content:    res.content,
-			})
+			if outcome.Status == ToolStatusFailure {
+				r.escalateAfterFailure(lctx)
+			}
 		}
 
 		r.persist(lctx)
 
 		return r.step(ctx, lctx, depth+1)
 	}
+	if chatResp.Choices[0].FinishReason == "length" {
+		return fmt.Errorf("model response was truncated before completion")
+	}
+	if len(r.failedCalls) > 0 {
+		return fmt.Errorf("tool call failed and remained unresolved: %s", firstFailedTool(r.failedCalls))
+	}
+	if strings.TrimSpace(assistantMsg.Content) == "" {
+		return fmt.Errorf("model returned an empty terminal response")
+	}
 	return nil
+}
+
+func (r *ReActLoop) escalateAfterFailure(lctx *LoopContext) bool {
+	if r.escalated || lctx.DisableEscalation || lctx.ModelID == nil || lctx.ModelsConfig == nil ||
+		lctx.ModelsConfig.ComplexLocalModel == "" || *lctx.ModelID != lctx.ModelsConfig.DefaultLocalModel {
+		return false
+	}
+	SwitchModel(lctx, lctx.ModelsConfig.ComplexLocalModel)
+	if lctx.HTTPClient != nil {
+		lctx.HTTPClient.Timeout = 1200 * time.Second
+	}
+	r.escalated = true
+	fmt.Printf("\033[33m⚠️ Tool or model failure; escalated to [%s].\033[0m\n", *lctx.ModelID)
+	return true
+}
+
+func firstFailedTool(failed map[string]string) string {
+	for signature := range failed {
+		return signature
+	}
+	return "unknown tool"
 }
 
 func (r *ReActLoop) persist(lctx *LoopContext) {

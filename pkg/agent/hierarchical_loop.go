@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gobot/pkg/types"
@@ -29,17 +31,26 @@ func NewHierarchicalLoop(fastProbeTurns, plannerTurns int) *HierarchicalLoop {
 }
 
 func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
-	lastUserPrompt := ExtractLastUserPrompt(*lctx.Messages)
-
-	// 1. Fast Probe: Try simple completion ONLY if prompt size is within fast probe threshold (6000 tokens)
-	if !ShouldEscalateTier(lastUserPrompt, 6000) {
-		quickWorker := NewReActLoop(h.FastProbeTurns)
-		if err := quickWorker.Run(ctx, lctx); err == nil {
+	// 1. Always try the local worker first. Prompt length alone does not switch tiers.
+	probeTurns := h.FastProbeTurns
+	if probeTurns > 4 {
+		probeTurns = 4 // Keep the probe local and prevent its depth-limit ACP handoff.
+	}
+	quickWorker := NewReActLoop(probeTurns)
+	probeContext := *lctx
+	probeContext.DisableEscalation = true // The planner owns tier changes after the probe.
+	if err := quickWorker.Run(ctx, &probeContext); err == nil {
+		if len(*lctx.Messages) > 0 {
 			lastMsg := (*lctx.Messages)[len(*lctx.Messages)-1]
-			if len(lastMsg.ToolCalls) == 0 {
-				return nil // Solved in fast probe turns on default model
+			if lastMsg.Role == "assistant" && strings.TrimSpace(lastMsg.Content) != "" && len(lastMsg.ToolCalls) == 0 {
+				return nil
 			}
 		}
+	} else if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
 	}
 
 	// 2. Explicit Tier Escalation: Switch to complex model for Planning & Execution
@@ -55,12 +66,20 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 
 	// 3. Generate Multi-Step Plan using Complex Model
 	plan, err := h.Planner.generatePlan(ctx, lctx)
-	if err != nil || len(plan.Steps) == 0 {
+	if err != nil || plan == nil || len(plan.Steps) == 0 {
+		if err == nil {
+			err = fmt.Errorf("planner returned no steps")
+		}
 		return fmt.Errorf("hierarchical planning failed: %w", err)
 	}
 
 	// 4. Delegate Micro-Tasks to Local ReAct Worker with dynamic replanning
-	for i := 0; i < len(plan.Steps); i++ {
+	replansAtIndex := 0
+	totalReplans := 0
+	for i := 0; i < len(plan.Steps); {
+		if i >= h.Planner.MaxDepth {
+			return fmt.Errorf("hierarchical plan reached maximum depth %d", h.Planner.MaxDepth)
+		}
 		stepDesc := plan.Steps[i]
 		fmt.Printf("\033[36m🎯 [Hierarchical Step %d/%d]: %s\033[0m\n", i+1, len(plan.Steps), stepDesc)
 
@@ -72,16 +91,31 @@ func (h *HierarchicalLoop) Run(ctx context.Context, lctx *LoopContext) error {
 		stepErr := h.Worker.Run(ctx, lctx)
 
 		if stepErr != nil {
+			if ctx.Err() != nil || errors.Is(stepErr, context.Canceled) || errors.Is(stepErr, context.DeadlineExceeded) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return stepErr
+			}
+			if replansAtIndex >= maxReplansPerStep || totalReplans >= maxReplansPerRun {
+				return fmt.Errorf("plan execution halted at step %d after %d replans (%d total): %w", i+1, replansAtIndex, totalReplans, stepErr)
+			}
 			fmt.Printf("\033[31m⚠️ Step %d failed: %v. Triggering dynamic re-plan...\033[0m\n", i+1, stepErr)
 
 			newSteps, replanErr := h.Planner.replan(ctx, lctx, plan.Task, i, plan.Steps)
-			if replanErr == nil && len(newSteps) > 0 {
-				plan.Steps = append(plan.Steps[:i], newSteps...)
-				i-- // Retry current step index with updated plan
-				continue
+			if replanErr != nil {
+				return fmt.Errorf("plan execution halted at step %d; replan failed: %w", i+1, replanErr)
 			}
-			return fmt.Errorf("plan execution halted at step %d: %w", i+1, stepErr)
+			if len(newSteps) == 0 {
+				return fmt.Errorf("plan execution halted at step %d: replan returned no revised steps: %w", i+1, stepErr)
+			}
+			plan.Steps = append(append([]string(nil), plan.Steps[:i]...), newSteps...)
+			replansAtIndex++
+			totalReplans++
+			continue // execute revised first step at the same index
 		}
+		i++
+		replansAtIndex = 0
 	}
 
 	return nil
