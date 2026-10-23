@@ -45,23 +45,25 @@ model-specific:
 ## Live chat streaming
 
 OpenAI-compatible `/v1/chat/completions`, Anthropic-compatible `/v1/messages`,
-and Ollama `/api/chat` streams begin the native generation before sending their
-first response event. They forward text as the LM-LM, MLX-VLM, or DFlash token
-iterator yields it; they do not wait for the completed response and split it
-into artificial chunks. Non-streaming requests keep their existing response
+and Ollama `/api/chat` streams schedule native generation and forward text as
+the MLX-LM, MLX-VLM, or DFlash token iterator yields it. They do not wait for the
+completed response and split it into artificial chunks. Non-streaming requests keep their existing response
 path. The Go HTTP client requests this mode only when its `ChatRequest.OnDelta`
 callback is set.
 
 Generation still owns the single serialized MLX worker until the native
-iterator returns. The response handoff queue is bounded; a disconnected client
+iterator returns. The response handoff queue is bounded and wakes its async
+consumer on tokens and completion without a polling delay; a disconnected client
 cancels the waiter and marks its generation canceled, while the native worker
 remains leased until it observes cancellation between yielded tokens and exits.
 This does not interrupt a native MLX call that is currently inside a token step.
 
 The stream filter releases ordinary visible text as soon as it can distinguish
 it from protocol syntax. Known Gemma and Qwen reasoning is sent on the separate
-reasoning channel after its close marker. Tool-shaped regions stay buffered
-until final parsing validates the complete call and its arguments. Markdown
+reasoning channel after its close marker. An unclosed explicit thought remains
+reasoning at the token limit and reports a length finish; it never becomes
+visible answer text. Tool-shaped regions stay buffered until final parsing
+validates the complete call and its arguments. Markdown
 examples are protected. An incomplete/ambiguous region may therefore appear
 only after generation finishes; an internal disagreement with the canonical
 final parser ends the stream as an error rather than reporting a successful

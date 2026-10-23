@@ -1,0 +1,236 @@
+[
+  {
+    "stage": "baseline",
+    "model": "broadcom/mellum-2.1",
+    "repeat": 0,
+    "first_visible_seconds": 3.6056682920000003,
+    "finish_seconds": 3.605698792,
+    "elapsed_seconds": 3.6057072920000004,
+    "content_events": 1,
+    "events": 2,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 29,
+      "completion_tokens": 70,
+      "total_tokens": 99,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 29,
+      "predicted_n": 70,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 62.3396165592895,
+      "predicted_per_second": 78.16608587457672,
+      "prompt_ms": 465.1937499875203,
+      "predicted_ms": 895.5290419980884
+    },
+    "prompt_cache": {
+      "cache_status": "not_reusable",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 29,
+      "prompt_per_second": 62.3396165592895,
+      "predicted_per_second": 78.16608587457672,
+      "timings": {
+        "prompt_n": 29,
+        "predicted_n": 70,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 62.3396165592895,
+        "predicted_per_second": 78.16608587457672,
+        "prompt_ms": 465.1937499875203,
+        "predicted_ms": 895.5290419980884
+      }
+    },
+    "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 3.0499999999822336e-05,
+    "passed": true
+  },
+  {
+    "stage": "baseline",
+    "model": "broadcom/mellum-2.1",
+    "repeat": 1,
+    "first_visible_seconds": 0.9272792090000004,
+    "finish_seconds": 0.9273092919999999,
+    "elapsed_seconds": 0.9273178339999997,
+    "content_events": 1,
+    "events": 2,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 29,
+      "completion_tokens": 70,
+      "total_tokens": 99,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 29,
+      "predicted_n": 70,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 227.12973336991442,
+      "predicted_per_second": 88.29789565218356,
+      "prompt_ms": 127.680333040189,
+      "predicted_ms": 792.770875035785
+    },
+    "prompt_cache": {
+      "cache_status": "not_reusable",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 29,
+      "prompt_per_second": 227.12973336991442,
+      "predicted_per_second": 88.29789565218356,
+      "timings": {
+        "prompt_n": 29,
+        "predicted_n": 70,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 227.12973336991442,
+        "predicted_per_second": 88.29789565218356,
+        "prompt_ms": 127.680333040189,
+        "predicted_ms": 792.770875035785
+      }
+    },
+    "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 3.008299999951447e-05,
+    "passed": true
+  },
+  {
+    "stage": "baseline",
+    "model": "broadcom/gemma-4-26b-a4b",
+    "repeat": 0,
+    "first_visible_seconds": 19.830462542,
+    "finish_seconds": 19.830511417,
+    "elapsed_seconds": 19.830559459,
+    "content_events": 1,
+    "events": 2,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 28,
+      "completion_tokens": 70,
+      "total_tokens": 98,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 28,
+      "predicted_n": 70,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 5.046738998924021,
+      "predicted_per_second": 47.63206948073441,
+      "prompt_ms": 5548.137124977075,
+      "predicted_ms": 1469.5981250260957
+    },
+    "prompt_cache": {
+      "cache_status": "unsupported_route",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 28,
+      "prompt_per_second": 5.046738998924021,
+      "predicted_per_second": 47.63206948073441,
+      "timings": {
+        "prompt_n": 28,
+        "predicted_n": 70,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 5.046738998924021,
+        "predicted_per_second": 47.63206948073441,
+        "prompt_ms": 5548.137124977075,
+        "predicted_ms": 1469.5981250260957
+      },
+      "speculation": {
+        "draft_block_size": 4,
+        "rounds": 18,
+        "accepted": 54,
+        "drafted": 54,
+        "acceptance_rate": 1.0
+      }
+    },
+    "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 4.8875000000947466e-05,
+    "passed": true
+  },
+  {
+    "stage": "baseline",
+    "model": "broadcom/gemma-4-26b-a4b",
+    "repeat": 1,
+    "first_visible_seconds": 0.8058310420000012,
+    "finish_seconds": 0.8058907499999997,
+    "elapsed_seconds": 0.8058996669999985,
+    "content_events": 1,
+    "events": 2,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 28,
+      "completion_tokens": 40,
+      "total_tokens": 68,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 28,
+      "predicted_n": 40,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 177.70627213836084,
+      "predicted_per_second": 63.012137747046516,
+      "prompt_ms": 157.56337501807138,
+      "predicted_ms": 634.7983329906128
+    },
+    "prompt_cache": {
+      "cache_status": "unsupported_route",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 28,
+      "prompt_per_second": 177.70627213836084,
+      "predicted_per_second": 63.012137747046516,
+      "timings": {
+        "prompt_n": 28,
+        "predicted_n": 40,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 177.70627213836084,
+        "predicted_per_second": 63.012137747046516,
+        "prompt_ms": 157.56337501807138,
+        "predicted_ms": 634.7983329906128
+      },
+      "speculation": {
+        "draft_block_size": 4,
+        "rounds": 11,
+        "accepted": 31,
+        "drafted": 33,
+        "acceptance_rate": 0.9393939393939394
+      }
+    },
+    "content": "one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 5.9707999998437344e-05,
+    "passed": true
+  }
+]

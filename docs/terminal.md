@@ -19,7 +19,8 @@ Unicode text, cursor movement, bracketed paste, and multiline drafts.
 | Ctrl+G | In an interactive terminal, edit the current draft in $VISUAL, falling back to $EDITOR. The edited text returns to the prompt and still needs Enter to submit. |
 | Shift+Tab | Cycle the security mode. |
 | Ctrl+D | Exit the interactive prompt. |
-| Ctrl+C twice within two seconds | Exit. The first press displays an exit hint. |
+| Ctrl+C during a turn | Cancel the active turn; session history is preserved. |
+| Ctrl+C at an idle prompt | First press displays an exit hint; press again within two seconds to exit. |
 
 Bracketed paste preserves spaces and tabs, and normalizes pasted CRLF line
 endings to LF. The prompt shortens the on-screen display of large or multiline
@@ -34,6 +35,48 @@ not submit it.
 | /copy | Copy the latest assistant visible content. |
 | /copy code | Copy the last fenced code block in the latest assistant visible content. |
 | /last | Page through the full latest tool result. When the result is stored as an artifact, /last streams its full contents into the configured pager. |
+| /diff | Show bounded staged and unstaged unified diffs, untracked paths, and the latest captured checkpoint status. |
+| /context | Show estimated context token parts, selected tool schema cost, and the last selected attachments. |
+| /status | Show durable task state, actual model usage/cache metrics, and shell job counts. |
+| /pin @path[:Lstart-Lend] | Persist a workspace file or line range as context. Paths with spaces can be quoted, for example `@"src/my file.go":L4-L20`. |
+| /unpin @path[:Lstart-Lend] | Remove a pinned context file or range. |
+| /pins | List persistent context pins. |
+| /tools [full\|compact\|enable NAME\|list] | Select the tool schema profile or inspect registered tools. New sessions begin in full mode. |
+| /fork [label] | Create and switch to a child session with copied history and supported durable session state. The old session's shell jobs stop; the child starts with fresh runtime metrics and jobs. |
+| /worktree <path> [branch] | Create a linked worktree at a detached HEAD or existing local branch. `/worktree <path> --new <branch>` creates a new branch. Quote paths containing spaces. The command prints a `cd` instruction and leaves the current session workspace unchanged. |
+
+While a model turn is running, the terminal remains the only owner of stdin.
+Submitted prompts are queued and consumed between complete tool-call/result
+batches, after the batch is persisted. The queue is FIFO and bounded to 16
+items and 1 MiB total. `/diff`, `/context`, `/status`, `/pins`, `/tools`,
+`/pin`, and `/unpin` can run at those same safe points. If a turn ends before
+queued input reaches a safe point, that input is returned to the interactive
+prompt for the next turn.
+An unsubmitted draft remains in the editor when the turn finishes or Ctrl+C
+cancels it. Ctrl+C during a turn cancels that turn and preserves session
+history; at an idle prompt it uses the two-press exit behavior above. Approval
+prompts pause the editor and use that same reader.
+
+The `ask_user` tool presents its explicit question and options in the terminal.
+The answer is recorded as a user message and the same durable task resumes.
+Headless `gobot exec` cannot answer questions, so it exits nonzero with the
+`needs_input` status and structured question in its output.
+
+## Headless execution output
+
+`gobot exec --output json` writes one JSON result to stdout.
+`--output stream-json` writes newline-delimited JSON events (JSONL), including
+LLM chunks and a final turn or error event. In both formats, diagnostic and
+tool output is redirected to stderr so stdout remains machine-readable. The
+default output format is `stream-json`; `--output text` writes visible model
+content as it arrives and sends errors to stderr.
+
+Successful execution exits zero. Failed, blocked, needs-input, and canceled
+tasks exit nonzero; JSON results and stream error events include the durable
+task status, and a needs-input result includes its structured question. A
+direct legacy permission-denial error exits with code 2; other execution
+failures, including denied tools reported as failed tasks, use code 1. Headless mode cannot answer an `ask_user` question, and security
+approvals that require an interactive answer fail closed.
 
 ## Persistent prompt history
 

@@ -1,0 +1,519 @@
+[
+  {
+    "model": "broadcom/mellum-2.1",
+    "case": "native_tool_call_and_paired_history_replay",
+    "passed": true,
+    "tool": {
+      "content": "",
+      "reasoning_chars": 0,
+      "tool_calls": [
+        {
+          "id": "call_2dfac8e9b9fb49f9b2fbac286a7de3ee",
+          "type": "function",
+          "function": {
+            "name": "lookup_code",
+            "arguments": "{\"key\":\"alpha\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls",
+      "first_visible_seconds": null,
+      "finish_seconds": 0.788669083,
+      "content_events": 0,
+      "usage": {
+        "prompt_tokens": 225,
+        "completion_tokens": 22,
+        "total_tokens": 247,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "not_reusable",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 225,
+        "prompt_per_second": 539.0989504583563,
+        "predicted_per_second": 61.44400380537338,
+        "timings": {
+          "prompt_n": 225,
+          "predicted_n": 22,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 539.0989504583563,
+          "predicted_per_second": 61.44400380537338,
+          "prompt_ms": 417.3630829900504,
+          "predicted_ms": 358.0495839705691
+        }
+      }
+    },
+    "replay": {
+      "content": "HARNESS-731",
+      "reasoning_chars": 0,
+      "tool_calls": [],
+      "finish_reason": "stop",
+      "first_visible_seconds": 0.330767833,
+      "finish_seconds": 0.4130250000000001,
+      "content_events": 7,
+      "usage": {
+        "prompt_tokens": 270,
+        "completion_tokens": 8,
+        "total_tokens": 278,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "not_reusable",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 270,
+        "prompt_per_second": 832.323434824269,
+        "predicted_per_second": 99.26892529252778,
+        "timings": {
+          "prompt_n": 270,
+          "predicted_n": 8,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 832.323434824269,
+          "predicted_per_second": 99.26892529252778,
+          "prompt_ms": 324.39312495989725,
+          "predicted_ms": 80.58916701702401
+        }
+      }
+    }
+  },
+  {
+    "model": "broadcom/gemma-4-26b-a4b",
+    "case": "native_tool_call_and_paired_history_replay",
+    "passed": true,
+    "tool": {
+      "content": "",
+      "reasoning_chars": 0,
+      "tool_calls": [
+        {
+          "id": "call_e976901ba0964928896d9ef6d7d1d707",
+          "type": "function",
+          "function": {
+            "name": "lookup_code",
+            "arguments": "{\"key\":\"alpha\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls",
+      "first_visible_seconds": null,
+      "finish_seconds": 0.573564,
+      "content_events": 0,
+      "usage": {
+        "prompt_tokens": 117,
+        "completion_tokens": 15,
+        "total_tokens": 132,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 117,
+        "prompt_per_second": 395.0376078461903,
+        "predicted_per_second": 56.07041696772371,
+        "timings": {
+          "prompt_n": 117,
+          "predicted_n": 15,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 395.0376078461903,
+          "predicted_per_second": 56.07041696772371,
+          "prompt_ms": 296.1743329651654,
+          "predicted_ms": 267.5207499996759
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 4,
+          "accepted": 12,
+          "drafted": 12,
+          "acceptance_rate": 1.0
+        }
+      }
+    },
+    "replay": {
+      "content": "HARNESS-731",
+      "reasoning_chars": 0,
+      "tool_calls": [],
+      "finish_reason": "stop",
+      "first_visible_seconds": 0.5199713329999998,
+      "finish_seconds": 0.520809917,
+      "content_events": 1,
+      "usage": {
+        "prompt_tokens": 150,
+        "completion_tokens": 11,
+        "total_tokens": 161,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 150,
+        "prompt_per_second": 438.86088691013043,
+        "predicted_per_second": 64.97394765153304,
+        "timings": {
+          "prompt_n": 150,
+          "predicted_n": 11,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 438.86088691013043,
+          "predicted_per_second": 64.97394765153304,
+          "prompt_ms": 341.7939590290189,
+          "predicted_ms": 169.2986250272952
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 3,
+          "accepted": 9,
+          "drafted": 9,
+          "acceptance_rate": 1.0
+        }
+      }
+    }
+  },
+  {
+    "model": "broadcom/gemma-4-26b-a4b",
+    "case": "truncated_thinking_stays_separate",
+    "passed": true,
+    "result": {
+      "content": "",
+      "reasoning_chars": 422,
+      "tool_calls": [],
+      "finish_reason": "length",
+      "first_visible_seconds": null,
+      "finish_seconds": 1.266257375,
+      "content_events": 0,
+      "usage": {
+        "prompt_tokens": 37,
+        "completion_tokens": 64,
+        "total_tokens": 101,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 37,
+        "prompt_per_second": 190.28309108057755,
+        "predicted_per_second": 60.21501466457618,
+        "timings": {
+          "prompt_n": 37,
+          "predicted_n": 64,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 190.28309108057755,
+          "predicted_per_second": 60.21501466457618,
+          "prompt_ms": 194.4471250171773,
+          "predicted_ms": 1062.8578329924494
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 20,
+          "accepted": 43,
+          "drafted": 60,
+          "acceptance_rate": 0.7166666666666667
+        }
+      }
+    }
+  },
+  {
+    "model": "broadcom/gemma-4-26b-a4b",
+    "case": "buffered_truncated_thinking_stays_separate",
+    "passed": true,
+    "result": {
+      "id": "chatcmpl-b2bc4c60-5dce-4601-9bd8-769c14a6783a",
+      "object": "chat.completion",
+      "created": 1792729226,
+      "model": "broadcom/gemma-4-26b-a4b",
+      "request_id": null,
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "reasoning_chars": 183
+          },
+          "finish_reason": "length"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 37,
+        "completion_tokens": 64,
+        "total_tokens": 101,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 37,
+        "prompt_per_second": 199.2828059260569,
+        "predicted_per_second": 66.48400304779837,
+        "timings": {
+          "prompt_n": 37,
+          "predicted_n": 64,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 199.2828059260569,
+          "predicted_per_second": 66.48400304779837,
+          "prompt_ms": 185.66579202888533,
+          "predicted_ms": 962.6375829684548
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 18,
+          "accepted": 46,
+          "drafted": 51,
+          "acceptance_rate": 0.9019607843137255
+        }
+      },
+      "timings": {
+        "prompt_n": 37,
+        "predicted_n": 64,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 199.2828059260569,
+        "predicted_per_second": 66.48400304779837,
+        "prompt_ms": 185.66579202888533,
+        "predicted_ms": 962.6375829684548
+      }
+    }
+  },
+  {
+    "model": "broadcom/gemma-4-26b-a4b",
+    "case": "thinking_then_visible_stream",
+    "passed": true,
+    "result": {
+      "content": "4",
+      "reasoning_chars": 486,
+      "tool_calls": [],
+      "finish_reason": "stop",
+      "first_visible_seconds": 1.567657916,
+      "finish_seconds": 1.5679816659999997,
+      "content_events": 1,
+      "usage": {
+        "prompt_tokens": 33,
+        "completion_tokens": 77,
+        "total_tokens": 110,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 33,
+        "prompt_per_second": 215.05907645133288,
+        "predicted_per_second": 54.76825368751828,
+        "timings": {
+          "prompt_n": 33,
+          "predicted_n": 77,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 215.05907645133288,
+          "predicted_per_second": 54.76825368751828,
+          "prompt_ms": 153.4462090348825,
+          "predicted_ms": 1405.923958052881
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 27,
+          "accepted": 52,
+          "drafted": 81,
+          "acceptance_rate": 0.6419753086419753
+        }
+      }
+    }
+  },
+  {
+    "model": "broadcom/mellum-2.1",
+    "case": "disconnect_then_worker_recovery",
+    "passed": true,
+    "recovery_seconds": 0.14196120900000064,
+    "result": {
+      "content": "READY",
+      "reasoning_chars": 0,
+      "tool_calls": [],
+      "finish_reason": "stop",
+      "first_visible_seconds": 0.12868091599999953,
+      "finish_seconds": 0.14184958299999995,
+      "content_events": 1,
+      "usage": {
+        "prompt_tokens": 20,
+        "completion_tokens": 2,
+        "total_tokens": 22,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "not_reusable",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 20,
+        "prompt_per_second": 199.72670591504195,
+        "predicted_per_second": 175.8132331831584,
+        "timings": {
+          "prompt_n": 20,
+          "predicted_n": 2,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 199.72670591504195,
+          "predicted_per_second": 175.8132331831584,
+          "prompt_ms": 100.13683402212337,
+          "predicted_ms": 11.375707981642336
+        }
+      }
+    }
+  },
+  {
+    "model": "broadcom/gemma-4-26b-a4b",
+    "case": "tool_result_thinking_enabled_length_finish",
+    "passed": true,
+    "result": {
+      "content": "HARNESS-",
+      "reasoning_chars": 0,
+      "tool_calls": [],
+      "finish_reason": "length",
+      "first_visible_seconds": 1.084569292,
+      "finish_seconds": 1.084785583,
+      "content_events": 1,
+      "usage": {
+        "prompt_tokens": 121,
+        "completion_tokens": 4,
+        "total_tokens": 125,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 121,
+        "prompt_per_second": 128.24920051184148,
+        "predicted_per_second": 31.468301247207854,
+        "timings": {
+          "prompt_n": 121,
+          "predicted_n": 4,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 128.24920051184148,
+          "predicted_per_second": 31.468301247207854,
+          "prompt_ms": 943.4756670380011,
+          "predicted_ms": 127.11204105289653
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 2,
+          "accepted": 2,
+          "drafted": 5,
+          "acceptance_rate": 0.4
+        }
+      }
+    }
+  },
+  {
+    "model": "broadcom/gemma-4-26b-a4b",
+    "case": "tool_result_thinking_enabled_complete",
+    "passed": true,
+    "result": {
+      "content": "```json\n{\"code\":\"HARNESS-731\"}\n```",
+      "reasoning_chars": 0,
+      "tool_calls": [],
+      "finish_reason": "stop",
+      "first_visible_seconds": 0.578106,
+      "finish_seconds": 0.579348167,
+      "content_events": 2,
+      "usage": {
+        "prompt_tokens": 121,
+        "completion_tokens": 17,
+        "total_tokens": 138,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "prompt_cache": {
+        "cache_status": "unsupported_route",
+        "cached_tokens": 0,
+        "cache_hit": false,
+        "cache_stored": false,
+        "cache_resident_bytes": 0,
+        "cache_budget_bytes": 268435456,
+        "prefill_step_size": 512,
+        "prefill_tokens": 121,
+        "prompt_per_second": 430.35968176559084,
+        "predicted_per_second": 59.401296020169525,
+        "timings": {
+          "prompt_n": 121,
+          "predicted_n": 17,
+          "cache_n": 0,
+          "cache_reuse": 0,
+          "prompt_per_second": 430.35968176559084,
+          "predicted_per_second": 59.401296020169525,
+          "prompt_ms": 281.1601670109667,
+          "predicted_ms": 286.1890419735573
+        },
+        "speculation": {
+          "draft_block_size": 4,
+          "rounds": 5,
+          "accepted": 12,
+          "drafted": 15,
+          "acceptance_rate": 0.8
+        }
+      }
+    }
+  }
+]

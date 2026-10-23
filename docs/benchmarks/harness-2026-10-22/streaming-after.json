@@ -1,0 +1,236 @@
+[
+  {
+    "stage": "streaming_final",
+    "model": "broadcom/mellum-2.1",
+    "repeat": 0,
+    "first_visible_seconds": 2.398326791,
+    "finish_seconds": 3.208649958,
+    "elapsed_seconds": 3.2086746660000003,
+    "content_events": 50,
+    "events": 52,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 29,
+      "completion_tokens": 70,
+      "total_tokens": 99,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 29,
+      "predicted_n": 70,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 141.07711590816413,
+      "predicted_per_second": 86.57957791614578,
+      "prompt_ms": 205.56133298669008,
+      "predicted_ms": 808.504750020802
+    },
+    "prompt_cache": {
+      "cache_status": "not_reusable",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 29,
+      "prompt_per_second": 141.07711590816413,
+      "predicted_per_second": 86.57957791614578,
+      "timings": {
+        "prompt_n": 29,
+        "predicted_n": 70,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 141.07711590816413,
+        "predicted_per_second": 86.57957791614578,
+        "prompt_ms": 205.56133298669008,
+        "predicted_ms": 808.504750020802
+      }
+    },
+    "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 0.810323167,
+    "passed": true
+  },
+  {
+    "stage": "streaming_final",
+    "model": "broadcom/mellum-2.1",
+    "repeat": 1,
+    "first_visible_seconds": 0.13136875000000003,
+    "finish_seconds": 0.9226450419999996,
+    "elapsed_seconds": 0.9226694170000003,
+    "content_events": 50,
+    "events": 52,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 29,
+      "completion_tokens": 70,
+      "total_tokens": 99,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 29,
+      "predicted_n": 70,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 228.76097337500403,
+      "predicted_per_second": 88.67709139676492,
+      "prompt_ms": 126.76987500162795,
+      "predicted_ms": 789.3808750086464
+    },
+    "prompt_cache": {
+      "cache_status": "not_reusable",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 29,
+      "prompt_per_second": 228.76097337500403,
+      "predicted_per_second": 88.67709139676492,
+      "timings": {
+        "prompt_n": 29,
+        "predicted_n": 70,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 228.76097337500403,
+        "predicted_per_second": 88.67709139676492,
+        "prompt_ms": 126.76987500162795,
+        "predicted_ms": 789.3808750086464
+      }
+    },
+    "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 0.7912762919999996,
+    "passed": true
+  },
+  {
+    "stage": "streaming_final",
+    "model": "broadcom/gemma-4-26b-a4b",
+    "repeat": 0,
+    "first_visible_seconds": 17.481287042,
+    "finish_seconds": 17.98400325,
+    "elapsed_seconds": 17.984025583,
+    "content_events": 20,
+    "events": 22,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 28,
+      "completion_tokens": 40,
+      "total_tokens": 68,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 28,
+      "predicted_n": 40,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 4.860225519796183,
+      "predicted_per_second": 57.71146620695741,
+      "prompt_ms": 5761.049541004468,
+      "predicted_ms": 693.1031669955701
+    },
+    "prompt_cache": {
+      "cache_status": "unsupported_route",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 28,
+      "prompt_per_second": 4.860225519796183,
+      "predicted_per_second": 57.71146620695741,
+      "timings": {
+        "prompt_n": 28,
+        "predicted_n": 40,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 4.860225519796183,
+        "predicted_per_second": 57.71146620695741,
+        "prompt_ms": 5761.049541004468,
+        "predicted_ms": 693.1031669955701
+      },
+      "speculation": {
+        "draft_block_size": 4,
+        "rounds": 10,
+        "accepted": 30,
+        "drafted": 30,
+        "acceptance_rate": 1.0
+      }
+    },
+    "content": "one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 0.5027162079999989,
+    "passed": true
+  },
+  {
+    "stage": "streaming_final",
+    "model": "broadcom/gemma-4-26b-a4b",
+    "repeat": 1,
+    "first_visible_seconds": 0.20562570899999955,
+    "finish_seconds": 1.161854709,
+    "elapsed_seconds": 1.1618772499999999,
+    "content_events": 20,
+    "events": 22,
+    "finish_reason": "stop",
+    "usage": {
+      "prompt_tokens": 28,
+      "completion_tokens": 70,
+      "total_tokens": 98,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "timings": {
+      "prompt_n": 28,
+      "predicted_n": 70,
+      "cache_n": 0,
+      "cache_reuse": 0,
+      "prompt_per_second": 197.60451525286112,
+      "predicted_per_second": 69.21734508305128,
+      "prompt_ms": 141.69716701144353,
+      "predicted_ms": 1011.3072079839185
+    },
+    "prompt_cache": {
+      "cache_status": "unsupported_route",
+      "cached_tokens": 0,
+      "cache_hit": false,
+      "cache_stored": false,
+      "cache_resident_bytes": 0,
+      "cache_budget_bytes": 268435456,
+      "prefill_step_size": 512,
+      "prefill_tokens": 28,
+      "prompt_per_second": 197.60451525286112,
+      "predicted_per_second": 69.21734508305128,
+      "timings": {
+        "prompt_n": 28,
+        "predicted_n": 70,
+        "cache_n": 0,
+        "cache_reuse": 0,
+        "prompt_per_second": 197.60451525286112,
+        "predicted_per_second": 69.21734508305128,
+        "prompt_ms": 141.69716701144353,
+        "predicted_ms": 1011.3072079839185
+      },
+      "speculation": {
+        "draft_block_size": 4,
+        "rounds": 18,
+        "accepted": 54,
+        "drafted": 54,
+        "acceptance_rate": 1.0
+      }
+    },
+    "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+    "reasoning_chars": 0,
+    "first_precedes_finish_seconds": 0.9562290000000004,
+    "passed": true
+  }
+]
