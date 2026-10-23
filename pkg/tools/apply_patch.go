@@ -16,6 +16,8 @@ import (
 const (
 	maxPatchInputBytes = 4 << 20
 	maxPatchFileBytes  = 4 << 20
+	maxPatchFiles      = 32
+	maxPatchBatchBytes = 16 << 20
 )
 
 // ApplyPatchTool applies a preflighted, multi-file JSON patch inside a workspace.
@@ -69,6 +71,9 @@ func ExportPatchTargetPaths(raw json.RawMessage, workspaceRoots ...string) ([]st
 	}
 	if len(args.Files) == 0 {
 		return nil, errors.New("apply_patch requires at least one file")
+	}
+	if len(args.Files) > maxPatchFiles {
+		return nil, fmt.Errorf("apply_patch supports at most %d files per batch", maxPatchFiles)
 	}
 	paths := make([]string, 0, len(args.Files))
 	seen := map[string]bool{}
@@ -146,6 +151,7 @@ func (t *ApplyPatchTool) ApplyContext(ctx context.Context, raw json.RawMessage) 
 		return "", err
 	}
 	prepared := make([]preparedPatch, 0, len(args.Files))
+	totalBytes := 0
 	for i, f := range args.Files {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("apply_patch canceled during preflight: %w", err)
@@ -153,6 +159,10 @@ func (t *ApplyPatchTool) ApplyContext(ctx context.Context, raw json.RawMessage) 
 		p, err := preparePatch(root, f)
 		if err != nil {
 			return "", fmt.Errorf("preflight %q: %w", paths[i], err)
+		}
+		totalBytes += len(p.before) + len(p.after)
+		if totalBytes > maxPatchBatchBytes {
+			return "", fmt.Errorf("apply_patch batch exceeds %d bytes of original and replacement content", maxPatchBatchBytes)
 		}
 		prepared = append(prepared, p)
 	}
