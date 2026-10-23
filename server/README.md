@@ -51,11 +51,14 @@ template tokenization, generation-prompt creation, and tool definitions;
 `chat_template_kwargs` cannot replace those values.
 
 Configured native MTP routes accept an optional strict integer
-`draft_block_size` from 1 through 8; the profile default is 4. Unsupported
+`draft_block_size` from 2 through 8; the profile default is 4. Size 1 is
+rejected with HTTP 400 because the installed native MTP loop emits its initial
+bonus token but skips drafting and verification at that size. Unsupported
 routes reject this field. For example, an OpenAI-compatible request can include
 `"draft_block_size": 4`. The legacy `dflash_block_size` field is also accepted
-as an MTP alias when `draft_block_size` is absent; sending both fields, or
-sending either field to an unsupported route, returns HTTP 400. The server
+as an MTP alias when `draft_block_size` is absent, with the same 2 through 8
+range; sending both fields, or sending either field to an unsupported route,
+returns HTTP 400. The server
 passes the resolved size to MLX-VLM and exposes the installed drafter's
 per-request `rounds`, `accepted`, `drafted`, and `acceptance_rate` counters in
 `prompt_cache.speculation` when those native counters are available. Unavailable

@@ -739,7 +739,7 @@ class ChatCompletionRequest(BaseModel):
     p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stream: Optional[bool] = Field(default=False)
     dflash_block_size: Optional[int] = Field(default=None)
-    draft_block_size: Optional[StrictInt] = Field(default=None, ge=1, le=8)
+    draft_block_size: Optional[StrictInt] = Field(default=None, ge=2, le=8)
     dflash_reasoning_effort: Optional[str] = Field(default=None)
 
 class AnthropicMessage(BaseModel):
@@ -765,7 +765,7 @@ class AnthropicMessagesRequest(BaseModel):
     p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stream: Optional[bool] = Field(default=False)
     dflash_block_size: Optional[int] = Field(default=None)
-    draft_block_size: Optional[StrictInt] = Field(default=None, ge=1, le=8)
+    draft_block_size: Optional[StrictInt] = Field(default=None, ge=2, le=8)
     dflash_reasoning_effort: Optional[str] = Field(default=None)
 
 class OllamaMessage(BaseModel):
@@ -790,7 +790,7 @@ class OllamaChatRequest(BaseModel):
     preserve_thinking: Optional[bool] = None
     reasoning_effort: Optional[str] = None
     chat_template_kwargs: Optional[Dict[str, Any]] = None
-    draft_block_size: Optional[StrictInt] = Field(default=None, ge=1, le=8)
+    draft_block_size: Optional[StrictInt] = Field(default=None, ge=2, le=8)
 
 class OllamaShowRequest(BaseModel):
     name: Optional[str] = None

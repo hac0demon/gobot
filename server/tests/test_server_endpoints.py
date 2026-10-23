@@ -146,12 +146,48 @@ class ServerEndpointTests(unittest.TestCase):
         load_model.assert_not_called()
 
     def test_explicit_draft_block_size_is_strict_and_mtp_only(self):
-        for value in (True, 1.0, "4", 0, 9):
+        for value in (True, 1.0, "4", 0, 1, 9):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     self.server.ChatCompletionRequest(
                         model="test/gemma", messages=[], draft_block_size=value
                     )
+
+        load_model = Mock()
+        with patch.dict(self.server.MODEL_REGISTRY, {
+            "test/gemma-mtp": {
+                "family": "gemma4", "backend": "mlx_vlm", "draft_kind": "mtp",
+                "draft_model": "/draft", "draft_block_size": 4,
+            }
+        }):
+            with patch.object(self.server.manager, "get_model_bundle", load_model):
+                with self.assertRaises(self.server.HTTPException) as raised:
+                    self.server._sync_execute_generation_inner(
+                        model_name="test/gemma-mtp", formatted_messages=[], has_image=False,
+                        tools=None, max_tokens=128, temperature=0.1, top_p=1.0,
+                        session_id=None, draft_block_size=1,
+                    )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("2 through 8", raised.exception.detail)
+        load_model.assert_not_called()
+
+        load_model.reset_mock()
+        with patch.dict(self.server.MODEL_REGISTRY, {
+            "test/gemma-mtp": {
+                "family": "gemma4", "backend": "mlx_vlm", "draft_kind": "mtp",
+                "draft_model": "/draft", "draft_block_size": 4,
+            }
+        }):
+            with patch.object(self.server.manager, "get_model_bundle", load_model):
+                with self.assertRaises(self.server.HTTPException) as raised:
+                    self.server._sync_execute_generation_inner(
+                        model_name="test/gemma-mtp", formatted_messages=[], has_image=False,
+                        tools=None, max_tokens=128, temperature=0.1, top_p=1.0,
+                        session_id=None, dflash_block_size=1,
+                    )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("2 through 8", raised.exception.detail)
+        load_model.assert_not_called()
 
         load_model = Mock()
         with patch.dict(self.server.MODEL_REGISTRY, {

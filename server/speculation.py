@@ -9,12 +9,12 @@ from typing import Any, Optional
 
 
 DEFAULT_DRAFT_BLOCK_SIZE = 4
-MIN_DRAFT_BLOCK_SIZE = 1
+MIN_DRAFT_BLOCK_SIZE = 2
 MAX_DRAFT_BLOCK_SIZE = 8
 
 
 def resolve_draft_block_size(value: Any = None, *, default: int = DEFAULT_DRAFT_BLOCK_SIZE) -> int:
-    """Resolve an optional requested block size, rejecting values outside 1..8."""
+    """Resolve an optional MTP block size in the supported range 2..8."""
     requested = default if value is None else value
     if type(requested) is not int or not MIN_DRAFT_BLOCK_SIZE <= requested <= MAX_DRAFT_BLOCK_SIZE:
         raise ValueError(

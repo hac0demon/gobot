@@ -9,18 +9,18 @@ class DraftBlockSizeTests(unittest.TestCase):
     def test_default_and_valid_bounds(self):
         self.assertEqual(speculation.resolve_draft_block_size(), 4)
         self.assertEqual(speculation.resolve_draft_block_size(None, default=2), 2)
-        for value in (1, 4, 8):
+        for value in (2, 4, 8):
             with self.subTest(value=value):
                 self.assertEqual(speculation.resolve_draft_block_size(value), value)
 
     def test_invalid_explicit_values_fail_instead_of_clamping(self):
-        for value in (0, 9, -1, 1.0, True, "4"):
+        for value in (0, 1, 9, -1, 1.0, True, "4"):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     speculation.resolve_draft_block_size(value)
 
     def test_invalid_registry_default_fails(self):
-        for value in (0, 9, False):
+        for value in (0, 1, 9, False):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     speculation.resolve_draft_block_size(default=value)
