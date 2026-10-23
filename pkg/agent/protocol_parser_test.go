@@ -94,6 +94,36 @@ func TestGemmaRejectsDuplicateObjectKeys(t *testing.T) {
 	}
 }
 
+func TestConsumedToolPayloadDoesNotAffectFollowingCalls(t *testing.T) {
+	tests := []struct {
+		name  string
+		parse func(string) ([]types.ToolCall, string)
+		input string
+	}{
+		{
+			name:  "Gemma literal fence and channel marker",
+			parse: ParseGemmaToolCalls,
+			input: "<|tool_call>call:write{content:<|\"|>literal ``` and <|channel|>analysis<|\"|>}<tool_call|><|tool_call>call:read{path:<|\"|>x<|\"|>}<tool_call|>",
+		},
+		{
+			name:  "Hermes literal fence and channel marker",
+			parse: ParseHermesToolCalls,
+			input: "<tool_call>{\"name\":\"write\",\"arguments\":{\"content\":\"literal ``` and <|channel|>analysis\"}}</tool_call><tool_call>{\"name\":\"read\",\"arguments\":{\"path\":\"x\"}}</tool_call>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls, visible := tt.parse(tt.input)
+			if len(calls) != 2 || visible != "" {
+				t.Fatalf("calls=%d visible=%q", len(calls), visible)
+			}
+			if calls[0].Function.Name != "write" || calls[1].Function.Name != "read" {
+				t.Fatalf("call order/names changed: %+v", calls)
+			}
+		})
+	}
+}
+
 func TestSharedModelProtocolCorpus(t *testing.T) {
 	type expectedCall struct {
 		Name      string         `json:"name"`

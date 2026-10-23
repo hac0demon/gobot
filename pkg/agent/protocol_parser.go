@@ -28,7 +28,7 @@ func ParseGemmaToolCalls(content string) ([]types.ToolCall, string) {
 			break
 		}
 		visible.WriteString(content[pos:start])
-		if protocolExampleAt(content, start) {
+		if prefix := visible.String(); protocolExampleAt(prefix, len(prefix)) {
 			visible.WriteString(content[start : start+openLen])
 			pos = start + openLen
 			continue
@@ -122,7 +122,7 @@ func ParseHermesToolCalls(content string) ([]types.ToolCall, string) {
 		}
 		start += pos
 		visible.WriteString(content[pos:start])
-		if protocolExampleAt(content, start) {
+		if prefix := visible.String(); protocolExampleAt(prefix, len(prefix)) {
 			visible.WriteString(open)
 			pos = start + len(open)
 			continue
