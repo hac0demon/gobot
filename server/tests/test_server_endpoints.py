@@ -435,10 +435,11 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertFalse(result[6]["cache_hit"])
         self.assertEqual(result[6]["timings"]["prompt_n"], 4)
 
-    def test_snapshot_cache_saves_prompt_boundary_before_generated_tool_output(self):
+    def test_snapshot_cache_uses_first_yielded_token_at_matching_consumed_offset(self):
         server = self.server
         saved = []
         snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
+        cache = SimpleNamespace(offset=0)
 
         class Tokenizer:
             bos_token = None
@@ -454,12 +455,17 @@ class ServerEndpointTests(unittest.TestCase):
                 return []
 
         def stream_generate(**kwargs):
-            kwargs["prompt_progress_callback"](4, 4)
-            return iter([SimpleNamespace(text="<tool_call>...", token=81,
-                                         generation_tokens=1, prompt_tps=20.0,
-                                         generation_tps=10.0, finish_reason="stop")])
+            def responses():
+                # mlx-lm's callback is invoked after _step(y), where the
+                # first lookahead token has already reached the KV cache.
+                cache.offset = 5
+                kwargs["prompt_progress_callback"](4, 4)
+                yield SimpleNamespace(text="<tool_call>...", token=81,
+                                       generation_tokens=1, prompt_tps=20.0,
+                                       generation_tps=10.0, finish_reason="stop")
+            return responses()
 
-        plan = {"cache": None, "prompt_suffix": (31, 32, 33, 34), "identity": "id",
+        plan = {"cache": [cache], "prompt_suffix": (31, 32, 33, 34), "identity": "id",
                 "session_id": "s", "cache_hit_tokens": 0, "cache_status": "miss",
                 "cache_store": snapshot_store}
         config = {"family": "mellum", "backend": "mlx_lm", "max_context_size": 32}
@@ -468,16 +474,127 @@ class ServerEndpointTests(unittest.TestCase):
                 with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
                     with patch.object(server.manager, "state_snapshot_cache", snapshot_store):
                         with patch.object(server.manager, "save_prefix_cache",
-                                          side_effect=lambda _plan, tokens, _rid=None: saved.append(tuple(tokens)) or True):
+                                          side_effect=lambda _plan, tokens, _rid=None: saved.append((tuple(tokens), cache.offset)) or True):
                             with patch.object(server.stats_tracker, "record"):
                                 with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
-                                    server._sync_execute_generation(
+                                    result = server._sync_execute_generation(
                                         model_name="test/mellum",
                                         formatted_messages=[{"role": "user", "content": "hi"}],
-                                        has_image=False, tools=None, max_tokens=2, temperature=0.2,
+                                        has_image=False, tools=None, max_tokens=1, temperature=0.2,
                                         top_p=0.9, session_id="s", thinking=False, request_id="r-snapshot",
                                     )
-        self.assertEqual(saved, [(31, 32, 33, 34)])
+        self.assertEqual(saved, [((31, 32, 33, 34, 81), 5)])
+        self.assertEqual(result[5], "stop")
+        self.assertTrue(result[6]["cache_stored"])
+
+    def test_snapshot_cache_fails_closed_without_callback_or_exact_offset(self):
+        server = self.server
+        saved = []
+        statuses = []
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return "prompt"
+
+            def encode(self, text, **kwargs):
+                return [31, 32, 33, 34]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        for callback_mode, cache_offset in (("missing", 5), ("present", 6), ("mixed", None)):
+            cache = SimpleNamespace(offset=0)
+            second_cache = SimpleNamespace(offset=0)
+            cache_list = [cache] if callback_mode != "mixed" else [cache, second_cache]
+            snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
+            plan = {"cache": cache_list, "prompt_suffix": (31, 32, 33, 34), "identity": "id",
+                    "session_id": "s", "cache_hit_tokens": 0, "cache_status": "miss",
+                    "cache_store": snapshot_store}
+
+            def stream_generate(**kwargs):
+                def responses():
+                    cache.offset = cache_offset if cache_offset is not None else 5
+                    second_cache.offset = 4 if callback_mode == "mixed" else cache.offset
+                    callback = kwargs.get("prompt_progress_callback")
+                    if callback_mode != "missing" and callback:
+                        callback(4, 4)
+                    yield SimpleNamespace(text="x", token=81, generation_tokens=1,
+                                          prompt_tps=20.0, generation_tps=10.0,
+                                          finish_reason="length")
+                return responses()
+
+            with patch.dict(server.MODEL_REGISTRY, {"test/mellum": {
+                    "family": "mellum", "backend": "mlx_lm", "max_context_size": 32}}):
+                with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                    with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                        with patch.object(server.manager, "state_snapshot_cache", snapshot_store):
+                            with patch.object(server.manager, "save_prefix_cache",
+                                              side_effect=lambda *_args: saved.append(callback_mode) or True):
+                                with patch.object(server.stats_tracker, "record"):
+                                    with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                        result = server._sync_execute_generation(
+                                            model_name="test/mellum",
+                                            formatted_messages=[{"role": "user", "content": "hi"}],
+                                            has_image=False, tools=None, max_tokens=1, temperature=0.2,
+                                            top_p=0.9, session_id="s", thinking=False,
+                                            request_id=f"r-snapshot-{callback_mode}",
+                                        )
+            statuses.append(result[6]["cache_status"])
+        self.assertEqual(saved, [])
+        self.assertEqual(statuses, ["not_reusable"] * 3)
+
+    def test_snapshot_cache_cancellation_before_first_yield_never_saves(self):
+        server = self.server
+        saved = []
+        snapshot_store = SimpleNamespace(resident_bytes=0, byte_budget=1024)
+        cache = SimpleNamespace(offset=5)
+
+        class Tokenizer:
+            bos_token = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return "prompt"
+
+            def encode(self, text, **kwargs):
+                return [31, 32, 33, 34]
+
+        class Model:
+            def parameters(self):
+                return []
+
+        def stream_generate(**kwargs):
+            def responses():
+                kwargs["prompt_progress_callback"](4, 4)
+                yield SimpleNamespace(text="x", token=81, generation_tokens=1,
+                                      prompt_tps=20.0, generation_tps=10.0,
+                                      finish_reason="length")
+            return responses()
+
+        plan = {"cache": [cache], "prompt_suffix": (31, 32, 33, 34), "identity": "id",
+                "session_id": "s", "cache_hit_tokens": 0, "cache_status": "miss",
+                "cache_store": snapshot_store}
+        config = {"family": "mellum", "backend": "mlx_lm", "max_context_size": 32}
+        with patch.dict(server.MODEL_REGISTRY, {"test/mellum": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), None, Tokenizer(), {})):
+                with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                    with patch.object(server.manager, "state_snapshot_cache", snapshot_store):
+                        with patch.object(server.manager, "request_cancelled", side_effect=[False, True]):
+                            with patch.object(server.manager, "save_prefix_cache",
+                                              side_effect=lambda *_args: saved.append(True) or True):
+                                with patch.object(server.stats_tracker, "record"):
+                                    with patch.object(sys.modules["mlx_lm"], "stream_generate", side_effect=stream_generate):
+                                        result = server._sync_execute_generation(
+                                            model_name="test/mellum",
+                                            formatted_messages=[{"role": "user", "content": "hi"}],
+                                            has_image=False, tools=None, max_tokens=1, temperature=0.2,
+                                            top_p=0.9, session_id="s", thinking=False,
+                                            request_id="r-snapshot-cancel",
+                                        )
+        self.assertIsNone(result)
+        self.assertEqual(saved, [])
 
     def test_qwen_template_controls_and_prefilled_thinking_reach_parser(self):
         server = self.server

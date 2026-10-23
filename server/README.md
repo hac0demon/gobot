@@ -22,6 +22,10 @@ model-specific:
 - Other Gemma VLM, hybrid, TurboQuant, and speculative routes do not inherit
   Mellum's snapshot eligibility. Their route configuration and runtime cache
   type must be checked before claiming prefix reuse.
+- Mellum snapshots are taken after the first yielded token, once its consumed
+  token ID and every cache offset agree. Native MLX-LM throughput fields keep
+  their native meaning; detached snapshot work adds request latency and can
+  contribute to the interval used for later decode-rate samples.
 - The configured `MLX_PREFIX_CACHE_BYTES` budget is divided between cache
   stores (one third each for exact prefixes, Mellum snapshots, and VLM APC).
   A model warmup loads model weights; it does not by itself establish a
