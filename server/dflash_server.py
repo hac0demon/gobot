@@ -8,7 +8,6 @@ import re
 import uuid
 import time
 import json
-import queue
 import psutil
 import logging
 import statistics
@@ -24,12 +23,12 @@ try:
     from .protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from .runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
     from .speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
-    from .streaming import BoundedTokenChannel, IncrementalProtocolFilter
+    from .streaming import BoundedTokenChannel, ChannelClosed, IncrementalProtocolFilter
 except ImportError:
     from protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
     from speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
-    from streaming import BoundedTokenChannel, IncrementalProtocolFilter
+    from streaming import BoundedTokenChannel, ChannelClosed, IncrementalProtocolFilter
 
 import mlx.core as mx
 from mlx_vlm import load, generate
@@ -781,6 +780,7 @@ def parse_and_clean_tool_calls(response_text: str):
     for parse_error in parsed.errors:
         logger.warning("Tool-call parse error: %s", parse_error)
     return parsed.content, parsed.tool_calls
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -1791,6 +1791,7 @@ async def live_generation_stream(client_request, dialect: str, model_name: str,
                                  request_id: Optional[str], generation_kwargs: dict):
     """Yield live token deltas while the serialized native worker is generating."""
     channel = BoundedTokenChannel(capacity=16)
+    channel.bind_asyncio(asyncio.get_running_loop())
 
     def on_delta(event, cancelled):
         channel.put(event, cancelled)
@@ -1798,6 +1799,7 @@ async def live_generation_stream(client_request, dialect: str, model_name: str,
     generation_kwargs = dict(generation_kwargs)
     generation_kwargs["_on_delta"] = on_delta
     generation = asyncio.create_task(_execute_generation(**generation_kwargs))
+    generation.add_done_callback(lambda _task: channel.close())
     msg_id = f"msg_{uuid.uuid4().hex}"
     completion_id = f"chatcmpl-{uuid.uuid4()}"
     created = int(time.time())
@@ -1826,11 +1828,9 @@ async def live_generation_stream(client_request, dialect: str, model_name: str,
                 generation.cancel()
                 return
             try:
-                item = await asyncio.to_thread(channel.get, 0.1)
-            except queue.Empty:
-                if generation.done():
-                    break
-                continue
+                item = await channel.get_async()
+            except ChannelClosed:
+                break
             if dialect == "openai":
                 delta = {}
                 if item.get("content"):

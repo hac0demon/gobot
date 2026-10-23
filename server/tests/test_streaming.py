@@ -5,7 +5,7 @@ import pathlib
 import threading
 import unittest
 
-from server.streaming import BoundedTokenChannel, IncrementalProtocolFilter
+from server.streaming import BoundedTokenChannel, ChannelClosed, IncrementalProtocolFilter
 from server.protocol import parse_model_output
 
 
@@ -98,6 +98,14 @@ class StreamingPrimitiveTests(unittest.TestCase):
         self.assertEqual(gate.push("nel|>The answer"), {"content": "The answer", "reasoning": "continued thought"})
         self.assertEqual(gate.finish("The answer", "continued thought"), {"content": "", "reasoning": ""})
 
+    def test_prefilled_gemma_reasoning_without_close_remains_reasoning(self):
+        gate = IncrementalProtocolFilter("gemma4", reasoning_prefilled=True)
+        self.assertEqual(gate.push("unfinished private thought"), {"content": "", "reasoning": ""})
+        self.assertEqual(
+            gate.finish("", "unfinished private thought"),
+            {"content": "", "reasoning": "unfinished private thought"},
+        )
+
     def test_qwen_split_reasoning_and_tool_openers_stay_separate(self):
         gate = IncrementalProtocolFilter("qwen3.8")
         self.assertEqual(gate.push("before<th"), {"content": "before", "reasoning": ""})
@@ -136,8 +144,71 @@ class StreamingPrimitiveTests(unittest.TestCase):
         with self.assertRaises(queue.Empty):
             channel.get_nowait()
 
+    def test_async_channel_close_wakes_waiter_promptly(self):
+        async def exercise():
+            channel = BoundedTokenChannel()
+            channel.bind_asyncio(asyncio.get_running_loop())
+            waiter = asyncio.create_task(channel.get_async())
+            await asyncio.sleep(0)
+            channel.close()
+            with self.assertRaises(ChannelClosed):
+                await asyncio.wait_for(waiter, timeout=0.05)
+
+        asyncio.run(exercise())
+
+    def test_async_channel_drains_full_fifo_tail_before_close(self):
+        async def exercise():
+            channel = BoundedTokenChannel(capacity=2)
+            channel.bind_asyncio(asyncio.get_running_loop())
+
+            def produce():
+                for value in range(5):
+                    if not channel.put(value):
+                        return
+                channel.close()
+
+            producer = threading.Thread(target=produce)
+            producer.start()
+            received = []
+            while True:
+                try:
+                    received.append(await asyncio.wait_for(channel.get_async(), timeout=1))
+                except ChannelClosed:
+                    break
+            await asyncio.to_thread(producer.join, 1)
+            self.assertFalse(producer.is_alive())
+            self.assertEqual(received, list(range(5)))
+
+        asyncio.run(exercise())
+
 
 class LiveGenerationStreamTests(unittest.TestCase):
+    def test_completed_generation_wakes_stream_without_poll_delay(self):
+        from server import dflash_server
+
+        async def exercise():
+            async def fake_execute(**kwargs):
+                kwargs["_on_delta"]({"content": "last token"}, lambda: False)
+                return "last token", [], 1, 2, "", "stop", {}
+
+            original = dflash_server._execute_generation
+            dflash_server._execute_generation = fake_execute
+            try:
+                stream = dflash_server.live_generation_stream(None, "openai", "test/model", "r0", {})
+                await anext(stream)  # role chunk
+
+                async def collect():
+                    return [item async for item in stream]
+
+                tail = await asyncio.wait_for(collect(), timeout=0.075)
+                joined = "".join(tail)
+                self.assertIn('"content": "last token"', joined)
+                self.assertIn("[DONE]", joined)
+            finally:
+                dflash_server._execute_generation = original
+
+        asyncio.run(exercise())
+
     def test_first_content_arrives_before_fake_generation_finishes(self):
         from server import dflash_server
 

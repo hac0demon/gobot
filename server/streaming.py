@@ -1,10 +1,15 @@
 """Bounded handoff and conservative protocol gating for generation streams."""
 from __future__ import annotations
 
+import asyncio
 import queue
 import re
 import threading
 from typing import Any, Callable, Optional
+
+
+class ChannelClosed(Exception):
+    """Raised by the async consumer after close and after queued items drain."""
 
 
 class BoundedTokenChannel:
@@ -13,14 +18,36 @@ class BoundedTokenChannel:
     def __init__(self, capacity: int = 16):
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(1, capacity))
         self._closed = threading.Event()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._wakeup: Optional[asyncio.Event] = None
+
+    def bind_asyncio(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Attach a loop-owned wakeup before starting the producer thread."""
+        self._loop = loop
+        self._wakeup = asyncio.Event()
+        if self._closed.is_set() or not self._queue.empty():
+            self._wakeup.set()
+
+    def _signal_async_consumer(self) -> None:
+        loop, wakeup = self._loop, self._wakeup
+        if loop is None or wakeup is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(wakeup.set)
+        except RuntimeError:
+            # The HTTP stream may have been torn down while a native producer
+            # was finishing its final callback.
+            pass
 
     def close(self) -> None:
         self._closed.set()
+        self._signal_async_consumer()
 
     def put(self, value: Any, cancelled: Optional[Callable[[], bool]] = None) -> bool:
         while not self._closed.is_set() and (cancelled is None or not cancelled()):
             try:
                 self._queue.put(value, timeout=0.05)
+                self._signal_async_consumer()
                 return True
             except queue.Full:
                 continue
@@ -31,6 +58,29 @@ class BoundedTokenChannel:
 
     def get_nowait(self) -> Any:
         return self._queue.get_nowait()
+
+    async def get_async(self) -> Any:
+        """Wait without occupying a thread, draining FIFO items before close."""
+        if self._wakeup is None:
+            raise RuntimeError("async token channel must be bound before use")
+        while True:
+            try:
+                return self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            if self._closed.is_set():
+                raise ChannelClosed
+
+            # Clear then recheck to avoid losing a producer notification that
+            # races with Event.clear(). A later put will set the event again.
+            self._wakeup.clear()
+            try:
+                return self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            if self._closed.is_set():
+                raise ChannelClosed
+            await self._wakeup.wait()
 
     def empty(self) -> bool:
         return self._queue.empty()
