@@ -50,6 +50,18 @@ OpenAI, Anthropic-compatible, and Ollama chat requests accept
 template tokenization, generation-prompt creation, and tool definitions;
 `chat_template_kwargs` cannot replace those values.
 
+Configured native MTP routes accept an optional strict integer
+`draft_block_size` from 1 through 8; the profile default is 4. Unsupported
+routes reject this field. For example, an OpenAI-compatible request can include
+`"draft_block_size": 4`. The legacy `dflash_block_size` field is also accepted
+as an MTP alias when `draft_block_size` is absent; sending both fields, or
+sending either field to an unsupported route, returns HTTP 400. The server
+passes the resolved size to MLX-VLM and exposes the installed drafter's
+per-request `rounds`, `accepted`, `drafted`, and `acceptance_rate` counters in
+`prompt_cache.speculation` when those native counters are available. Unavailable
+counters are `null`, not zero. Block-size adaptation remains MLX-VLM's
+implementation; the server does not claim a speedup from configuration alone.
+
 ## Tests and environment
 
 The server tests use Python `unittest` and stub MLX imports for endpoint and

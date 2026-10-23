@@ -17,14 +17,16 @@ from typing import List, Optional, Union, Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 import uvicorn
 try:
     from .protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from .runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
+    from .speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
 except ImportError:
     from protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
     from runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
+    from speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
 
 import mlx.core as mx
 from mlx_vlm import load, generate
@@ -737,6 +739,7 @@ class ChatCompletionRequest(BaseModel):
     p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stream: Optional[bool] = Field(default=False)
     dflash_block_size: Optional[int] = Field(default=None)
+    draft_block_size: Optional[StrictInt] = Field(default=None, ge=1, le=8)
     dflash_reasoning_effort: Optional[str] = Field(default=None)
 
 class AnthropicMessage(BaseModel):
@@ -762,6 +765,7 @@ class AnthropicMessagesRequest(BaseModel):
     p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stream: Optional[bool] = Field(default=False)
     dflash_block_size: Optional[int] = Field(default=None)
+    draft_block_size: Optional[StrictInt] = Field(default=None, ge=1, le=8)
     dflash_reasoning_effort: Optional[str] = Field(default=None)
 
 class OllamaMessage(BaseModel):
@@ -786,6 +790,7 @@ class OllamaChatRequest(BaseModel):
     preserve_thinking: Optional[bool] = None
     reasoning_effort: Optional[str] = None
     chat_template_kwargs: Optional[Dict[str, Any]] = None
+    draft_block_size: Optional[StrictInt] = Field(default=None, ge=1, le=8)
 
 class OllamaShowRequest(BaseModel):
     name: Optional[str] = None
@@ -818,6 +823,7 @@ def _sync_execute_generation_inner(
     top_p: float, 
     session_id: str,
     dflash_block_size: Optional[int] = None,
+    draft_block_size: Optional[int] = None,
     dflash_reasoning_effort: Optional[str] = None,
     top_k: Optional[int] = None,
     thinking: Any = None,
@@ -839,6 +845,30 @@ def _sync_execute_generation_inner(
     model_last_accessed[friendly_name] = time.time()
     config_data = MODEL_REGISTRY[friendly_name]
     logger.info("Starting inference request_id=%s model=%s", request_id or "(unset)", friendly_name)
+    is_mtp_profile = config_data.get("draft_kind") == "mtp"
+    has_dflash_profile = bool(config_data.get("draft_model")) and not is_mtp_profile
+    if draft_block_size is not None and not is_mtp_profile:
+        raise HTTPException(status_code=400, detail="draft_block_size is supported only by configured MTP models.")
+    if is_mtp_profile:
+        if not config_data.get("draft_model"):
+            raise HTTPException(status_code=400, detail="This model profile has no configured MTP drafter.")
+        if draft_block_size is not None and dflash_block_size is not None:
+            raise HTTPException(status_code=400, detail="Use only one of draft_block_size or dflash_block_size for an MTP model.")
+        requested_mtp_block_size = draft_block_size if draft_block_size is not None else dflash_block_size
+        try:
+            effective_draft_block_size = resolve_draft_block_size(
+                requested_mtp_block_size, default=config_data.get("draft_block_size", 4)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    else:
+        effective_draft_block_size = None
+        dflash_available = (
+            has_dflash_profile and HAS_DFLASH and top_k is None
+            and _supports_keyword(stream_dflash_generate, "prefill_step_size")
+        )
+        if dflash_block_size is not None and not dflash_available:
+            raise HTTPException(status_code=400, detail="dflash_block_size is unsupported for this model route.")
     template_defaults = dict(config_data.get("chat_template_defaults") or {})
     if config_data.get("default_reasoning") and "enable_thinking" not in template_defaults:
         template_defaults["enable_thinking"] = True
@@ -859,6 +889,8 @@ def _sync_execute_generation_inner(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     model, draft_model, processor, config_obj = manager.get_model_bundle(friendly_name, text_only=(not has_image))
+    if is_mtp_profile and draft_model is None:
+        raise HTTPException(status_code=400, detail="The configured MTP drafter is unavailable.")
     
     try:
         template_input = template_messages(formatted_messages, config_data.get("family", "generic"))
@@ -960,6 +992,18 @@ def _sync_execute_generation_inner(
         generated_token_ids = []
         
         is_mtp = config_data.get("draft_kind") == "mtp"
+        speculation_snapshot = (
+            snapshot_speculation_stats(draft_model) if is_mtp and draft_model is not None else None
+        )
+        speculation_metrics = None
+        if is_mtp:
+            speculation_metrics = {
+                "draft_block_size": effective_draft_block_size,
+                "rounds": None,
+                "accepted": None,
+                "drafted": None,
+                "acceptance_rate": None,
+            }
         apc_manager = None
         apc_stats_before = None
         apc_status = None
@@ -1050,7 +1094,7 @@ def _sync_execute_generation_inner(
                 if draft_model and is_mtp:
                     gen_kwargs["draft_model"] = draft_model
                     gen_kwargs["draft_kind"] = "mtp"
-                    gen_kwargs["draft_block_size"] = config_data.get("draft_block_size", 4)
+                    gen_kwargs["draft_block_size"] = effective_draft_block_size
 
                 generation_result = generate(**gen_kwargs)
                 if manager.request_cancelled(cancellation_id):
@@ -1074,6 +1118,11 @@ def _sync_execute_generation_inner(
                 prefill_tps = getattr(generation_result, "prompt_tps", None)
                 gen_tps = getattr(generation_result, "generation_tps", None)
                 native_finish_reason = getattr(generation_result, "finish_reason", None)
+                if is_mtp:
+                    speculation_metrics = {
+                        "draft_block_size": effective_draft_block_size,
+                        **speculation_stats_since(draft_model, speculation_snapshot),
+                    }
                 if apc_manager is not None:
                     cache_plan["cache_hit_tokens"] = int(getattr(generation_result, "cached_tokens", 0) or 0)
                     cache_plan["cache_status"] = "hit" if cache_plan["cache_hit_tokens"] else apc_status
@@ -1270,6 +1319,8 @@ def _sync_execute_generation_inner(
                 "predicted_ms": (gen_tokens * 1000.0 / gen_tps) if gen_tokens is not None and gen_tps and gen_tps > 0 else None,
             },
         }
+        if speculation_metrics is not None:
+            metrics["speculation"] = speculation_metrics
         return parsed.content, parsed.tool_calls, prompt_tokens, gen_tokens, parsed.reasoning, parsed.finish_reason, metrics
 
     except HTTPException:
@@ -1673,6 +1724,7 @@ async def chat_completions(request: ChatCompletionRequest, client_request: Reque
         top_p=request.p if request.p is not None else request.top_p,
         session_id=request.session_id or request.user,
         dflash_block_size=request.dflash_block_size,
+        draft_block_size=request.draft_block_size,
         dflash_reasoning_effort=request.dflash_reasoning_effort,
         top_k=request.top_k,
         thinking=request.thinking,
@@ -1787,6 +1839,7 @@ async def anthropic_messages(request: AnthropicMessagesRequest, client_request: 
         top_p=request.p if request.p is not None else request.top_p,
         session_id=request.session_id or session_id,
         dflash_block_size=request.dflash_block_size,
+        draft_block_size=request.draft_block_size,
         dflash_reasoning_effort=request.dflash_reasoning_effort,
         top_k=request.top_k,
         thinking=request.thinking,
@@ -1959,6 +2012,10 @@ async def ollama_chat(request: OllamaChatRequest, client_request: Request = None
         top_p=top_p,
         session_id=None,
         dflash_block_size=opts.get("dflash_block_size"),
+        draft_block_size=(
+            request.draft_block_size if request.draft_block_size is not None
+            else opts.get("draft_block_size")
+        ),
         dflash_reasoning_effort=opts.get("dflash_reasoning_effort"),
         top_k=top_k,
         thinking=(request.thinking if request.thinking is not None else opts.get("enable_thinking")),

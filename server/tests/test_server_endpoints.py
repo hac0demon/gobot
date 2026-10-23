@@ -57,7 +57,7 @@ class ServerEndpointTests(unittest.TestCase):
             tools=[], max_tokens=20, temperature=0.2, top_p=0.9, p=None, top_k=None,
             user=None, session_id="session-1", request_id="req-1", thinking={"type": "enabled"},
             preserve_thinking=True, reasoning_effort="low", chat_template_kwargs={"custom": "kept"},
-            stream=False, dflash_block_size=None, dflash_reasoning_effort=None,
+            stream=False, dflash_block_size=None, draft_block_size=None, dflash_reasoning_effort=None,
         )
         cache_metrics = {"cache_status": "hit", "cached_tokens": 2, "cache_hit": True,
                          "timings": {"prompt_n": 3, "predicted_n": 4, "prompt_ms": 1.5}}
@@ -105,6 +105,7 @@ class ServerEndpointTests(unittest.TestCase):
             chat_template_kwargs={}, options={
                 "enable_thinking": True, "preserve_thinking": True,
                 "reasoning_effort": "medium", "chat_template_kwargs": {"custom": "nested"},
+                "draft_block_size": 5,
             },
         )
         with patch.object(server, "_execute_generation_for_request", execute):
@@ -114,6 +115,7 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertFalse(ollama_kwargs["preserve_thinking"])
         self.assertEqual(ollama_kwargs["reasoning_effort"], "low")
         self.assertEqual(ollama_kwargs["chat_template_kwargs"], {})
+        self.assertEqual(ollama_kwargs["draft_block_size"], 5)
 
     def test_template_request_fields_are_typed_and_reserved_fields_cannot_be_overridden(self):
         request = self.server.ChatCompletionRequest(
@@ -142,6 +144,81 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 400)
         self.assertIn("server-controlled fields: tools", str(raised.exception.detail))
         load_model.assert_not_called()
+
+    def test_explicit_draft_block_size_is_strict_and_mtp_only(self):
+        for value in (True, 1.0, "4", 0, 9):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.server.ChatCompletionRequest(
+                        model="test/gemma", messages=[], draft_block_size=value
+                    )
+
+        load_model = Mock()
+        with patch.dict(self.server.MODEL_REGISTRY, {
+            "test/plain": {"family": "mellum", "backend": "mlx_lm"}
+        }):
+            with patch.object(self.server.manager, "get_model_bundle", load_model):
+                with self.assertRaises(self.server.HTTPException) as raised:
+                    self.server._sync_execute_generation_inner(
+                        model_name="test/plain", formatted_messages=[], has_image=False, tools=None,
+                        max_tokens=1, temperature=0.1, top_p=1.0, session_id=None,
+                        draft_block_size=3,
+                    )
+        self.assertEqual(raised.exception.status_code, 400)
+        load_model.assert_not_called()
+
+    def test_mtp_request_block_size_reaches_native_generator_and_reports_real_delta(self):
+        server = self.server
+        generated = []
+        drafter = object()
+
+        class Model:
+            def parameters(self):
+                return []
+
+        class Processor:
+            def encode(self, text, **kwargs):
+                return [1, 2, 3]
+
+        def render(*args, **kwargs):
+            return "gemma prompt"
+
+        def generate(**kwargs):
+            generated.append(kwargs)
+            return SimpleNamespace(text="Done", prompt_tokens=3, generation_tokens=2,
+                                   prompt_tps=20.0, generation_tps=10.0, finish_reason="stop")
+
+        config = {
+            "family": "gemma4", "tool_call_parser": "gemma4", "backend": "mlx_vlm",
+            "vision": True, "draft_kind": "mtp", "draft_model": "/draft", "draft_block_size": 4,
+            "max_context_size": 32,
+        }
+        plan = {"cache": None, "prompt_suffix": (1, 2, 3), "identity": None,
+                "session_id": "s", "cache_hit_tokens": 0, "cache_status": "disabled"}
+        with patch.dict(server.MODEL_REGISTRY, {"test/gemma-mtp": config}):
+            with patch.object(server.manager, "get_model_bundle", return_value=(Model(), drafter, Processor(), {})):
+                with patch.object(server, "apply_chat_template", side_effect=render):
+                    with patch.object(server.manager, "prepare_prefix_cache", return_value=plan):
+                        with patch.object(server.stats_tracker, "record"):
+                            with patch.object(server, "snapshot_speculation_stats", return_value=(2, 1.0, 4)):
+                                with patch.object(server, "speculation_stats_since", return_value={
+                                    "rounds": 3, "accepted": 7, "drafted": 12,
+                                    "acceptance_rate": 7 / 12,
+                                }):
+                                    with patch.object(server, "generate", side_effect=generate):
+                                        result = server._sync_execute_generation(
+                                            model_name="test/gemma-mtp",
+                                            formatted_messages=[{"role": "user", "content": "hi"}],
+                                            has_image=False, tools=None, max_tokens=8, temperature=0.2,
+                                            top_p=0.9, session_id="s", thinking=True, draft_block_size=6,
+                                            request_id="r-mtp",
+                                        )
+        self.assertEqual(generated[0]["draft_kind"], "mtp")
+        self.assertEqual(generated[0]["draft_block_size"], 6)
+        self.assertEqual(result[6]["speculation"], {
+            "draft_block_size": 6, "rounds": 3, "accepted": 7, "drafted": 12,
+            "acceptance_rate": 7 / 12,
+        })
 
     def test_openai_invalid_content_returns_400_before_generation(self):
         request = SimpleNamespace(model="broadcom/mellum-2.1", stream=False,
