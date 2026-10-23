@@ -97,6 +97,10 @@ func (s *SecurityGuard) SetNonInteractive(nonInteractive bool) {
 	s.nonInteractive = nonInteractive
 }
 
+func (s *SecurityGuard) IsNonInteractive() bool {
+	return s != nil && s.nonInteractive
+}
+
 func drainStdin() {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {

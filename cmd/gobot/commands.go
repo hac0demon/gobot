@@ -21,6 +21,7 @@ import (
 )
 
 var instructionFiles = []string{
+	"AGENTS.md",
 	"AGENT.md",
 	".agentinstructions",
 	"instructions.md",

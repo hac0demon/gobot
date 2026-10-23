@@ -265,6 +265,7 @@ func main() {
 					MaxContextLength:  maxContextLength,
 					ModelsConfig:      modelsCfg,
 					SessionDir:        sessionDir,
+					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
 
@@ -312,6 +313,7 @@ func main() {
 					MaxContextLength:  maxContextLength,
 					ModelsConfig:      modelsCfg,
 					SessionDir:        sessionDir,
+					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
 				handleRunTasksCommand(context.Background(), loopCtx)
@@ -387,6 +389,7 @@ func main() {
 					MaxContextLength:  maxContextLength,
 					ModelsConfig:      modelsCfg,
 					SessionDir:        sessionDir,
+					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
 
@@ -440,6 +443,7 @@ func main() {
 					MaxContextLength:  maxContextLength,
 					ModelsConfig:      modelsCfg,
 					SessionDir:        sessionDir,
+					SessionID:         sessionID,
 					DisableEscalation: disableEscalationState,
 				}
 
@@ -483,6 +487,7 @@ func main() {
 			MaxContextLength:  maxContextLength,
 			ModelsConfig:      modelsCfg,
 			SessionDir:        sessionDir,
+			SessionID:         sessionID,
 			DisableEscalation: disableEscalationState,
 		}
 

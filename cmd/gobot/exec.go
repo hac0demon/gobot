@@ -4,14 +4,19 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"gobot/pkg/agent"
 	"gobot/pkg/config"
+	gobotCtx "gobot/pkg/context"
 	"gobot/pkg/events"
+	"gobot/pkg/experience"
 	"gobot/pkg/prompts"
+	"gobot/pkg/rules"
+	"gobot/pkg/skills"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
 )
@@ -26,7 +31,7 @@ func runHeadlessExec(args []string) {
 
 	_ = execFlags.Parse(args)
 
-	sessionID := fmt.Sprintf("exec_%s", time.Now().Format("20060102_150405"))
+	sessionID := newHeadlessSessionID()
 	emitter := &events.Emitter{
 		Format:    *outputFormat,
 		SessionID: sessionID,
@@ -53,19 +58,6 @@ func runHeadlessExec(args []string) {
 		os.Exit(1)
 	}
 
-	// 2. Security Guard Setup (Non-Interactive Fail-Fast)
-	security := agent.NewSecurityGuard()
-	switch *modeFlag {
-	case "accept-edits":
-		security.SetMode(agent.ModeAcceptEdits)
-	case "plan":
-		security.SetMode(agent.ModePlan)
-	case "manual":
-		security.SetMode(agent.ModeManual)
-	default:
-		security.SetMode(agent.ModeAuto)
-	}
-
 	// 3. System Initialization
 	modelsCfg, err := config.LoadModelsConfig()
 	if err != nil {
@@ -79,30 +71,12 @@ func runHeadlessExec(args []string) {
 	targetModel := modelsCfg.DefaultLocalModel
 	maxCtx := agent.GetModelContextLength(client, agent.GetBaseURL(), targetModel)
 
-	registry := tools.NewRegistry()
-	tools.RegisterDefaultTools(registry)
-	tools.RegisterGitTools(registry)
-
-	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
-	commonPrompt, _ := promptManager.LoadCommonPrompt()
-
-	messages := []types.Message{
-		{Role: "system", Content: commonPrompt},
-		{Role: "user", Content: taskPrompt},
+	loopCtx, err := newHeadlessLoopContext(sessionID, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, *modeFlag)
+	if err != nil {
+		emitter.Emit(events.EventError, fmt.Sprintf("Failed initializing headless session: %v", err))
+		os.Exit(1)
 	}
-
-	loopCtx := &agent.LoopContext{
-		HTTPClient:       client,
-		LLMClient:        llmClient,
-		ModelID:          &targetModel,
-		Registry:         registry,
-		Security:         security,
-		Messages:         &messages,
-		MaxContextLength: maxCtx,
-		ModelsConfig:     modelsCfg,
-		SessionDir:       filepath.Join(".gobot", "sessions", sessionID),
-		Emitter:          emitter,
-	}
+	security := loopCtx.Security
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutSec)*time.Second)
 	defer cancel()
@@ -134,4 +108,79 @@ func runHeadlessExec(args []string) {
 		"status": "success",
 	})
 	os.Exit(0)
+}
+
+func newHeadlessSessionID() string {
+	return fmt.Sprintf("exec_%s_%s", time.Now().Format("20060102_150405"), types.NewRequestID()[4:])
+}
+
+func newHeadlessLoopContext(
+	sessionID, taskPrompt, targetModel string,
+	maxCtx int,
+	modelsCfg *config.ModelsConfig,
+	client *http.Client,
+	llmClient types.LLMClient,
+	emitter *events.Emitter,
+	mode string,
+) (*agent.LoopContext, error) {
+	security := agent.NewSecurityGuard()
+	security.SetNonInteractive(true)
+	switch mode {
+	case "accept-edits":
+		security.SetMode(agent.ModeAcceptEdits)
+	case "plan":
+		security.SetMode(agent.ModePlan)
+	case "manual":
+		security.SetMode(agent.ModeManual)
+	default:
+		security.SetMode(agent.ModeAuto)
+	}
+
+	registry := tools.NewRegistry()
+	tools.RegisterDefaultTools(registry)
+	tools.RegisterGitTools(registry)
+	expStore, _ := experience.NewStore("")
+	registry.Register(experience.NewTool(expStore))
+	ruleRegistry := rules.NewRegistry()
+	registry.Register(&tools.ReadLocalFileTool{RuleReg: ruleRegistry})
+
+	sessionDir := filepath.Join(".gobot", "sessions", sessionID)
+	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+		return nil, fmt.Errorf("create session directory: %w", err)
+	}
+	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
+	sessionPromptPath, err := promptManager.CreateSessionPrompt(sessionDir)
+	if err != nil {
+		return nil, fmt.Errorf("initialize session prompt: %w", err)
+	}
+	dynamicSystemPrompt, err := promptManager.LoadSessionPrompt(sessionPromptPath)
+	if err != nil {
+		dynamicSystemPrompt, err = promptManager.LoadCommonPrompt()
+		if err != nil {
+			return nil, fmt.Errorf("load common prompt: %w", err)
+		}
+	}
+	skillsLoader := skills.NewLoader()
+	discoveredSkills, _ := skillsLoader.Discover()
+	fullSystemContent := dynamicSystemPrompt + loadProjectInstructions() + loadClaudeRules() + promptManager.DiscoverNestedPrompts() + skillsLoader.BuildSkillsContext(discoveredSkills)
+	userTurnContent := taskPrompt
+	if memoryContext := experience.NewInjector(expStore).BuildMemoryContext(taskPrompt); memoryContext != "" {
+		userTurnContent += "\n\n--- DYNAMIC CONTEXT (TAIL) ---\n[RELEVANT MEMORY CONTEXT]:\n" + memoryContext
+	}
+	messages := []types.Message{{Role: "system", Content: fullSystemContent}, {Role: "user", Content: userTurnContent}}
+	return &agent.LoopContext{
+		HTTPClient:       client,
+		LLMClient:        llmClient,
+		ModelID:          &targetModel,
+		Registry:         registry,
+		Security:         security,
+		Messages:         &messages,
+		MaxContextLength: maxCtx,
+		ModelsConfig:     modelsCfg,
+		CtxManager:       gobotCtx.NewContextManager(64, maxCtx, client, agent.GetBaseURL(), promptManager),
+		PromptManager:    promptManager,
+		SessionDir:       sessionDir,
+		SessionID:        sessionID,
+		Emitter:          emitter,
+	}, nil
 }
