@@ -68,6 +68,7 @@ type fusionSession struct {
 	configLoader   func() (*config.FusionProviderConfig, error)
 	orchestratorFn fusionOrchestratorFactory
 	workerMode     *agent.OperatingMode
+	shellSandbox   *config.ShellSandboxConfig
 
 	config        *config.FusionProviderConfig
 	orchestrator  fusionOrchestrator
@@ -151,9 +152,13 @@ func (s *fusionSession) configure() error {
 		workerID := s.sessionID + "_fusion_" + task.ID
 		workerDir := filepath.Join(s.sessionDir, "fusion", task.ID)
 		workerPrompt := fmt.Sprintf("[USER GOAL]\n%s\n\n[SUBTASK]\n%s", task.OriginalGoal, task.Prompt)
+		workerSandbox := []config.ShellSandboxConfig(nil)
+		if s.shellSandbox != nil {
+			workerSandbox = append(workerSandbox, *s.shellSandbox)
+		}
 		workerContext, jobs, err := newHeadlessLoopContextAt(
 			workerID, workerDir, workerPrompt, cfg.Worker.Model, cfg.Worker.ContextLength,
-			s.modelsConfig, workerClient, provider, nil, "auto", true,
+			s.modelsConfig, workerClient, provider, nil, "auto", true, workerSandbox...,
 		)
 		if err != nil {
 			return nil, err

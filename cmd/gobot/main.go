@@ -43,6 +43,8 @@ func main() {
 	maxMsgs := flag.Int("max-messages", 64, "Maximum conversation turns before trimming")
 	disableEscalationFlag := flag.Bool("no-escalation", false, "Disable automatic model tier escalation")
 	resumeFlag := flag.Bool("resume", false, "Interactive menu to select and resume a previous session")
+	sandboxFlag := flag.Bool("sandbox", false, "Contain shell subprocesses in the OS sandbox")
+	sandboxNoNetworkFlag := flag.Bool("sandbox-no-network", false, "Disable network access for sandboxed shell subprocesses")
 
 	// 2. Discover available MCP servers and register dynamic --mcp-<name> flags BEFORE flag.Parse()
 	mcpManager := mcp.NewManager()
@@ -68,6 +70,24 @@ func main() {
 	modelsCfg, err := config.LoadModelsConfig()
 	if err != nil {
 		fmt.Printf("\033[33m[Warning] Models config error: %v. Using defaults.\033[0m\n", err)
+	}
+	sandboxConfig, err := config.ResolveShellSandboxConfig(*sandboxFlag, *sandboxNoNetworkFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid shell sandbox configuration: %v\n", err)
+		os.Exit(2)
+	}
+	projectRoot, rootErr := os.Getwd()
+	if rootErr != nil && sandboxConfig.Enabled {
+		fmt.Fprintf(os.Stderr, "Could not resolve workspace root: %v\n", rootErr)
+		os.Exit(1)
+	}
+	if rootErr != nil {
+		projectRoot = ""
+	}
+	shellSandbox, err := newShellSandbox(sandboxConfig, projectRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not initialize shell sandbox: %v\n", err)
+		os.Exit(1)
 	}
 
 	client := agent.NewConfiguredHTTPClient(*timeoutSec)
@@ -109,7 +129,6 @@ func main() {
 		sessionDir = filepath.Join(baseSessionsDir, sessionID)
 		_ = os.MkdirAll(sessionDir, 0755)
 	}
-	projectRoot, _ := os.Getwd()
 	historyWarningShown := false
 	if err := configureTerminalHistory(projectRoot); err != nil {
 		fmt.Printf("\033[33m[Warning] Could not configure input history: %v\033[0m\n", err)
@@ -124,7 +143,11 @@ func main() {
 
 	security := agent.NewSecurityGuard()
 	registry := tools.NewRegistry()
-	tools.RegisterDefaultTools(registry)
+	if shellSandbox != nil {
+		tools.RegisterDefaultToolsWithSandbox(registry, shellSandbox)
+	} else {
+		tools.RegisterDefaultTools(registry)
+	}
 	tools.RegisterGitTools(registry)
 	registry.Register(experience.NewTool(expStore))
 
@@ -144,9 +167,13 @@ func main() {
 		return
 	}
 	cliRuntime.registerTools(registry)
+	if err := attachShellSandbox(cliRuntime.jobs, shellSandbox); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not configure shell job sandbox: %v\n", err)
+		os.Exit(1)
+	}
 	inspector := &inspectCommands{
 		workspace: projectRoot, sessionID: sessionID, model: modelID,
-		context: maxContextLength, messages: &messages, registry: registry,
+		context: maxContextLength, messages: &messages, registry: registry, sandbox: sandboxConfig,
 	}
 	cliRuntime.setInspector(inspector, os.Stdout)
 	defer func() {
@@ -160,6 +187,9 @@ func main() {
 	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
 	sessionPromptPath, _ := promptManager.CreateSessionPrompt(sessionDir)
 	fusionMode := newFusionSession(projectRoot, sessionID, sessionDir, registry, modelsCfg, *timeoutSec, *maxMsgs, promptManager)
+	if sandboxConfig.Enabled {
+		fusionMode.shellSandbox = &sandboxConfig
+	}
 	fusionCommand := fusionToolCommand(fusionMode)
 	fusionCommand.on = func() error {
 		mode := security.GetMode()
@@ -178,6 +208,7 @@ func main() {
 	fmt.Println("==================================================")
 	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \033[1m%d\033[0m\n", agent.GetBaseURL(), modelID, maxContextLength)
 	fmt.Printf("🛠️  Active Tools: \033[1m%d Registered (%d MCP Tools)\033[0m\n", len(registry.GetDefinitions()), mcpCount)
+	fmt.Printf("🧱 %s\n", formatShellSandboxStatus(sandboxConfig))
 	fmt.Printf("💻 Skills:       %d Loaded | 📜 Session: \033[36m%s\033[0m (%d msgs)\n", len(discoveredSkills), sessionID, len(messages))
 	fmt.Println("--------------------------------------------------")
 	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
@@ -607,7 +638,7 @@ func main() {
 			}
 		}
 
-		if tryDirectExecution(input, security) {
+		if tryDirectExecutionWithSandbox(input, security, shellSandbox) {
 			fmt.Println()
 			continue
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gobot/pkg/agent"
+	"gobot/pkg/tools"
 	"gobot/pkg/types"
 )
 
@@ -40,6 +41,10 @@ func readInput(reader *bufio.Reader, security *agent.SecurityGuard) (string, err
 }
 
 func tryDirectExecution(input string, security *agent.SecurityGuard) bool {
+	return tryDirectExecutionWithSandbox(input, security, nil)
+}
+
+func tryDirectExecutionWithSandbox(input string, security *agent.SecurityGuard, sandbox *tools.ShellSandbox) bool {
 	if strings.ContainsAny(input, "\r\n") {
 		return false
 	}
@@ -63,12 +68,23 @@ func tryDirectExecution(input string, security *agent.SecurityGuard) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", trimmed)
+	var cmd *exec.Cmd
+	var err error
+	if sandbox != nil {
+		cmd, err = sandbox.Command(ctx, "/bin/sh", "-c", trimmed)
+		if err != nil {
+			fmt.Printf("\n\033[31m❌ Sandboxed command setup failed: %v\033[0m\n", err)
+			return true
+		}
+		defer sandbox.CleanupCommand(cmd)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", trimmed)
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
-	err := cmd.Run()
+	err = cmd.Run()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			fmt.Printf("\n\033[31m❌ Command timed out after 3 minutes\033[0m\n")

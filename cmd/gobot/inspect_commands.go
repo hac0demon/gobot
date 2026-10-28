@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"gobot/pkg/agent"
+	"gobot/pkg/config"
 	"gobot/pkg/tools"
 	"gobot/pkg/types"
 )
@@ -34,6 +35,7 @@ type inspectCommands struct {
 	metrics    *agent.SessionMetrics
 	task       *agent.TaskStateStore
 	jobs       *tools.ShellJobTools
+	sandbox    config.ShellSandboxConfig
 	fusion     *fusionCommand
 	syncFusion func(*agent.LoopContext)
 }
@@ -254,8 +256,9 @@ func (c *inspectCommands) showStatus(out io.Writer) error {
 			Profile tools.ToolProfile `json:"profile"`
 			Enabled []string          `json:"enabled,omitempty"`
 		} `json:"tools"`
+		Sandbox config.ShellSandboxConfig `json:"shell_sandbox"`
 	}
-	value := status{SessionID: c.sessionID, Model: c.model}
+	value := status{SessionID: c.sessionID, Model: c.model, Sandbox: c.sandbox}
 	value.TaskState = "no_active_task"
 	if c.task != nil {
 		if loaded, err := c.task.Load(); err == nil {

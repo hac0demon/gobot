@@ -34,6 +34,8 @@ func runHeadlessExec(args []string) int {
 	modeFlag := execFlags.String("mode", "auto", "Security mode: auto, accept-edits, plan, manual")
 	timeoutSec := execFlags.Int("timeout", 1200, "Execution timeout in seconds")
 	fusionFlag := execFlags.Bool("fusion", false, "Enable configured Fusion orchestration for this run")
+	sandboxFlag := execFlags.Bool("sandbox", false, "Contain shell subprocesses in the OS sandbox")
+	sandboxNoNetworkFlag := execFlags.Bool("sandbox-no-network", false, "Disable network access for sandboxed shell subprocesses")
 
 	_ = execFlags.Parse(args)
 
@@ -53,12 +55,20 @@ func runHeadlessExec(args []string) int {
 		os.Stdout = os.Stderr
 		defer func() { os.Stdout = stdout }()
 	}
+	sandboxConfig, err := config.ResolveShellSandboxConfig(*sandboxFlag, *sandboxNoNetworkFlag)
+	if err != nil {
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("invalid shell sandbox configuration: %w", err))
+		return 1
+	}
 
 	if *outputFormat == "stream-json" {
 		emitter.Emit(events.EventSessionStart, map[string]string{
-			"mode":   *modeFlag,
-			"output": *outputFormat,
+			"mode":          *modeFlag,
+			"output":        *outputFormat,
+			"shell_sandbox": formatShellSandboxStatus(sandboxConfig),
 		})
+	} else if *outputFormat == "text" {
+		fmt.Fprintln(os.Stderr, formatShellSandboxStatus(sandboxConfig))
 	}
 
 	// 1. Validate Input Source
@@ -128,7 +138,7 @@ func runHeadlessExec(args []string) int {
 		maxCtx = agent.GetModelContextLength(client, agent.GetBaseURL(), targetModel)
 	}
 
-	loopCtx, shellJobs, err := newHeadlessLoopContext(sessionID, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, *modeFlag)
+	loopCtx, shellJobs, err := newHeadlessLoopContext(sessionID, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, *modeFlag, sandboxConfig)
 	if err != nil {
 		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed initializing headless session: %w", err))
 		return 1
@@ -141,6 +151,9 @@ func runHeadlessExec(args []string) int {
 			return 1
 		}
 		fusionMode = newFusionSession(workspaceRoot, sessionID, loopCtx.SessionDir, loopCtx.Registry, modelsCfg, *timeoutSec, 64, loopCtx.PromptManager)
+		if sandboxConfig.Enabled {
+			fusionMode.shellSandbox = &sandboxConfig
+		}
 		fusionMode.workerMode = explicitFusionWorkerMode(*modeFlag)
 		if err := fusionMode.enable(); err != nil {
 			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("enable Fusion mode: %w", err))
@@ -187,20 +200,26 @@ func runHeadlessExec(args []string) int {
 	}
 
 	if *outputFormat == "stream-json" {
-		emitter.Emit(events.EventTurnComplete, map[string]string{"status": "success"})
+		emitter.Emit(events.EventTurnComplete, map[string]string{
+			"status": "success", "shell_sandbox": formatShellSandboxStatus(sandboxConfig),
+		})
 	} else if *outputFormat == "json" {
-		_ = json.NewEncoder(stdout).Encode(headlessResult{SessionID: sessionID, Status: "success", Message: latestAssistantMessage(loopCtx.Messages)})
+		_ = json.NewEncoder(stdout).Encode(headlessResult{
+			SessionID: sessionID, Status: "success", Message: latestAssistantMessage(loopCtx.Messages),
+			ShellSandbox: sandboxConfig,
+		})
 	}
 	return 0
 }
 
 type headlessResult struct {
-	SessionID string                 `json:"session_id"`
-	Status    agent.TaskStatus       `json:"status"`
-	Message   string                 `json:"message,omitempty"`
-	Error     string                 `json:"error,omitempty"`
-	Question  *agent.QuestionRequest `json:"question,omitempty"`
-	Evidence  string                 `json:"evidence,omitempty"`
+	SessionID    string                    `json:"session_id"`
+	Status       agent.TaskStatus          `json:"status"`
+	Message      string                    `json:"message,omitempty"`
+	Error        string                    `json:"error,omitempty"`
+	Question     *agent.QuestionRequest    `json:"question,omitempty"`
+	Evidence     string                    `json:"evidence,omitempty"`
+	ShellSandbox config.ShellSandboxConfig `json:"shell_sandbox,omitempty"`
 }
 
 func latestAssistantMessage(messages *[]types.Message) string {
@@ -248,9 +267,10 @@ func newHeadlessLoopContext(
 	llmClient types.LLMClient,
 	emitter *events.Emitter,
 	mode string,
+	sandboxConfigs ...config.ShellSandboxConfig,
 ) (*agent.LoopContext, *tools.ShellJobTools, error) {
 	sessionDir := filepath.Join(".gobot", "sessions", sessionID)
-	return newHeadlessLoopContextAt(sessionID, sessionDir, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, mode, false)
+	return newHeadlessLoopContextAt(sessionID, sessionDir, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, mode, false, sandboxConfigs...)
 }
 
 func newHeadlessLoopContextAt(
@@ -262,6 +282,7 @@ func newHeadlessLoopContextAt(
 	emitter *events.Emitter,
 	mode string,
 	privateSession bool,
+	sandboxConfigs ...config.ShellSandboxConfig,
 ) (*agent.LoopContext, *tools.ShellJobTools, error) {
 	security := agent.NewSecurityGuard()
 	security.SetNonInteractive(true)
@@ -277,7 +298,6 @@ func newHeadlessLoopContextAt(
 	}
 
 	registry := tools.NewRegistry()
-	tools.RegisterDefaultTools(registry)
 	tools.RegisterGitTools(registry)
 	expStore, _ := experience.NewStore("")
 	registry.Register(experience.NewTool(expStore))
@@ -295,10 +315,27 @@ func newHeadlessLoopContextAt(
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
+	sandboxConfig := config.ShellSandboxConfig{}
+	if len(sandboxConfigs) > 0 {
+		sandboxConfig = sandboxConfigs[0]
+	}
+	shellSandbox, err := newShellSandbox(sandboxConfig, workspaceRoot)
+	if err != nil {
+		return nil, nil, fmt.Errorf("initialize shell sandbox: %w", err)
+	}
+	if shellSandbox != nil {
+		tools.RegisterDefaultToolsWithSandbox(registry, shellSandbox)
+	} else {
+		tools.RegisterDefaultTools(registry)
+	}
 	registry.Register(&tools.ApplyPatchTool{WorkspaceRoot: workspaceRoot})
 	shellJobs, err := tools.NewShellJobTools(sessionDir, workspaceRoot)
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize session shell jobs: %w", err)
+	}
+	if err := attachShellSandbox(shellJobs, shellSandbox); err != nil {
+		_ = shellJobs.Close()
+		return nil, nil, fmt.Errorf("configure shell job sandbox: %w", err)
 	}
 	registry.RegisterMulti(shellJobs)
 	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
