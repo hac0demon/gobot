@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"gobot/pkg/acp"
 	"gobot/pkg/agent"
 	"gobot/pkg/config"
 	gobotCtx "gobot/pkg/context"
@@ -26,6 +27,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "fusion-mcp" {
+		if err := acp.ServeMCPStdioFromEnv(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "exec" {
 		os.Exit(runHeadlessExec(os.Args[2:]))
 	}
@@ -151,6 +159,20 @@ func main() {
 
 	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
 	sessionPromptPath, _ := promptManager.CreateSessionPrompt(sessionDir)
+	fusionMode := newFusionSession(projectRoot, sessionID, sessionDir, registry, modelsCfg, *timeoutSec, *maxMsgs, promptManager)
+	fusionCommand := fusionToolCommand(fusionMode)
+	fusionCommand.on = func() error {
+		mode := security.GetMode()
+		if mode != agent.ModeAuto {
+			selected := mode
+			fusionMode.workerMode = &selected
+		} else {
+			fusionMode.workerMode = nil
+		}
+		return fusionMode.enable()
+	}
+	inspector.fusion = fusionCommand
+	inspector.syncFusion = fusionMode.apply
 
 	ctxManager := gobotCtx.NewContextManager(*maxMsgs, maxContextLength, client, agent.GetBaseURL(), promptManager)
 	fmt.Println("==================================================")
@@ -267,6 +289,9 @@ func main() {
 						return fmt.Errorf("could not switch to fork: %w", err)
 					}
 					sessionID, sessionDir, messages = fork.ID, fork.Dir, copyMessages
+					if fusionErr := fusionMode.bindSession(sessionID, sessionDir); fusionErr != nil {
+						fmt.Printf("\033[33mFusion mode is off in the fork: %v\033[0m\n", fusionErr)
+					}
 					sessionPromptPath = filepath.Join(sessionDir, "system_prompt.md")
 					inspector.messages = &messages
 					inspector.sessionID = sessionID
@@ -314,6 +339,7 @@ func main() {
 				fmt.Println("Ctrl+G edits the current draft. /edit [text] opens the editor and returns a draft for review; both require an interactive terminal.")
 				fmt.Println("/copy [code] copies the latest assistant answer or its last fenced code block. /last pages the complete latest tool result.")
 				fmt.Println("/diff, /context, /status inspect the current session. /pin @path[:L1-L2], /unpin, /pins manage context references.")
+				fmt.Println("/fusion on|off|status enables explicit Fusion orchestration, disables it, or reports provider/task status.")
 				fmt.Println("/tools [full|compact|enable NAME|list], /fork [label], /worktree <path> [branch] or /worktree <path> --new <branch].")
 				fmt.Println("Up/Down: history | Ctrl+R: search | Ctrl+J: newline | Enter: submit | Ctrl+A/E: start/end | Ctrl+W/U/K: edit line")
 				fmt.Println("During a turn, submitted text is queued at the next completed tool batch. Ctrl+C cancels the current turn and keeps its history.")
@@ -434,6 +460,7 @@ func main() {
 				}
 
 				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, taskPrompt, loopCtx)
+				fusionMode.release(loopCtx)
 				fmt.Println()
 				continue
 			}
@@ -485,6 +512,7 @@ func main() {
 					continue
 				}
 				handleRunTasksCommand(context.Background(), loopCtx)
+				fusionMode.release(loopCtx)
 				fmt.Println()
 				continue
 			}
@@ -566,7 +594,8 @@ func main() {
 					continue
 				}
 
-				loopErr, pending := runInteractiveTask(activeLoop, loopCtx, stdinReader, security, cliRuntime.controller)
+				loopErr, pending := runInteractiveTask(fusionMode.loopFor(activeLoop), loopCtx, stdinReader, security, cliRuntime.controller)
+				fusionMode.release(loopCtx)
 				deferredInputs = append(deferredInputs, pending...)
 				if draft := cliRuntime.controller.TakeDraft(); draft != "" {
 					nextInputDraft = draft
@@ -585,7 +614,7 @@ func main() {
 
 		targetModelID := modelID
 
-		if *enableRouter {
+		if *enableRouter && !fusionMode.orchestratorMode() {
 			var routeDecision RouteDecision
 			var routeReason string
 
@@ -630,6 +659,7 @@ func main() {
 				}
 
 				handleExternalDelegation(modelsCfg, security, promptManager, fullSystemContent, input, loopCtx)
+				fusionMode.release(loopCtx)
 				fmt.Println()
 				continue
 
@@ -677,7 +707,8 @@ func main() {
 			continue
 		}
 
-		loopErr, pending := runInteractiveTask(activeLoop, loopCtx, stdinReader, security, cliRuntime.controller)
+		loopErr, pending := runInteractiveTask(fusionMode.loopFor(activeLoop), loopCtx, stdinReader, security, cliRuntime.controller)
+		fusionMode.release(loopCtx)
 		deferredInputs = append(deferredInputs, pending...)
 		if draft := cliRuntime.controller.TakeDraft(); draft != "" {
 			nextInputDraft = draft

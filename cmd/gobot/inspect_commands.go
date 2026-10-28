@@ -23,17 +23,19 @@ const maxInspectOutput = 12 * 1024
 // inspectCommands holds the live session state used by read-only slash commands.
 // It deliberately receives snapshots/references instead of owning conversation state.
 type inspectCommands struct {
-	workspace string
-	sessionID string
-	model     string
-	context   int
-	messages  *[]types.Message
-	registry  *tools.Registry
-	profiles  *tools.ToolProfileState
-	contexts  *agent.SessionContextState
-	metrics   *agent.SessionMetrics
-	task      *agent.TaskStateStore
-	jobs      *tools.ShellJobTools
+	workspace  string
+	sessionID  string
+	model      string
+	context    int
+	messages   *[]types.Message
+	registry   *tools.Registry
+	profiles   *tools.ToolProfileState
+	contexts   *agent.SessionContextState
+	metrics    *agent.SessionMetrics
+	task       *agent.TaskStateStore
+	jobs       *tools.ShellJobTools
+	fusion     *fusionCommand
+	syncFusion func(*agent.LoopContext)
 }
 
 // handleInspectionCommand handles /diff, /context, /status, context pins, and
@@ -67,6 +69,11 @@ func (c *inspectCommands) handle(args []string, out io.Writer) (bool, error) {
 		return true, c.showPins(out)
 	case "/tools":
 		return true, c.handleTools(args, out)
+	case "/fusion":
+		if c.fusion == nil {
+			return true, fmt.Errorf("Fusion mode is unavailable")
+		}
+		return true, c.fusion.handle(args, out)
 	default:
 		return false, nil
 	}

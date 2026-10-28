@@ -19,12 +19,13 @@ const maxQueuedTurnBytes = 1 << 20
 // consumes it only through AtSafePoint, after the previous tool batch is paired
 // and persisted. The active loop remains the only writer of canonical history.
 type turnController struct {
-	mu          sync.Mutex
-	queued      []string
-	queuedBytes int
-	draft       string
-	inspect     *inspectCommands
-	output      io.Writer
+	mu                   sync.Mutex
+	queued               []string
+	queuedBytes          int
+	draft                string
+	inspect              *inspectCommands
+	output               io.Writer
+	fusionTransitionLoop *agent.LoopContext
 }
 
 func newTurnController(inspect *inspectCommands, output io.Writer) *turnController {
@@ -90,6 +91,9 @@ func (c *turnController) AtSafePoint(ctx context.Context, lctx *agent.LoopContex
 	if c == nil || lctx == nil {
 		return nil
 	}
+	if c.fusionTransitionLoop == lctx {
+		return nil
+	}
 	for {
 		c.mu.Lock()
 		if len(c.queued) == 0 {
@@ -103,11 +107,18 @@ func (c *turnController) AtSafePoint(ctx context.Context, lctx *agent.LoopContex
 		}
 		if strings.HasPrefix(strings.TrimSpace(input), "/") {
 			if c.inspect != nil {
+				fusionTransition := queuedFusionTransition(input, c.inspect.fusion)
 				handled, err := c.inspect.handleInput(input, c.output)
 				if err != nil {
 					fmt.Fprintf(c.output, "Command error: %v\n", err)
 				} else if !handled {
 					fmt.Fprintf(c.output, "Unknown command: %s\n", strings.Fields(input)[0])
+				} else if fusionTransition && c.inspect.fusion.enabled != nil {
+					c.mu.Lock()
+					c.fusionTransitionLoop = lctx
+					c.mu.Unlock()
+					c.dropHead(input)
+					return nil
 				}
 			}
 			c.dropHead(input)
@@ -147,6 +158,25 @@ func (c *turnController) AtSafePoint(ctx context.Context, lctx *agent.LoopContex
 			}
 		}
 		c.dropHead(input)
+	}
+}
+
+func queuedFusionTransition(input string, command *fusionCommand) bool {
+	if command == nil || command.enabled == nil {
+		return false
+	}
+	parts := strings.Fields(input)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "/fusion") {
+		return false
+	}
+	wasEnabled := command.enabled()
+	switch strings.ToLower(parts[1]) {
+	case "on":
+		return !wasEnabled
+	case "off":
+		return wasEnabled
+	default:
+		return false
 	}
 }
 

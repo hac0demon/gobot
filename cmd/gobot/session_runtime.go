@@ -89,6 +89,9 @@ func (r *cliSessionRuntime) attach(loopCtx *agent.LoopContext) error {
 	loopCtx.ToolProfileState = r.profiles
 	loopCtx.TaskState = r.task
 	loopCtx.Metrics = r.metrics
+	if r.controller != nil && r.controller.inspect != nil && r.controller.inspect.syncFusion != nil {
+		r.controller.inspect.syncFusion(loopCtx)
+	}
 	if err := agent.ConfigureSessionRuntime(loopCtx, r.workspace); err != nil {
 		return err
 	}

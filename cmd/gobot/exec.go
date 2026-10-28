@@ -33,6 +33,7 @@ func runHeadlessExec(args []string) int {
 	outputFormat := execFlags.String("output", "stream-json", "Output format: text, json, stream-json")
 	modeFlag := execFlags.String("mode", "auto", "Security mode: auto, accept-edits, plan, manual")
 	timeoutSec := execFlags.Int("timeout", 1200, "Execution timeout in seconds")
+	fusionFlag := execFlags.Bool("fusion", false, "Enable configured Fusion orchestration for this run")
 
 	_ = execFlags.Parse(args)
 
@@ -87,7 +88,45 @@ func runHeadlessExec(args []string) int {
 	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
 
 	targetModel := modelsCfg.DefaultLocalModel
-	maxCtx := agent.GetModelContextLength(client, agent.GetBaseURL(), targetModel)
+	maxCtx := 0
+	var fusionMode *fusionSession
+	if *fusionFlag {
+		acpCommand, acpConfigured, acpErr := loadFusionACPCommand()
+		if acpErr != nil {
+			emitHeadlessError(emitter, stdout, *outputFormat, acpErr)
+			return 1
+		}
+		fusionConfig, configErr := config.LoadFusionProviderConfigFromEnv()
+		if configErr != nil {
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("load Fusion provider configuration: %w", configErr))
+			return 1
+		}
+		if fusionConfig == nil || fusionConfig.Worker.Endpoint == "" || fusionConfig.Worker.Model == "" || fusionConfig.Worker.ContextLength <= 0 {
+			emitHeadlessError(emitter, stdout, *outputFormat, errors.New("Fusion requires a configured worker endpoint, model, and context length"))
+			return 1
+		}
+		if acpConfigured {
+			if fusionConfig.Orchestrator.Endpoint != "" || fusionConfig.Orchestrator.Model != "" || fusionConfig.Orchestrator.ContextLength > 0 {
+				emitHeadlessError(emitter, stdout, *outputFormat, errors.New("configure either the HTTP orchestrator or ACP command, not both"))
+				return 1
+			}
+			if !fusionACPCommandAvailable(acpCommand) {
+				emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("configured ACP orchestrator command %q was not found; install/configure the adapter or unset %s", acpCommand.Path, fusionACPCommandEnv))
+				return 1
+			}
+			targetModel = "codex-acp"
+			maxCtx = fusionConfig.Worker.ContextLength
+		} else {
+			if fusionConfig.Orchestrator.Endpoint == "" || fusionConfig.Orchestrator.Model == "" || fusionConfig.Orchestrator.ContextLength <= 0 {
+				emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("Fusion requires orchestrator endpoint, model, and context length, or %s", fusionACPCommandEnv))
+				return 1
+			}
+			targetModel = fusionConfig.Orchestrator.Model
+			maxCtx = fusionConfig.Orchestrator.ContextLength
+		}
+	} else {
+		maxCtx = agent.GetModelContextLength(client, agent.GetBaseURL(), targetModel)
+	}
 
 	loopCtx, shellJobs, err := newHeadlessLoopContext(sessionID, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, *modeFlag)
 	if err != nil {
@@ -95,6 +134,20 @@ func runHeadlessExec(args []string) int {
 		return 1
 	}
 	defer func() { _ = shellJobs.Close() }()
+	if *fusionFlag {
+		workspaceRoot, rootErr := os.Getwd()
+		if rootErr != nil {
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("resolve workspace root: %w", rootErr))
+			return 1
+		}
+		fusionMode = newFusionSession(workspaceRoot, sessionID, loopCtx.SessionDir, loopCtx.Registry, modelsCfg, *timeoutSec, 64, loopCtx.PromptManager)
+		fusionMode.workerMode = explicitFusionWorkerMode(*modeFlag)
+		if err := fusionMode.enable(); err != nil {
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("enable Fusion mode: %w", err))
+			return 1
+		}
+		fusionMode.apply(loopCtx)
+	}
 	security := loopCtx.Security
 
 	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -113,10 +166,10 @@ func runHeadlessExec(args []string) int {
 	}
 	if security.GetMode() == agent.ModePlan {
 		planner := agent.NewPlanExecuteLoop(10)
-		execErr = planner.Run(ctx, loopCtx)
+		execErr = fusionMode.loopFor(planner).Run(ctx, loopCtx)
 	} else {
 		loop := agent.NewHierarchicalLoop(10, 6)
-		execErr = loop.Run(ctx, loopCtx)
+		execErr = fusionMode.loopFor(loop).Run(ctx, loopCtx)
 	}
 	if *outputFormat == "text" && loopCtx.OnDelta != nil {
 		fmt.Fprintln(stdout)
@@ -196,6 +249,20 @@ func newHeadlessLoopContext(
 	emitter *events.Emitter,
 	mode string,
 ) (*agent.LoopContext, *tools.ShellJobTools, error) {
+	sessionDir := filepath.Join(".gobot", "sessions", sessionID)
+	return newHeadlessLoopContextAt(sessionID, sessionDir, taskPrompt, targetModel, maxCtx, modelsCfg, client, llmClient, emitter, mode, false)
+}
+
+func newHeadlessLoopContextAt(
+	sessionID, sessionDir, taskPrompt, targetModel string,
+	maxCtx int,
+	modelsCfg *config.ModelsConfig,
+	client *http.Client,
+	llmClient types.LLMClient,
+	emitter *events.Emitter,
+	mode string,
+	privateSession bool,
+) (*agent.LoopContext, *tools.ShellJobTools, error) {
 	security := agent.NewSecurityGuard()
 	security.SetNonInteractive(true)
 	switch mode {
@@ -217,8 +284,11 @@ func newHeadlessLoopContext(
 	ruleRegistry := rules.NewRegistry()
 	registry.Register(&tools.ReadLocalFileTool{RuleReg: ruleRegistry})
 
-	sessionDir := filepath.Join(".gobot", "sessions", sessionID)
-	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+	permissions := os.FileMode(0755)
+	if privateSession {
+		permissions = 0700
+	}
+	if err := os.MkdirAll(sessionDir, permissions); err != nil {
 		return nil, nil, fmt.Errorf("create session directory: %w", err)
 	}
 	workspaceRoot, err := os.Getwd()

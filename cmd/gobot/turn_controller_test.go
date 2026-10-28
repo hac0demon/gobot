@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -69,5 +70,36 @@ func TestTurnControllerRoutesSlashCommandsAtSafePoint(t *testing.T) {
 	}
 	if len(messages) != 0 || controller.QueueLength() != 0 {
 		t.Fatalf("slash command was sent as model input: messages=%d queue=%d", len(messages), controller.QueueLength())
+	}
+}
+
+func TestTurnControllerDefersFusionModeTransitionUntilNextTurn(t *testing.T) {
+	enabled := false
+	commands := &fusionCommand{
+		enabled: func() bool { return enabled },
+		on:      func() error { enabled = true; return nil },
+		off:     func() error { enabled = false; return nil },
+		status:  func(io.Writer) error { return nil },
+	}
+	var output bytes.Buffer
+	controller := newTurnController(&inspectCommands{fusion: commands}, &output)
+	if err := controller.QueueInput("/fusion on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.QueueInput("continue with parser work"); err != nil {
+		t.Fatal(err)
+	}
+	loopCtx := &agent.LoopContext{Role: agent.RoleStandard}
+	if err := controller.AtSafePoint(context.Background(), loopCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled || loopCtx.Role != agent.RoleStandard || loopCtx.Fusion != nil {
+		t.Fatalf("active turn was switched mid-run: enabled=%t role=%v fusion=%p", enabled, loopCtx.Role, loopCtx.Fusion)
+	}
+	if pending := controller.Pending(); len(pending) != 1 || pending[0] != "continue with parser work" {
+		t.Fatalf("input after mode switch was not retained: %#v", pending)
+	}
+	if !strings.Contains(output.String(), "next turn") {
+		t.Fatalf("mode transition output did not explain deferred activation: %q", output.String())
 	}
 }
