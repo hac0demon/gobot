@@ -357,3 +357,19 @@ func finishLoopTask(ctx context.Context, lctx *LoopContext, err error) error {
 	}
 	return nil
 }
+
+// RunWithTaskLifecycle runs an external task through the same durable task
+// state and completion-hook gates used by the agent loops.
+func RunWithTaskLifecycle(ctx context.Context, lctx *LoopContext, run func() error) (runErr error) {
+	if run == nil {
+		return errors.New("task lifecycle callback is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := beginLoopTask(lctx); err != nil {
+		return &LoopOutcomeError{State: TaskFailed, Err: err}
+	}
+	defer func() { runErr = finishLoopTask(ctx, lctx, runErr) }()
+	return run()
+}

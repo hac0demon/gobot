@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"gobot/pkg/types"
 )
 
 func TestTaskStateStorePersistsLifecycleAndSteps(t *testing.T) {
@@ -120,5 +123,66 @@ func TestFinishLoopTaskBeforeCompleteHookFailureIsBlocked(t *testing.T) {
 	state, loadErr := store.Load()
 	if loadErr != nil || state.Status != TaskBlocked {
 		t.Fatalf("blocked result was not persisted: %#v, %v", state, loadErr)
+	}
+}
+
+func TestRunWithTaskLifecycleMarksStandardSessionCompleted(t *testing.T) {
+	store := NewTaskStateStore(t.TempDir())
+	messages := []types.Message{{Role: "user", Content: "complete the ACP request"}}
+	lctx := &LoopContext{TaskState: store, Messages: &messages, SessionID: "standard-session"}
+	runCalled := false
+	if err := RunWithTaskLifecycle(context.Background(), lctx, func() error {
+		runCalled = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Load()
+	if err != nil || !runCalled || state.Status != TaskCompleted || state.Goal != messages[0].Content {
+		t.Fatalf("standard task lifecycle: run_called=%v state=%+v err=%v", runCalled, state, err)
+	}
+	if lctx.Fusion != nil || lctx.Role != RoleStandard {
+		t.Fatal("standard non-Fusion context was changed by lifecycle wrapper")
+	}
+}
+
+func TestRunWithTaskLifecyclePersistsRefusalFailureAndPartialHistory(t *testing.T) {
+	store := NewTaskStateStore(t.TempDir())
+	messages := []types.Message{{Role: "user", Content: "do the requested work"}}
+	lctx := &LoopContext{TaskState: store, Messages: &messages, SessionID: "refused-session"}
+	wantErr := errors.New("ACP agent refused the request")
+	err := RunWithTaskLifecycle(context.Background(), lctx, func() error {
+		messages = append(messages, types.Message{Role: "assistant", Content: "Partial response before refusal."})
+		return wantErr
+	})
+	var outcome *LoopOutcomeError
+	if !errors.As(err, &outcome) || outcome.State != TaskFailed || !errors.Is(err, wantErr) {
+		t.Fatalf("refusal outcome = %v", err)
+	}
+	state, loadErr := store.Load()
+	if loadErr != nil || state.Status != TaskFailed || !strings.Contains(state.Reason, wantErr.Error()) {
+		t.Fatalf("refusal failure was not persisted: %+v, %v", state, loadErr)
+	}
+	if len(messages) != 2 || messages[1].Content != "Partial response before refusal." {
+		t.Fatalf("partial ACP history was discarded: %+v", messages)
+	}
+}
+
+func TestRunWithTaskLifecycleBlocksOnCompletionHookFailure(t *testing.T) {
+	project, session := t.TempDir(), t.TempDir()
+	writeHooksConfig(t, project, HookConfig{Hooks: []HookDefinition{{Event: "before_complete", Command: []string{hookTestProgram(t, "false")}}}})
+	store := NewTaskStateStore(session)
+	lctx := &LoopContext{
+		TaskState: store, SessionID: "hook-session",
+		Hooks: NewHookRunner(project, session, approvedHookSecurity()),
+	}
+	err := RunWithTaskLifecycle(context.Background(), lctx, func() error { return nil })
+	var outcome *LoopOutcomeError
+	if !errors.As(err, &outcome) || outcome.State != TaskBlocked {
+		t.Fatalf("completion hook failure did not block: %v", err)
+	}
+	state, loadErr := store.Load()
+	if loadErr != nil || state.Status != TaskBlocked {
+		t.Fatalf("blocked outcome was not persisted: %+v, %v", state, loadErr)
 	}
 }
