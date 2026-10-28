@@ -31,7 +31,7 @@ func TestTerminalEditorPTYHelper(t *testing.T) {
 	}
 	security := agent.NewSecurityGuard()
 	if active := os.Getenv("GOBOT_TERMINAL_TEST_ACTIVE"); active != "" {
-		initialState, initialStateErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA)
+		initialState, initialStateErr := getTerminalTermios(int(os.Stdin.Fd()))
 		messages := []types.Message{{Role: "system", Content: "instructions"}}
 		controller := newTurnController(nil, os.Stdout)
 		loopCtx := &agent.LoopContext{Messages: &messages, MaxContextLength: 8192, Security: security}
@@ -53,7 +53,7 @@ func TestTerminalEditorPTYHelper(t *testing.T) {
 			TerminalRestored bool            `json:"terminal_restored"`
 		}{Result: controller.TakeDraft(), Pending: pending, Messages: messages, QuestionRuns: questionRuns}
 		if initialStateErr == nil {
-			finalState, finalStateErr := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA)
+			finalState, finalStateErr := getTerminalTermios(int(os.Stdin.Fd()))
 			if finalStateErr == nil {
 				initialState.Lflag &^= unix.PENDIN
 				finalState.Lflag &^= unix.PENDIN

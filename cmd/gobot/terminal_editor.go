@@ -768,12 +768,12 @@ func clearApprovalPrompt(fd int, request approvalPrompt) {
 // MakeRaw disables output post-processing. While the model writes concurrently,
 // keep the terminal's normal newline handling so its output remains readable.
 func enableTerminalOutputProcessing(fd int) {
-	state, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
+	state, err := getTerminalTermios(fd)
 	if err != nil {
 		return
 	}
 	state.Oflag |= unix.OPOST
-	_ = unix.IoctlSetTermios(fd, unix.TIOCSETA, state)
+	_ = setTerminalTermios(fd, state)
 }
 
 func renderEditor(e *lineEditor) string {
