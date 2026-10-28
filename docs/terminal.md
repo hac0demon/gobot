@@ -37,7 +37,7 @@ not submit it.
 | /last | Page through the full latest tool result. When the result is stored as an artifact, /last streams its full contents into the configured pager. |
 | /diff | Show bounded staged and unstaged unified diffs, untracked paths, and the latest captured checkpoint status. |
 | /context | Show estimated context token parts, selected tool schema cost, and the last selected attachments. |
-| /status | Show durable task state, actual model usage/cache metrics, and shell job counts. |
+| /status | Show durable task state, actual model usage/cache metrics, shell job counts, and shell sandbox policy. |
 | /fusion on\|off\|status | Explicitly enable or disable Fusion mode for this session, or inspect provider and delegated-task status. |
 | /pin @path[:Lstart-Lend] | Persist a workspace file or line range as context. Paths with spaces can be quoted, for example `@"src/my file.go":L4-L20`. |
 | /unpin @path[:Lstart-Lend] | Remove a pinned context file or range. |
@@ -131,6 +131,46 @@ task status, and a needs-input result includes its structured question. A
 direct legacy permission-denial error exits with code 2; other execution
 failures, including denied tools reported as failed tasks, use code 1. Headless mode cannot answer an `ask_user` question, and security
 approvals that require an interactive answer fail closed.
+
+## Shell subprocess sandbox
+
+Shell subprocess containment is opt-in. Start the interactive CLI with
+`gobot --sandbox`, or use `gobot exec --sandbox`; set `GOBOT_SANDBOX=1` to
+enable it for either mode. `--sandbox-no-network` or
+`GOBOT_SANDBOX_NO_NETWORK=1` blocks network access and enables the sandbox
+automatically. Network access is allowed by default when the sandbox is
+enabled. These switches do not change `~/.gobot/models.json`.
+
+The sandbox applies to Gobot's shell command tools, shell jobs, and interactive
+auto-detected direct shell commands such as `git status` or `go test`.
+Fusion workers inherit the same setting. Gobot reports the active sandbox
+policy at startup and in interactive `/status`; headless JSON output includes
+the policy too. If the sandbox runtime is unavailable or its configuration is
+invalid, startup fails instead of running those subprocesses without
+containment.
+
+On macOS the implementation uses `/usr/bin/sandbox-exec` with a custom profile;
+Apple considers this interface deprecated and unsupported. On Linux it uses a
+root-owned `bwrap` at `/usr/bin/bwrap` or `/bin/bwrap` and requires usable user,
+PID, IPC, and UTS namespaces. The network-disabled option also requires a
+network namespace. Linux amd64 is supported; missing or unusable prerequisites
+cause an error.
+
+Shell processes can read the workspace and selected system/toolchain paths and
+write within the workspace. Each command receives a private temporary directory
+and Go caches there. The child environment is filtered, but should not be
+considered a guarantee that all credentials are hidden. Go dependencies may be
+downloaded again because the temporary cache is removed after each command.
+Existing workspace
+`.git` and `.gobot` metadata is inaccessible by default, so shell commands such
+as `git status` may fail; Gobot's native Git tools run outside this boundary.
+On Linux, if either metadata path does not already exist, the sandbox does not
+create a placeholder and a subprocess can create that name in the workspace.
+
+This boundary covers launched shell processes. Gobot's native file, Git,
+network, MCP, and hook operations, along with ACP adapter built-in tools, are
+separate execution paths and do not inherit this shell sandbox. ACP adapters
+must be configured with their own permissions.
 
 ## Persistent prompt history
 
