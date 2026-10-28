@@ -80,3 +80,57 @@ func TestContextAttachmentBudgetPreservesInstructionsAndOutput(t *testing.T) {
 		t.Fatal("failed selection changed canonical history")
 	}
 }
+
+func TestContextAttachmentBudgetIncludesFusionOverlayWithAndWithoutHistory(t *testing.T) {
+	const window = 8192
+	input := "inspect @a.go"
+	for _, test := range []struct {
+		name     string
+		messages []types.Message
+		set      bool
+	}{
+		{name: "nil history"},
+		{name: "empty history", messages: []types.Message{}, set: true},
+		{name: "existing history", messages: []types.Message{{Role: "system", Content: "Base instructions."}, {Role: "user", Content: input}}, set: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var messages *[]types.Message
+			if test.set {
+				messages = &test.messages
+			}
+			before := append([]types.Message{}, test.messages...)
+			lctx := &LoopContext{Messages: messages, MaxContextLength: window, Role: RoleOrchestrator, Fusion: &FusionRuntime{}}
+			got, err := contextAttachmentBudget(lctx, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseMessages := test.messages
+			if !test.set {
+				baseMessages = nil
+			}
+			requestMessages := requestMessagesForLoop(baseMessages, lctx)
+			baseTokens := EstimateMessageTokens(requestMessages, nil)
+			found := false
+			for i := len(requestMessages) - 1; i >= 0; i-- {
+				if requestMessages[i].Role == "user" {
+					found = requestMessages[i].Content == input
+					break
+				}
+			}
+			if !found {
+				baseTokens += EstimateMessageTokens([]types.Message{{Role: "user", Content: input}}, nil)
+			}
+			reserve := min(4096, window/3)
+			want := max(0, window-baseTokens-reserve)
+			if got != want {
+				t.Fatalf("attachment budget=%d, want %d including guidance", got, want)
+			}
+			if countFusionGuidance(requestMessages) != 1 {
+				t.Fatal("active Fusion request budget omitted its guidance")
+			}
+			if test.set && !reflect.DeepEqual(test.messages, before) {
+				t.Fatal("budget estimate changed canonical history")
+			}
+		})
+	}
+}
