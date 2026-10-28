@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -70,6 +71,7 @@ type SecurityGuard struct {
 	whitelistFile  string
 	nonInteractive bool
 	approval       func(ApprovalRequest) ApprovalDecision
+	approvalMu     sync.RWMutex
 }
 
 // ApprovalDecision is the explicit result of an interactive execution approval.
@@ -88,9 +90,12 @@ type ApprovalRequest struct {
 	Detail          string
 	SafeguardReason string
 	Mode            OperatingMode
+	Context         context.Context
 }
 
 func (s *SecurityGuard) SetApprovalCallback(callback func(ApprovalRequest) ApprovalDecision) {
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
 	s.approval = callback
 }
 
@@ -341,6 +346,23 @@ func (s *SecurityGuard) ValidateCommand(cmd string) (bool, string) {
 }
 
 func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, detail string) (bool, string) {
+	return s.authorizeExecutionContext(nil, toolName, isDangerous, detail)
+}
+
+// AuthorizeExecutionContext authorizes an operation and lets a pending approval
+// be canceled with the same context as the operation.
+func (s *SecurityGuard) AuthorizeExecutionContext(ctx context.Context, toolName string, isDangerous bool, detail string) (bool, string) {
+	return s.authorizeExecutionContext(ctx, toolName, isDangerous, detail)
+}
+
+func (s *SecurityGuard) authorizeExecutionContext(ctx context.Context, toolName string, isDangerous bool, detail string) (bool, string) {
+	requestContext := ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Sprintf("Execution canceled before authorization: %v", err)
+	}
 	mode := s.GetMode()
 	truncatedDetail := TruncateString(detail, 140)
 	terminal := toolName == "run_terminal_command" || toolName == "shell_exec" || toolName == "shell_job_start"
@@ -370,6 +392,9 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 		allowed = allowed || s.sessionAllowed[toolName] || s.projectAllowed[toolName]
 	}
 	if allowed {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Sprintf("Execution canceled before authorization completed: %v", err)
+		}
 		fmt.Printf("\033[33m%s Auto-authorizing '%s' [%s] (explicitly allowed)\033[0m\n", mode.Emoji(), toolName, truncatedDetail)
 		return true, ""
 	}
@@ -394,12 +419,22 @@ func (s *SecurityGuard) AuthorizeExecution(toolName string, isDangerous bool, de
 	}
 
 	if !needsPrompt {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Sprintf("Execution canceled before authorization completed: %v", err)
+		}
 		return true, ""
 	}
-	if s.approval != nil {
-		return s.applyApprovalDecision(s.approval(ApprovalRequest{
-			ToolName: toolName, Detail: detail, SafeguardReason: safeguardReason, Mode: mode,
-		}), cacheKey)
+	s.approvalMu.RLock()
+	approval := s.approval
+	s.approvalMu.RUnlock()
+	if approval != nil {
+		decision := approval(ApprovalRequest{
+			ToolName: toolName, Detail: detail, SafeguardReason: safeguardReason, Mode: mode, Context: requestContext,
+		})
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Sprintf("Execution canceled before approval completed: %v", err)
+		}
+		return s.applyApprovalDecision(decision, cacheKey)
 	}
 	if s.nonInteractive {
 		return false, "Execution denied: no approval callback is available in non-interactive mode."

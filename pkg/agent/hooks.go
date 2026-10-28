@@ -171,7 +171,7 @@ func (h *HookRunner) runOne(ctx context.Context, hook HookDefinition) error {
 	if h.Security == nil {
 		return errors.New("hook execution could not be authorized: security guard is unavailable")
 	}
-	if allowed, reason := h.Security.AuthorizeExecution("hook:"+hook.Event, true, command); !allowed {
+	if allowed, reason := h.Security.AuthorizeExecutionContext(ctx, "hook:"+hook.Event, true, command); !allowed {
 		return fmt.Errorf("hook execution was blocked by security policy: %s", reason)
 	}
 	timeout := maxHookTimeout

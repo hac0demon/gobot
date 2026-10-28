@@ -21,8 +21,9 @@ import (
 const escapeTimeout = 100 * time.Millisecond
 
 var (
-	errTurnFinished    = errors.New("active turn finished")
-	errTurnInterrupted = errors.New("active turn interrupted")
+	errTurnFinished     = errors.New("active turn finished")
+	errTurnInterrupted  = errors.New("active turn interrupted")
+	errApprovalCanceled = errors.New("approval operation canceled")
 )
 
 type approvalPrompt struct {
@@ -476,8 +477,18 @@ func readInputDuringTurn(reader *bufio.Reader, security *agent.SecurityGuard, in
 }
 
 func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initial string, done <-chan struct{}, approvals <-chan approvalPrompt) (string, error, *approvalPrompt) {
+	return readInputOptionsContext(reader, security, initial, done, approvals, nil)
+}
+
+func readInputOptionsContext(reader *bufio.Reader, security *agent.SecurityGuard, initial string, done <-chan struct{}, approvals <-chan approvalPrompt, operationCtx context.Context) (string, error, *approvalPrompt) {
+	if operationCtx != nil && operationCtx.Err() != nil {
+		return "", errApprovalCanceled, nil
+	}
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
+		if operationCtx != nil {
+			return "", errors.New("approval input requires an interactive terminal"), nil
+		}
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 && line[len(line)-1] == '\n' {
 			line = line[:len(line)-1]
@@ -495,6 +506,9 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 	defer disableBracketedPaste()
 	old, err := term.MakeRaw(fd)
 	if err != nil {
+		if operationCtx != nil {
+			return "", err, nil
+		}
 		line, e := reader.ReadString('\n')
 		if len(line) > 0 && line[len(line)-1] == '\n' {
 			line = line[:len(line)-1]
@@ -539,6 +553,9 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 	}
 	prompt()
 	for {
+		if operationCtx != nil && operationCtx.Err() != nil {
+			return e.value(), errApprovalCanceled, nil
+		}
 		if done != nil {
 			select {
 			case <-done:
@@ -550,10 +567,16 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 		if approvals != nil {
 			select {
 			case request := <-approvals:
+				if replyCanceledApproval(request) {
+					continue
+				}
 				term.Restore(fd, old)
 				disableBracketedPaste()
 				fmt.Printf("\r\n\033[31mPermission requested [%s]\033[0m\nTool: %s\nDetail:\n%s\nNotice: %s\n1. Allow in this session\n2. Allow for this project\n3. Allow once\n4. Deny\nChoice [1-4] (default deny): ", request.request.Mode.String(), request.request.ToolName, request.request.Detail, request.request.SafeguardReason)
-				answer, readErr, _ := readInputOptions(reader, security, "", done, nil)
+				answer, readErr, _ := readInputOptionsContext(reader, security, "", done, nil, request.request.Context)
+				if request.request.Context != nil && request.request.Context.Err() != nil && readErr == nil {
+					readErr = errApprovalCanceled
+				}
 				decision := agent.ApprovalDeny
 				if errors.Is(readErr, errTurnInterrupted) && request.cancel != nil {
 					request.cancel()
@@ -567,6 +590,21 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 					case "3":
 						decision = agent.ApprovalAllowOnce
 					}
+				}
+				if errors.Is(readErr, errApprovalCanceled) {
+					replyCanceledApproval(request)
+					clearApprovalPrompt(fd, request)
+					fmt.Print("\r\nApproval canceled; returning to the active prompt.\r\n")
+					old, err = term.MakeRaw(fd)
+					if err != nil {
+						return e.value(), err, nil
+					}
+					if done != nil {
+						enableTerminalOutputProcessing(fd)
+					}
+					enableBracketedPaste()
+					prompt()
+					continue
 				}
 				request.response <- decision
 				if readErr != nil {
@@ -664,6 +702,9 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 		if perr != nil {
 			return e.value(), perr, nil
 		}
+		if operationCtx != nil && operationCtx.Err() != nil {
+			return e.value(), errApprovalCanceled, nil
+		}
 		if n == 0 {
 			continue
 		}
@@ -681,6 +722,47 @@ func readInputOptions(reader *bufio.Reader, security *agent.SecurityGuard, initi
 			return e.value(), io.EOF, nil
 		}
 	}
+}
+
+func replyCanceledApproval(request approvalPrompt) bool {
+	if request.request.Context == nil || request.request.Context.Err() == nil {
+		return false
+	}
+	select {
+	case request.response <- agent.ApprovalDeny:
+	default:
+	}
+	return true
+}
+
+func clearApprovalPrompt(fd int, request approvalPrompt) {
+	columns, _, err := term.GetSize(fd)
+	if err != nil || columns < 1 {
+		columns = 80
+	}
+	detailLines := strings.Split(request.request.Detail, "\n")
+	lines := []string{
+		fmt.Sprintf("Permission requested [%s]", request.request.Mode.String()),
+		"Tool: " + request.request.ToolName,
+		"Detail:",
+	}
+	lines = append(lines, detailLines...)
+	lines = append(lines,
+		"Notice: "+request.request.SafeguardReason,
+		"1. Allow in this session", "2. Allow for this project", "3. Allow once", "4. Deny",
+		"Choice [1-4] (default deny): ",
+	)
+	rows := 0
+	for _, line := range lines {
+		rows += max(1, (displayWidth([]rune(line))+columns-1)/columns)
+	}
+	for row := 0; row < rows; row++ {
+		fmt.Print("\r\x1b[2K")
+		if row+1 < rows {
+			fmt.Print("\x1b[1A")
+		}
+	}
+	fmt.Print("\r")
 }
 
 // MakeRaw disables output post-processing. While the model writes concurrently,

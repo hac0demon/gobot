@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"gobot/pkg/agent"
 	"gobot/pkg/types"
@@ -22,6 +23,69 @@ func TestApprovalRequestAfterCancellationDoesNotWaitForReader(t *testing.T) {
 	case <-approvals:
 		t.Fatal("canceled approval was sent to a reader that is no longer active")
 	default:
+	}
+}
+
+func TestApprovalWaitUsesOperationContextWithoutCancelingOuterTurn(t *testing.T) {
+	outerCtx := context.Background()
+	operationCtx, cancelOperation := context.WithCancel(context.Background())
+	approvals := make(chan approvalPrompt, 1)
+	decision := make(chan agent.ApprovalDecision, 1)
+	done := make(chan struct{})
+	go func() {
+		decision <- awaitInteractiveApproval(outerCtx, done, approvals, agent.ApprovalRequest{
+			ToolName: "shell_exec", Context: operationCtx,
+		}, func() {})
+	}()
+	queued := <-approvals
+	cancelOperation()
+	select {
+	case got := <-decision:
+		if got != agent.ApprovalDeny {
+			t.Fatalf("canceled operation decision=%v, want deny", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval wait did not follow operation-context cancellation")
+	}
+	if !replyCanceledApproval(queued) {
+		t.Fatal("canceled queued approval was not recognized before rendering")
+	}
+	if got := <-queued.response; got != agent.ApprovalDeny {
+		t.Fatalf("stale queued approval response=%v, want deny", got)
+	}
+}
+
+func TestApprovalCanceledBeforeQueueDoesNotLeavePrompt(t *testing.T) {
+	operationCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	approvals := make(chan approvalPrompt, 1)
+	got := awaitInteractiveApproval(context.Background(), make(chan struct{}), approvals,
+		agent.ApprovalRequest{ToolName: "shell_exec", Context: operationCtx}, func() {})
+	if got != agent.ApprovalDeny || len(approvals) != 0 {
+		t.Fatalf("pre-canceled approval: decision=%v queued=%d", got, len(approvals))
+	}
+}
+
+func TestLegacyApprovalPromptStillFollowsOuterTurnCancellation(t *testing.T) {
+	turnCtx, cancelTurn := context.WithCancel(context.Background())
+	approvals := make(chan approvalPrompt, 1)
+	decision := make(chan agent.ApprovalDecision, 1)
+	go func() {
+		decision <- awaitInteractiveApproval(turnCtx, make(chan struct{}), approvals,
+			agent.ApprovalRequest{ToolName: "shell_exec"}, cancelTurn)
+	}()
+	queued := <-approvals
+	if queued.request.Context != turnCtx {
+		t.Fatal("legacy approval request did not inherit the active turn context")
+	}
+	cancelTurn()
+	select {
+	case got := <-decision:
+		if got != agent.ApprovalDeny {
+			t.Fatalf("turn-canceled approval decision=%v, want deny", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("legacy approval wait did not stop when the turn was canceled")
 	}
 }
 

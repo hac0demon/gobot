@@ -20,6 +20,9 @@ func ExecuteToolCall(ctx context.Context, lctx *LoopContext, toolCall types.Tool
 
 // ExecuteToolCallWithOutcome executes a tool and preserves the machine-readable outcome.
 func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall types.ToolCall) ToolOutcome {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	toolName := toolCall.Function.Name
 	rawArgs := RepairToolCallArguments(toolCall.Function.Arguments)
 	detail := extractToolDetail(toolName, json.RawMessage(rawArgs))
@@ -40,9 +43,15 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 		securityErr := errors.New("security guard is unavailable")
 		return ToolOutcome{Status: ToolStatusFailure, Text: "Error: Tool execution could not be authorized.", Err: securityErr}
 	}
-	if allowed, err := lctx.Security.AuthorizeExecution(toolName, tool.IsDangerous, detail); !allowed {
+	if allowed, err := lctx.Security.AuthorizeExecutionContext(ctx, toolName, tool.IsDangerous, detail); !allowed {
+		if ctx.Err() != nil {
+			return ToolOutcome{Status: ToolStatusCanceled, Text: fmt.Sprintf("Tool '%s' authorization canceled: %v", toolName, ctx.Err()), Err: ctx.Err()}
+		}
 		fmt.Printf("\033[31m⛔ Security Guard Blocked Tool [%s]: %v\033[0m\n", toolName, err)
 		return ToolOutcome{Status: ToolStatusPermissionDenied, Text: fmt.Sprintf("Error: Execution of tool '%s' was blocked by security policy: %s", toolName, err), Err: errors.New(err)}
+	}
+	if err := ctx.Err(); err != nil {
+		return ToolOutcome{Status: ToolStatusCanceled, Text: fmt.Sprintf("Tool '%s' canceled before execution: %v", toolName, err), Err: err}
 	}
 
 	var checkpoint *WorkspaceCheckpoint
@@ -59,9 +68,6 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 		})
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if toolName == FusionDelegateToolName {
 		ctx = withFusionCaller(ctx, lctx, toolName)
 	}

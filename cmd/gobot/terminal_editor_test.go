@@ -318,6 +318,31 @@ func TestNonTTYInputPreservesWhitespaceAndPartialEOF(t *testing.T) {
 	}
 }
 
+func TestCanceledApprovalReadLeavesLaterInputUnread(t *testing.T) {
+	old := os.Stdin
+	defer func() { os.Stdin = old }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	os.Stdin = r
+	if _, err := w.WriteString("3\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(r)
+	operationCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err, _ := readInputOptionsContext(reader, agent.NewSecurityGuard(), "", nil, nil, operationCtx); !errors.Is(err, errApprovalCanceled) {
+		t.Fatalf("canceled approval read error = %v", err)
+	}
+	answer, err := reader.ReadString('\n')
+	if err != nil || answer != "3\n" {
+		t.Fatalf("later input was consumed by canceled approval: answer=%q err=%v", answer, err)
+	}
+}
+
 func TestEditorUnicodeCursorHistorySearchAndDraftRestore(t *testing.T) {
 	e := newLineEditor("界🙂")
 	e.handle(editKey{kind: "left"})

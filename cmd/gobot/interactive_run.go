@@ -101,12 +101,23 @@ func runInteractiveLoop(loop agent.AgentLoop, loopCtx *agent.LoopContext, reader
 }
 
 func awaitInteractiveApproval(ctx context.Context, done <-chan struct{}, approvals chan<- approvalPrompt, request agent.ApprovalRequest, cancel context.CancelFunc) agent.ApprovalDecision {
-	if ctx.Err() != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	operationCtx := request.Context
+	if operationCtx == nil {
+		operationCtx = ctx
+	}
+	if ctx.Err() != nil || operationCtx.Err() != nil {
 		return agent.ApprovalDeny
 	}
-	pending := approvalPrompt{request: request, response: make(chan agent.ApprovalDecision, 1), cancel: cancel}
+	pendingRequest := request
+	pendingRequest.Context = operationCtx
+	pending := approvalPrompt{request: pendingRequest, response: make(chan agent.ApprovalDecision, 1), cancel: cancel}
 	select {
 	case approvals <- pending:
+	case <-operationCtx.Done():
+		return agent.ApprovalDeny
 	case <-ctx.Done():
 		return agent.ApprovalDeny
 	case <-done:
@@ -115,6 +126,8 @@ func awaitInteractiveApproval(ctx context.Context, done <-chan struct{}, approva
 	select {
 	case decision := <-pending.response:
 		return decision
+	case <-operationCtx.Done():
+		return agent.ApprovalDeny
 	case <-ctx.Done():
 		return agent.ApprovalDeny
 	case <-done:

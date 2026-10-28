@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,30 @@ import (
 	"sync"
 	"testing"
 )
+
+func TestAuthorizeExecutionContextCancelsApprovalWithoutGranting(t *testing.T) {
+	guard := NewSecurityGuard()
+	guard.SetMode(ModeManual)
+	ctx, cancel := context.WithCancel(context.Background())
+	callbacks := 0
+	guard.SetApprovalCallback(func(request ApprovalRequest) ApprovalDecision {
+		callbacks++
+		if callbacks == 1 && request.Context != ctx {
+			t.Errorf("approval request context = %v, want operation context", request.Context)
+		}
+		if callbacks == 1 {
+			cancel()
+			return ApprovalAllowSession
+		}
+		return ApprovalDeny
+	})
+	if allowed, _ := guard.AuthorizeExecutionContext(ctx, "write_file", true, "target.txt"); allowed {
+		t.Fatal("canceled approval was granted")
+	}
+	if allowed, _ := guard.AuthorizeExecutionContext(context.Background(), "write_file", true, "target.txt"); allowed || callbacks != 2 {
+		t.Fatalf("canceled approval created a reusable grant: allowed=%v callbacks=%d", allowed, callbacks)
+	}
+}
 
 func TestSecurityGuardModeCanCycleDuringAuthorization(t *testing.T) {
 	guard := NewSecurityGuard()
