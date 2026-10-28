@@ -156,6 +156,7 @@ func (m ApiV1ModelItem) ContextLen() int {
 type DefaultLLMClient struct {
 	HTTPClient *http.Client
 	BaseURL    string
+	APIKey     string
 }
 
 func NewConfiguredHTTPClient(timeoutSec int) *http.Client {
@@ -198,6 +199,34 @@ func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient 
 	return &DefaultLLMClient{
 		HTTPClient: client,
 		BaseURL:    baseURL,
+	}
+}
+
+// NewProviderLLMClient creates an OpenAI-compatible client with optional
+// bearer authentication. It validates endpoints before any requests are made.
+func NewProviderLLMClient(client *http.Client, endpoint, apiKey string) (*DefaultLLMClient, error) {
+	validated, err := config.ValidateProviderEndpoint(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return &DefaultLLMClient{
+		HTTPClient: NewDefaultLLMClient(client, validated).HTTPClient,
+		BaseURL:    validated,
+		APIKey:     strings.TrimSpace(apiKey),
+	}, nil
+}
+
+func (c *DefaultLLMClient) chatCompletionsURL() (string, error) {
+	baseURL := c.BaseURL
+	if baseURL == "" {
+		baseURL = GetBaseURL()
+	}
+	return url.JoinPath(baseURL, "chat", "completions")
+}
+
+func (c *DefaultLLMClient) authorizeRequest(req *http.Request) {
+	if c != nil && c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
 }
 
@@ -323,20 +352,20 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 		return nil, err
 	}
 	if req.OnDelta != nil {
-		baseURL := c.BaseURL
-		if baseURL == "" {
-			baseURL = GetBaseURL()
+		endpoint, err := c.chatCompletionsURL()
+		if err != nil {
+			return nil, fmt.Errorf("invalid LLM endpoint: %w", err)
 		}
-		return c.callLLMStream(ctx, req, jsonData, baseURL+"/chat/completions")
+		return c.callLLMStream(ctx, req, jsonData, endpoint)
 	}
 
 	maxRetries := 3
 	initialBackoff := 1 * time.Second
 	var lastErr error
 
-	baseURL := c.BaseURL
-	if baseURL == "" {
-		baseURL = GetBaseURL()
+	endpoint, err := c.chatCompletionsURL()
+	if err != nil {
+		return nil, fmt.Errorf("invalid LLM endpoint: %w", err)
 	}
 
 	for i := 0; i < maxRetries; i++ {
@@ -344,11 +373,12 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 			return nil, fmt.Errorf("context canceled before attempt %d: %w", i+1, err)
 		}
 
-		reqHttp, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/chat/completions", bytes.NewBuffer(jsonData))
+		reqHttp, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(jsonData))
 		if err != nil {
 			return nil, err
 		}
 		reqHttp.Header.Set("Content-Type", "application/json")
+		c.authorizeRequest(reqHttp)
 
 		client := c.HTTPClient
 		if client == nil {
@@ -434,6 +464,7 @@ func (c *DefaultLLMClient) callLLMStream(ctx context.Context, req types.ChatRequ
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	c.authorizeRequest(httpReq)
 	client := c.HTTPClient
 	if client == nil {
 		client = http.DefaultClient
