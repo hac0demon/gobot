@@ -18,6 +18,7 @@ const (
 	FusionDelegateToolName = "fusion_delegate"
 	maxFusionTaskBytes     = 32 * 1024
 	maxFusionResultBytes   = 64 * 1024
+	maxFusionGoalBytes     = 8 * 1024
 	maxFusionTaskHistory   = 32
 	defaultFusionTimeout   = 10 * time.Minute
 	maxFusionTimeout       = 30 * time.Minute
@@ -34,8 +35,9 @@ const (
 )
 
 type FusionTask struct {
-	ID     string
-	Prompt string
+	ID           string
+	Prompt       string
+	OriginalGoal string
 }
 
 type FusionTaskStatus string
@@ -179,6 +181,10 @@ func (r *FusionRuntime) Dispatch(ctx context.Context, prompt string) (FusionTask
 	if prompt == "" || len(prompt) > r.maxTaskBytes {
 		return FusionTaskSnapshot{}, fmt.Errorf("fusion task must contain 1 to %d bytes", r.maxTaskBytes)
 	}
+	originalGoal, err := fusionOriginalGoal(caller.LoopContext)
+	if err != nil {
+		return FusionTaskSnapshot{}, err
+	}
 	id := types.NewRequestID()
 	task := &FusionTaskSnapshot{ID: id, Prompt: prompt, Status: FusionTaskQueued}
 	r.mu.Lock()
@@ -206,7 +212,9 @@ func (r *FusionRuntime) Dispatch(ctx context.Context, prompt string) (FusionTask
 	task.StartedAt = time.Now().UTC()
 	r.mu.Unlock()
 
-	worker, err := r.factory.CreateWorker(workerCtx, FusionTask{ID: id, Prompt: prompt})
+	worker, err := r.factory.CreateWorker(workerCtx, FusionTask{
+		ID: id, Prompt: prompt, OriginalGoal: originalGoal,
+	})
 	if err == nil {
 		err = validateAndIsolateFusionWorker(caller.LoopContext, worker, r.workerMode, r.workerMaxDepth)
 	}
@@ -243,6 +251,52 @@ func (r *FusionRuntime) Dispatch(ctx context.Context, prompt string) (FusionTask
 		return snapshot, err
 	}
 	return snapshot, nil
+}
+
+func fusionOriginalGoal(lctx *LoopContext) (string, error) {
+	if lctx == nil {
+		return "", nil
+	}
+	if lctx.Messages != nil {
+		for i := len(*lctx.Messages) - 1; i >= 0; i-- {
+			message := (*lctx.Messages)[i]
+			if message.Role != "user" {
+				continue
+			}
+			goal := message.Content
+			if strings.TrimSpace(goal) != "" && !isSyntheticFusionSubtask(goal) {
+				return boundedFusionOriginalGoal(goal)
+			}
+		}
+	}
+	if lctx.TaskState != nil {
+		state, err := lctx.TaskState.Load()
+		if err != nil {
+			return "", fmt.Errorf("load durable task goal for Fusion: %w", err)
+		}
+		goal := state.Goal
+		if strings.TrimSpace(goal) != "" && !isSyntheticFusionSubtask(goal) {
+			return boundedFusionOriginalGoal(goal)
+		}
+	}
+	return "", nil
+}
+
+func boundedFusionOriginalGoal(goal string) (string, error) {
+	if len(goal) > maxFusionGoalBytes {
+		return "", fmt.Errorf("Fusion original goal is %d bytes, exceeding the %d-byte worker limit; no worker was started. Narrow the original request or disable Fusion for this delegation", len(goal), maxFusionGoalBytes)
+	}
+	return goal, nil
+}
+
+func isSyntheticFusionSubtask(prompt string) bool {
+	firstLine := prompt
+	if i := strings.IndexByte(firstLine, '\n'); i >= 0 {
+		firstLine = firstLine[:i]
+	}
+	firstLine = strings.ToUpper(strings.TrimSpace(firstLine))
+	return strings.HasPrefix(firstLine, "[SUB-TASK]") || strings.HasPrefix(firstLine, "[SUB-TASK ") ||
+		strings.HasPrefix(firstLine, "[SUBTASK]") || strings.HasPrefix(firstLine, "[SUBTASK ")
 }
 
 // ExecuteFusionDelegation routes an ACP or MCP bridge through the same executor
@@ -348,6 +402,9 @@ func (t *FusionDelegateTool) Execute(ctx context.Context, raw json.RawMessage) (
 	}
 	snapshot, err := t.runtime.Dispatch(ctx, args.Task)
 	if err != nil {
+		if snapshot.ID == "" {
+			return "", err
+		}
 		return "", fmt.Errorf("fusion task %s %s: %w", snapshot.ID, snapshot.Status, err)
 	}
 	b, _ := json.Marshal(snapshot)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	gobotCtx "gobot/pkg/context"
 	"gobot/pkg/tools"
@@ -91,8 +93,8 @@ func TestFusionDispatchRunsIsolatedWorkerAndBoundsResult(t *testing.T) {
 	var childCtx *LoopContext
 	runtime, err := NewFusionRuntime(FusionRuntimeConfig{
 		Factory: FusionWorkerFactoryFunc(func(_ context.Context, task FusionTask) (*FusionWorker, error) {
-			if task.Prompt != "inspect the file" {
-				t.Fatalf("worker prompt %q", task.Prompt)
+			if task.Prompt != "inspect the file" || task.OriginalGoal != "parent" {
+				t.Fatalf("worker task context prompt=%q original_goal=%q", task.Prompt, task.OriginalGoal)
 			}
 			childMessages := []types.Message{{Role: "user", Content: task.Prompt}}
 			childModel := "worker-model"
@@ -124,6 +126,65 @@ func TestFusionDispatchRunsIsolatedWorkerAndBoundsResult(t *testing.T) {
 	statuses := runtime.Status()
 	if len(statuses) != 1 || statuses[0].ID != snapshot.ID || statuses[0].Status != FusionTaskCompleted {
 		t.Fatalf("status did not retain completed task: %+v", statuses)
+	}
+}
+
+func TestFusionOriginalGoalUsesLatestActualUserPromptAndSkipsSyntheticSubtasks(t *testing.T) {
+	messages := []types.Message{
+		{Role: "user", Content: "original request"},
+		{Role: "assistant", Content: "thinking"},
+		{Role: "user", Content: " [SUB-TASK 1/3] nested request\nmore details"},
+		{Role: "user", Content: "latest actual request"},
+	}
+	if got, err := fusionOriginalGoal(&LoopContext{Messages: &messages}); err != nil || got != "latest actual request" {
+		t.Fatalf("original goal = %q", got)
+	}
+	messages = messages[:3]
+	if got, err := fusionOriginalGoal(&LoopContext{Messages: &messages}); err != nil || got != "original request" {
+		t.Fatalf("synthetic subtask was treated as original goal: %q", got)
+	}
+}
+
+func TestFusionOriginalGoalFallsBackToDurableTaskStateWithoutTruncation(t *testing.T) {
+	sessionDir := t.TempDir()
+	store := NewTaskStateStore(sessionDir)
+	goal := strings.Repeat("é", maxFusionGoalBytes/2)
+	if err := store.Start("session", goal); err != nil {
+		t.Fatal(err)
+	}
+	messages := []types.Message{{Role: "user", Content: "[SUBTASK 1/2] internal task"}}
+	got, err := fusionOriginalGoal(&LoopContext{Messages: &messages, TaskState: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != maxFusionGoalBytes || !utf8.ValidString(got) || got != goal {
+		t.Fatal("goal fallback did not use durable task state")
+	}
+	if got, err := fusionOriginalGoal(nil); err != nil || got != "" {
+		t.Fatalf("nil context goal = %q", got)
+	}
+}
+
+func TestFusionDispatchRejectsOversizedGoalWithoutChangingHistoryOrStartingWorker(t *testing.T) {
+	called := false
+	runtime, err := NewFusionRuntime(FusionRuntimeConfig{Factory: FusionWorkerFactoryFunc(func(context.Context, FusionTask) (*FusionWorker, error) {
+		called = true
+		return nil, errors.New("worker must not start")
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal := strings.Repeat("é", maxFusionGoalBytes/2+1)
+	messages := []types.Message{{Role: "user", Content: goal}}
+	before := append([]types.Message(nil), messages...)
+	model := "orchestrator"
+	parent := &LoopContext{Messages: &messages, ModelID: &model, Security: NewSecurityGuard(), Role: RoleOrchestrator, Fusion: runtime}
+	_, err = runtime.Dispatch(withFusionCaller(context.Background(), parent, FusionDelegateToolName), "small subtask")
+	if err == nil || !strings.Contains(err.Error(), "exceeding the") || !strings.Contains(err.Error(), "no worker was started") {
+		t.Fatalf("oversized goal error = %v", err)
+	}
+	if called || !reflect.DeepEqual(messages, before) || len(runtime.Status()) != 0 {
+		t.Fatalf("oversized goal side effects: called=%v history_changed=%v tasks=%+v", called, !reflect.DeepEqual(messages, before), runtime.Status())
 	}
 }
 
