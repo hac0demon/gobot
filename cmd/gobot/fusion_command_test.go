@@ -135,6 +135,53 @@ func TestFusionSessionACPEnableApplyAndDisable(t *testing.T) {
 	}
 }
 
+func TestFusionSessionReactivationUsesCurrentModeAndConfiguration(t *testing.T) {
+	t.Setenv(fusionACPCommandEnv, "sh")
+	t.Setenv(fusionACPArgsEnv, "")
+	registry := tools.NewRegistry()
+	mode := newFusionSession(t.TempDir(), "session-reactivate", t.TempDir(), registry, &config.ModelsConfig{}, 30, 32, nil)
+	loadCount := 0
+	mode.configLoader = func() (*config.FusionProviderConfig, error) {
+		loadCount++
+		return &config.FusionProviderConfig{Worker: config.FusionEndpointConfig{
+			Endpoint: "http://127.0.0.1:8000/v1", Model: fmt.Sprintf("worker-%d", loadCount), ContextLength: 8192 + loadCount,
+		}}, nil
+	}
+	if err := mode.enable(); err != nil {
+		t.Fatal(err)
+	}
+	firstRuntime, firstConfig := mode.workerRuntime, mode.config
+	if firstConfig.Worker.Model != "worker-1" {
+		t.Fatalf("first worker config = %#v", firstConfig.Worker)
+	}
+	if err := mode.disable(); err != nil {
+		t.Fatal(err)
+	}
+	mode.configLoader = func() (*config.FusionProviderConfig, error) {
+		return nil, errors.New("temporary configuration read failure")
+	}
+	selectedMode := agent.ModeAcceptEdits
+	mode.workerMode = &selectedMode
+	if err := mode.enable(); err == nil {
+		t.Fatal("reactivation unexpectedly succeeded with a configuration error")
+	}
+	if mode.enabled || mode.workerRuntime != firstRuntime || mode.config != firstConfig {
+		t.Fatalf("failed configuration replaced the prior inactive state: enabled=%t runtime=%p config=%p", mode.enabled, mode.workerRuntime, mode.config)
+	}
+	mode.configLoader = func() (*config.FusionProviderConfig, error) {
+		loadCount++
+		return &config.FusionProviderConfig{Worker: config.FusionEndpointConfig{
+			Endpoint: "http://127.0.0.1:8000/v1", Model: fmt.Sprintf("worker-%d", loadCount), ContextLength: 8192 + loadCount,
+		}}, nil
+	}
+	if err := mode.enable(); err != nil {
+		t.Fatal(err)
+	}
+	if !mode.enabled || mode.workerRuntime == firstRuntime || mode.config.Worker.Model != "worker-2" || mode.workerMode == nil || *mode.workerMode != agent.ModeAcceptEdits {
+		t.Fatalf("reactivation retained stale mode/config: enabled=%t runtimeChanged=%t worker=%#v mode=%v", mode.enabled, mode.workerRuntime != firstRuntime, mode.config.Worker, mode.workerMode)
+	}
+}
+
 func TestFusionCommandRejectsInvalidAndFailedTransitions(t *testing.T) {
 	enabled := false
 	wantErr := errors.New("provider configuration is incomplete")

@@ -95,10 +95,8 @@ func (s *fusionSession) enable() error {
 	if s.enabled {
 		return nil
 	}
-	if s.config == nil || (s.orchestrator == nil && s.acpCommand == nil) || s.workerRuntime == nil {
-		if err := s.configure(); err != nil {
-			return err
-		}
+	if err := s.configure(); err != nil {
+		return err
 	}
 	if s.registry == nil {
 		return fmt.Errorf("Fusion tool registry is unavailable")
