@@ -38,6 +38,7 @@ not submit it.
 | /diff | Show bounded staged and unstaged unified diffs, untracked paths, and the latest captured checkpoint status. |
 | /context | Show estimated context token parts, selected tool schema cost, and the last selected attachments. |
 | /status | Show durable task state, actual model usage/cache metrics, and shell job counts. |
+| /fusion on\|off\|status | Explicitly enable or disable Fusion mode for this session, or inspect provider and delegated-task status. |
 | /pin @path[:Lstart-Lend] | Persist a workspace file or line range as context. Paths with spaces can be quoted, for example `@"src/my file.go":L4-L20`. |
 | /unpin @path[:Lstart-Lend] | Remove a pinned context file or range. |
 | /pins | List persistent context pins. |
@@ -49,7 +50,7 @@ While a model turn is running, the terminal remains the only owner of stdin.
 Submitted prompts are queued and consumed between complete tool-call/result
 batches, after the batch is persisted. The queue is FIFO and bounded to 16
 items and 1 MiB total. `/diff`, `/context`, `/status`, `/pins`, `/tools`,
-`/pin`, and `/unpin` can run at those same safe points. If a turn ends before
+`/pin`, `/unpin`, and `/fusion` can run at those same safe points. If a turn ends before
 queued input reaches a safe point, that input is returned to the interactive
 prompt for the next turn.
 An unsubmitted draft remains in the editor when the turn finishes or Ctrl+C
@@ -61,6 +62,59 @@ The `ask_user` tool presents its explicit question and options in the terminal.
 The answer is recorded as a user message and the same durable task resumes.
 Headless `gobot exec` cannot answer questions, so it exits nonzero with the
 `needs_input` status and structured question in its output.
+
+## Fusion mode
+
+Fusion mode is opt-in. In an interactive session use `/fusion on` to route
+orchestration to the configured HTTP provider or explicitly configured ACP
+adapter and expose the Fusion delegate tool; `/fusion off` restores the
+ordinary local model path. `/fusion status` reports whether the mode is active,
+the configured orchestrator and worker model/endpoints, and delegated task
+state. API keys are never shown.
+The mode can be changed while a turn is running; queued `/fusion` commands are
+recorded at the next safe point and take effect on the next turn. Any following
+queued prompt remains at the prompt until that next turn starts.
+
+Configure both OpenAI-compatible providers with these environment variables:
+
+| Provider | Required | Optional |
+| --- | --- | --- |
+| HTTP orchestrator | `GOBOT_FUSION_ORCHESTRATOR_ENDPOINT`, `GOBOT_FUSION_ORCHESTRATOR_MODEL`, `GOBOT_FUSION_ORCHESTRATOR_CONTEXT_LENGTH` | `GOBOT_FUSION_ORCHESTRATOR_API_KEY` |
+| ACP orchestrator | `GOBOT_FUSION_ORCHESTRATOR_ACP_COMMAND` | `GOBOT_FUSION_ORCHESTRATOR_ACP_ARGS` as a JSON string array |
+| Worker | `GOBOT_FUSION_WORKER_ENDPOINT`, `GOBOT_FUSION_WORKER_MODEL`, `GOBOT_FUSION_WORKER_CONTEXT_LENGTH` | `GOBOT_FUSION_WORKER_API_KEY` |
+
+The HTTP endpoint is an HTTP(S) OpenAI-compatible base URL, optionally ending
+in `/v1`; context length must be a positive integer. Configure either the HTTP
+or ACP orchestrator, not both. ACP commands use an executable path plus a JSON
+argument array, never a shell string. Gobot does not install an ACP adapter.
+ACP built-in file and shell tools run under the adapter's own permissions and
+sandbox; Gobot's approval guard applies to `fusion_delegate` calls, not to
+those built-in ACP tools. Configure the adapter's access independently.
+
+Workers run serially, matching the local MLX server’s single inference worker.
+Each has separate history and cannot prompt for approval. The security
+mode selected when enabling Fusion applies to workers; operations needing an unanswered approval fail closed.
+An original user goal over 8 KiB is rejected before delegation rather than
+shortened. Worker session artifacts live under the parent session directory.
+
+For example, with a separately installed Codex ACP adapter and the local Mellum
+route, configure the worker and start the CLI:
+
+```sh
+export GOBOT_FUSION_WORKER_ENDPOINT=http://127.0.0.1:11434/v1
+export GOBOT_FUSION_WORKER_MODEL=broadcom/mellum-2.1
+export GOBOT_FUSION_WORKER_CONTEXT_LENGTH=8192
+export GOBOT_FUSION_ORCHESTRATOR_ACP_COMMAND=codex-acp
+gobot
+```
+
+Then enter `/fusion on`. The command name must resolve to an ACP adapter on
+`PATH`. This integration requires an ACP adapter; configure its arguments with
+the JSON array variable above when needed.
+
+`gobot exec --fusion` enables Fusion explicitly for one headless run. Without
+that flag, CLI execution keeps using the configured default local model.
+Headless mode fails closed when delegation requires an approval it cannot ask.
 
 ## Headless execution output
 

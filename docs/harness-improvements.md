@@ -92,6 +92,11 @@ Ctrl+C during generation cancels the active turn and preserves session history. 
 
 ## Headless `gobot exec`
 
+Headless Fusion orchestration is explicitly enabled with `gobot exec --fusion`.
+It uses the configured Fusion orchestrator and worker providers; without the
+flag, the ordinary local model path remains active. See [terminal.md](terminal.md#fusion-mode)
+for the required endpoint, model, context-length, and optional API-key variables.
+
 `gobot exec --output json` writes one JSON result to stdout. `--output stream-json` writes newline-delimited JSON (JSONL) events, including LLM chunk events and a final turn-complete or error event; this is the default. Diagnostic and tool output is redirected to stderr in these machine-readable formats so stdout remains parseable. `--output text` streams visible model content to stdout and writes errors to stderr.
 
 Successful execution exits zero. Failed, blocked, needs-input, and canceled outcomes exit nonzero. JSON results and stream error events carry the durable status; needs-input outcomes include the structured question. The direct legacy permission-denial error exits 2; other execution failures, including denied tools reported as failed tasks, exit 1. Headless mode cannot answer `ask_user`, and approvals requiring an interactive response fail closed.
