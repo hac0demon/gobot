@@ -44,6 +44,10 @@ type LoopContext struct {
 	EnabledTools      []string
 	ToolProfileState  *tools.ToolProfileState
 	AtSafePoint       func(context.Context, *LoopContext) error
+	// Fusion is set only while the session is explicitly acting as an
+	// orchestrator. Worker contexts must leave it nil.
+	Fusion *FusionRuntime
+	Role   AgentRole
 }
 
 // streamDeltaCapture keeps the exact text already shown by a streaming UI so

@@ -24,7 +24,11 @@ func (lctx *LoopContext) ToolDefinitions() ([]tools.ToolDefinition, error) {
 		return nil, nil
 	}
 	if lctx.ToolProfileState != nil {
-		return lctx.ToolProfileState.Definitions(lctx.Registry)
+		definitions, err := lctx.ToolProfileState.Definitions(lctx.Registry)
+		if err != nil {
+			return nil, err
+		}
+		return filterFusionDefinitions(definitions, lctx), nil
 	}
 	profile := lctx.ToolProfile
 	if profile == "" {
@@ -34,5 +38,6 @@ func (lctx *LoopContext) ToolDefinitions() ([]tools.ToolDefinition, error) {
 	if err != nil {
 		return nil, fmt.Errorf("select %s tool profile: %w", profile, err)
 	}
+	definitions = filterFusionDefinitions(definitions, lctx)
 	return definitions, nil
 }

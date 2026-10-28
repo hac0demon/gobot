@@ -32,6 +32,9 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 	if tool == nil {
 		return ToolOutcome{Status: ToolStatusFailure, Text: fmt.Sprintf("Error: Tool '%s' is not registered.", toolName)}
 	}
+	if !fusionRoleAllowsTool(lctx, toolName, detail) {
+		return ToolOutcome{Status: ToolStatusPermissionDenied, Text: fmt.Sprintf("Error: Tool '%s' is not available to this Fusion role.", toolName), Err: errors.New("fusion role denied tool execution")}
+	}
 
 	if lctx.Security == nil {
 		securityErr := errors.New("security guard is unavailable")
@@ -43,7 +46,7 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 	}
 
 	var checkpoint *WorkspaceCheckpoint
-	if tool.IsDangerous {
+	if tool.IsDangerous && toolName != FusionDelegateToolName {
 		var checkpointErr error
 		checkpoint, checkpointErr = BeginWorkspaceCheckpoint(toolName, []byte(rawArgs))
 		if checkpointErr != nil {
@@ -56,6 +59,12 @@ func ExecuteToolCallWithOutcome(ctx context.Context, lctx *LoopContext, toolCall
 		})
 	}
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if toolName == FusionDelegateToolName {
+		ctx = withFusionCaller(ctx, lctx, toolName)
+	}
 	toolResult, err := lctx.Registry.Execute(ctx, toolName, json.RawMessage(rawArgs))
 	if checkpoint != nil {
 		if checkpointErr := CompleteWorkspaceCheckpoint(checkpoint); checkpointErr != nil {
