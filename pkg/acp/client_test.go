@@ -28,12 +28,27 @@ func TestACPHelperProcess(t *testing.T) {
 	if mode == "eof" {
 		os.Exit(0)
 	}
+	if mode == "unread" {
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
 	reader := bufio.NewScanner(os.Stdin)
 	writer := bufio.NewWriter(os.Stdout)
 	write := func(value any) {
 		data, _ := json.Marshal(value)
 		_, _ = writer.Write(append(data, '\n'))
 		_ = writer.Flush()
+	}
+	if mode == "read-one" {
+		if reader.Scan() {
+			write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+				"sessionId": "test-session", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "ready"}},
+			}})
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
 	}
 	for reader.Scan() {
 		var req struct {
@@ -224,6 +239,94 @@ func TestACPPromptCancellationSendsSessionCancel(t *testing.T) {
 	case <-client.done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("fake ACP adapter did not exit after session/cancel")
+	}
+}
+
+func TestACPCanceledBlockedWriteKillsAndReapsAdapter(t *testing.T) {
+	client, err := NewCommandClient(testACPCommand("unread"), ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	promptDone := make(chan error, 1)
+	go func() {
+		_, err := client.Prompt(ctx, "test-session", strings.Repeat("x", 8<<20))
+		promptDone <- err
+	}()
+	// The helper never reads stdin, so this payload cannot fit in the pipe.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-promptDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("prompt error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled prompt remained blocked writing to adapter stdin")
+	}
+	select {
+	case <-client.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("adapter process was not reaped after blocked-write cancellation")
+	}
+}
+
+func TestACPCancelNotificationDoesNotWaitBehindBlockedWrite(t *testing.T) {
+	updates := make(chan struct{}, 1)
+	client, err := NewCommandClient(testACPCommand("read-one"), ClientOptions{
+		OnUpdate: func(SessionUpdate) { updates <- struct{}{} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	promptDone := make(chan error, 1)
+	go func() {
+		_, err := client.Prompt(ctx, "test-session", "small prompt")
+		promptDone <- err
+	}()
+	select {
+	case <-updates:
+	case <-time.After(2 * time.Second):
+		t.Fatal("adapter did not read the prompt")
+	}
+
+	fillerDone := make(chan error, 1)
+	go func() {
+		fillerDone <- client.Notify("padding", map[string]string{"padding": strings.Repeat("x", 8<<20)})
+	}()
+	writeBlockedDeadline := time.Now().Add(2 * time.Second)
+	for client.writeMu.TryLock() {
+		client.writeMu.Unlock()
+		if time.Now().After(writeBlockedDeadline) {
+			t.Fatal("padding notification did not block on adapter stdin")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+
+	select {
+	case err := <-promptDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("prompt error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("prompt cancellation remained blocked sending session/cancel")
+	}
+	select {
+	case <-fillerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked concurrent writer was not released")
+	}
+	select {
+	case <-client.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("adapter process was not reaped after cancel-notification failure")
 	}
 }
 

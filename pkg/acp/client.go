@@ -119,6 +119,7 @@ type Client struct {
 	pendingMu sync.Mutex
 	pending   map[string]pendingCall
 	closeOnce sync.Once
+	abortOnce sync.Once
 	stateMu   sync.Mutex
 	terminal  error
 	done      chan struct{}
@@ -316,16 +317,47 @@ func (c *Client) terminalError() error {
 }
 
 func (c *Client) writeMessage(message any) error {
+	return c.writeMessageContext(context.Background(), message)
+}
+
+func (c *Client) writeMessageContext(ctx context.Context, message any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	data, err := json.Marshal(message)
 	if err != nil {
 		return fmt.Errorf("encode ACP JSON-RPC message: %w", err)
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if _, err := c.stdin.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("write ACP JSON-RPC message: %w", err)
+	done := make(chan error, 1)
+	go func() {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		_, writeErr := c.stdin.Write(append(data, '\n'))
+		if writeErr != nil {
+			writeErr = fmt.Errorf("write ACP JSON-RPC message: %w", writeErr)
+		}
+		done <- writeErr
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		select {
+		case err := <-done:
+			return err
+		default:
+			// Cancellation must release both a blocked pipe write and writers
+			// queued behind it. Killing the adapter lets the listener reap it.
+			c.abortAdapter()
+			<-done
+			return ctx.Err()
+		}
+	case <-c.done:
+		return <-done
 	}
-	return nil
 }
 
 func (c *Client) Call(method string, params any) (json.RawMessage, error) {
@@ -352,7 +384,7 @@ func (c *Client) CallContext(ctx context.Context, method string, params any) (js
 	}
 	c.pending[key] = pendingCall{ch: ch}
 	c.pendingMu.Unlock()
-	if err := c.writeMessage(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+	if err := c.writeMessageContext(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, key)
 		c.pendingMu.Unlock()
@@ -372,7 +404,14 @@ func (c *Client) CallContext(ctx context.Context, method string, params any) (js
 			var paramsMap map[string]any
 			if data, err := json.Marshal(params); err == nil && json.Unmarshal(data, &paramsMap) == nil {
 				if sessionID, ok := paramsMap["sessionId"].(string); ok && sessionID != "" {
-					_ = c.Notify("session/cancel", map[string]string{"sessionId": sessionID})
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+					cancelErr := c.writeMessageContext(cancelCtx, map[string]any{
+						"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sessionID},
+					})
+					cancel()
+					if cancelErr != nil {
+						c.abortAdapter()
+					}
 				}
 			}
 		}
@@ -383,6 +422,20 @@ func (c *Client) CallContext(ctx context.Context, method string, params any) (js
 		c.pendingMu.Unlock()
 		return nil, c.terminalError()
 	}
+}
+
+// abortAdapter terminates an adapter whose stdin write cannot make progress.
+// It does not call cmd.Wait; listen owns reaping and terminal-state delivery.
+func (c *Client) abortAdapter() {
+	if c == nil {
+		return
+	}
+	c.abortOnce.Do(func() {
+		if c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+		_ = c.stdin.Close()
+	})
 }
 
 func (c *Client) Notify(method string, params any) error {
