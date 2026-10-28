@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -73,6 +74,167 @@ func bridgeCall(t *testing.T, writer *bufio.Writer, reader *bufio.Reader, req an
 	}
 	if err := json.Unmarshal(line, result); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func writeBridgeMessage(t *testing.T, writer *bufio.Writer, req any) {
+	t.Helper()
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(append(data, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readBridgeResponse(t *testing.T, reader *bufio.Reader) map[string]json.RawMessage {
+	t.Helper()
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read bridge response: %v", err)
+	}
+	var response map[string]json.RawMessage
+	if err := json.Unmarshal(line, &response); err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
+func responseID(response map[string]json.RawMessage) string {
+	return string(response["id"])
+}
+
+func TestFusionBridgeSerializesDelegateCalls(t *testing.T) {
+	var active, maximum atomic.Int32
+	entered := make(chan string, 2)
+	release := make(chan struct{}, 2)
+	bridge, err := NewFusionBridge(context.Background(), func(_ context.Context, task string) (string, error) {
+		current := active.Add(1)
+		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
+		}
+		entered <- task
+		<-release
+		active.Add(-1)
+		return task, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	conn, reader, writer := connectBridge(t, bridge.MCPServerConfig("fusion", "gobot", nil), "")
+	defer conn.Close()
+	call := func(id int, task string) map[string]any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{
+			"name": "fusion_delegate", "arguments": map[string]string{"task": task},
+		}}
+	}
+	writeBridgeMessage(t, writer, call(1, "first"))
+	select {
+	case task := <-entered:
+		if task != "first" {
+			t.Fatalf("first delegate task = %q", task)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first delegate call did not start")
+	}
+	writeBridgeMessage(t, writer, call(2, "second"))
+	select {
+	case task := <-entered:
+		t.Fatalf("second delegate started before first finished: %q", task)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release <- struct{}{}
+	select {
+	case task := <-entered:
+		if task != "second" {
+			t.Fatalf("second delegate task = %q", task)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued second delegate call did not start")
+	}
+	release <- struct{}{}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		seen[responseID(readBridgeResponse(t, reader))] = true
+	}
+	if !seen["1"] || !seen["2"] || maximum.Load() != 1 {
+		t.Fatalf("delegate call serialization failed: responses=%v max_active=%d", seen, maximum.Load())
+	}
+}
+
+func TestFusionBridgeQueuedDelegateCancellation(t *testing.T) {
+	firstStarted := make(chan struct{})
+	finishFirst := make(chan struct{})
+	var calls atomic.Int32
+	bridge, err := NewFusionBridge(context.Background(), func(ctx context.Context, task string) (string, error) {
+		calls.Add(1)
+		if task == "first" {
+			close(firstStarted)
+			select {
+			case <-finishFirst:
+				return "done", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return "unexpected", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	conn, reader, writer := connectBridge(t, bridge.MCPServerConfig("fusion", "gobot", nil), "")
+	defer conn.Close()
+	call := func(id int, task string) map[string]any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{
+			"name": "fusion_delegate", "arguments": map[string]string{"task": task},
+		}}
+	}
+	writeBridgeMessage(t, writer, call(1, "first"))
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first delegate call did not start")
+	}
+	writeBridgeMessage(t, writer, call(2, "queued"))
+	writeBridgeMessage(t, writer, map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 2}})
+	// A subsequent tools/list response confirms the bridge read the cancellation
+	// notification while the first delegate callback remains active.
+	writeBridgeMessage(t, writer, map[string]any{"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": map[string]any{}})
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	seen := make(map[string]map[string]json.RawMessage)
+	for seen["99"] == nil {
+		response := readBridgeResponse(t, reader)
+		seen[responseID(response)] = response
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("queued canceled delegate reached callback; calls=%d", calls.Load())
+	}
+	queued := seen["2"]
+	if queued == nil {
+		queued = readBridgeResponse(t, reader)
+	}
+	var queuedResult struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	encoded, _ := json.Marshal(queued)
+	_ = json.Unmarshal(encoded, &queuedResult)
+	if responseID(queued) != "2" || !queuedResult.Result.IsError {
+		t.Fatalf("queued cancellation response = %s", encoded)
+	}
+	close(finishFirst)
+	for {
+		response := readBridgeResponse(t, reader)
+		if responseID(response) == "1" {
+			break
+		}
 	}
 }
 

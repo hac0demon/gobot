@@ -32,16 +32,17 @@ type FusionDelegateFunc func(context.Context, string) (string, error)
 // FusionBridge hosts a narrow MCP endpoint for the lifetime of one ACP turn.
 // It is intentionally not an HTTP or externally reachable service.
 type FusionBridge struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	listener   *net.UnixListener
-	dir        string
-	socketPath string
-	token      string
-	delegate   FusionDelegateFunc
-	acceptDone chan struct{}
-	connWG     sync.WaitGroup
-	closeOnce  sync.Once
+	ctx            context.Context
+	cancel         context.CancelFunc
+	listener       *net.UnixListener
+	dir            string
+	socketPath     string
+	token          string
+	delegate       FusionDelegateFunc
+	delegateSerial chan struct{}
+	acceptDone     chan struct{}
+	connWG         sync.WaitGroup
+	closeOnce      sync.Once
 }
 
 func NewFusionBridge(ctx context.Context, delegate FusionDelegateFunc) (*FusionBridge, error) {
@@ -80,7 +81,7 @@ func NewFusionBridge(ctx context.Context, delegate FusionDelegateFunc) (*FusionB
 	b := &FusionBridge{
 		ctx: bridgeCtx, cancel: cancel, listener: listener, dir: dir,
 		socketPath: socketPath, token: hex.EncodeToString(secret[:]),
-		delegate: delegate, acceptDone: make(chan struct{}),
+		delegate: delegate, delegateSerial: make(chan struct{}, 1), acceptDone: make(chan struct{}),
 	}
 	go b.accept()
 	go func() {
@@ -251,6 +252,12 @@ func (b *FusionBridge) handleMCPRequest(ctx context.Context, req rpcMessage) (an
 		args.Task = strings.TrimSpace(args.Task)
 		if args.Task == "" || len(args.Task) > 32<<10 {
 			return nil, errors.New("fusion task must contain 1 to 32768 bytes")
+		}
+		select {
+		case b.delegateSerial <- struct{}{}:
+			defer func() { <-b.delegateSerial }()
+		case <-ctx.Done():
+			return map[string]any{"content": []any{map[string]string{"type": "text", "text": ctx.Err().Error()}}, "isError": true}, nil
 		}
 		result, err := b.delegate(ctx, args.Task)
 		if err != nil {
