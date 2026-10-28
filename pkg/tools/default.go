@@ -1,8 +1,18 @@
 package tools
 
 func RegisterDefaultTools(r *Registry) {
+	registerDefaultTools(r, nil)
+}
+
+// RegisterDefaultToolsWithSandbox registers the normal tool set with the
+// opt-in sandbox attached to foreground shell tools.
+func RegisterDefaultToolsWithSandbox(r *Registry, sandbox *ShellSandbox) {
+	registerDefaultTools(r, sandbox)
+}
+
+func registerDefaultTools(r *Registry, sandbox *ShellSandbox) {
 	// Base & File Tools
-	r.Register(&RunTerminalCommandTool{})
+	r.Register(&RunTerminalCommandTool{Sandbox: sandbox})
 	r.Register(&ReadLocalFileTool{})
 	r.Register(&ReadFilesBatchTool{})
 	r.RegisterMulti(&FileWriteTools{})
@@ -20,7 +30,7 @@ func RegisterDefaultTools(r *Registry) {
 
 	// Phase 2: System Inspection & Logs
 	r.Register(&FileSystemTool{})
-	r.Register(&ShellExecTool{})
+	r.Register(&ShellExecTool{Sandbox: sandbox})
 	r.Register(&JournalTool{})
 
 	// Phase 3: Code Editor & GitHub

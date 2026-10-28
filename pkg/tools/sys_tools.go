@@ -114,7 +114,7 @@ func (t *FileSystemTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 }
 
 // --- 2. Shell Exec Tool (Dangerous) ---
-type ShellExecTool struct{}
+type ShellExecTool struct{ Sandbox *ShellSandbox }
 
 func (t *ShellExecTool) Name() string      { return "shell_exec" }
 func (t *ShellExecTool) IsDangerous() bool { return true }
@@ -147,12 +147,22 @@ func (t *ShellExecTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, "bash", "-c", args.Command)
+	var cmd *exec.Cmd
+	var err error
+	if t.Sandbox != nil {
+		cmd, err = t.Sandbox.Command(cmdCtx, "/bin/bash", "-c", args.Command)
+		if err != nil {
+			return "", err
+		}
+		defer t.Sandbox.CleanupCommand(cmd)
+	} else {
+		cmd = exec.CommandContext(cmdCtx, "bash", "-c", args.Command)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 	var results []string
 	if stdout.Len() > 0 {
 		results = append(results, strings.TrimSpace(stdout.String()))

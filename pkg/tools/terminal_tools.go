@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-type RunTerminalCommandTool struct{}
+type RunTerminalCommandTool struct{ Sandbox *ShellSandbox }
 
 func (t *RunTerminalCommandTool) Name() string {
 	return "run_terminal_command"
@@ -54,12 +54,22 @@ func (t *RunTerminalCommandTool) Execute(ctx context.Context, rawArgs json.RawMe
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
+	var cmd *exec.Cmd
+	var err error
+	if t.Sandbox != nil {
+		cmd, err = t.Sandbox.Command(cmdCtx, "/bin/sh", "-c", args.Command)
+		if err != nil {
+			return "", err
+		}
+		defer t.Sandbox.CleanupCommand(cmd)
+	} else {
+		cmd = exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 	var results []string
 	if stdout.Len() > 0 {
 		results = append(results, strings.TrimSpace(stdout.String()))

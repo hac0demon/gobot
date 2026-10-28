@@ -23,24 +23,25 @@ const (
 )
 
 type shellJob struct {
-	id          string
-	command     string
-	cwd         string
-	logPath     string
-	stdin       *os.File
-	stdinGate   chan struct{}
-	stdinClosed bool
-	process     *os.Process
-	startedAt   time.Time
-	finishedAt  time.Time
-	exitCode    *int
-	status      string
-	done        chan struct{}
-	captureErr  string
-	logBytes    int64
-	totalBytes  int64
-	truncated   bool
-	mu          sync.Mutex
+	id             string
+	command        string
+	cwd            string
+	logPath        string
+	stdin          *os.File
+	stdinGate      chan struct{}
+	stdinClosed    bool
+	process        *os.Process
+	startedAt      time.Time
+	finishedAt     time.Time
+	exitCode       *int
+	status         string
+	done           chan struct{}
+	captureErr     string
+	logBytes       int64
+	totalBytes     int64
+	truncated      bool
+	sandboxCleanup func()
+	mu             sync.Mutex
 }
 
 // ShellJobTools manages subprocesses scoped to one session. Logs are capped
@@ -52,6 +53,7 @@ type ShellJobTools struct {
 	mu            sync.Mutex
 	jobs          map[string]*shellJob
 	closed        bool
+	sandbox       *ShellSandbox
 }
 
 func NewShellJobTools(sessionDir string, workspaceRoots ...string) (*ShellJobTools, error) {
@@ -78,6 +80,14 @@ func NewShellJobTools(sessionDir string, workspaceRoots ...string) (*ShellJobToo
 		}
 	}
 	return &ShellJobTools{sessionDir: root, workspaceRoot: workspaceRoot, jobsDir: jobsDir, jobs: make(map[string]*shellJob)}, nil
+}
+
+// SetSandbox enables sandboxing for newly started shell jobs. Configure it
+// before starting jobs; the manager lock also makes concurrent setup safe.
+func (t *ShellJobTools) SetSandbox(sandbox *ShellSandbox) {
+	t.mu.Lock()
+	t.sandbox = sandbox
+	t.mu.Unlock()
 }
 
 func (t *ShellJobTools) Definitions() []ToolDefinition {
@@ -162,8 +172,27 @@ func (t *ShellJobTools) start(ctx context.Context, raw json.RawMessage) (string,
 		t.mu.Unlock()
 		return "", err
 	}
-	cmd := exec.Command("/bin/sh", "-lc", args.Command)
-	cmd.Dir = cwd
+	var cmd *exec.Cmd
+	var cleanupSandbox func()
+	sandbox := t.sandbox
+	if sandbox != nil {
+		cmd, err = sandbox.CommandInWorkspace(nil, cwd, "/bin/sh", "-lc", args.Command)
+		if err != nil {
+			_ = logFile.Close()
+			t.mu.Unlock()
+			return "", err
+		}
+		cleanupSandbox = func() { sandbox.CleanupCommand(cmd) }
+	} else {
+		cmd = exec.Command("/bin/sh", "-lc", args.Command)
+		cmd.Dir = cwd
+	}
+	started := false
+	defer func() {
+		if !started && cleanupSandbox != nil {
+			cleanupSandbox()
+		}
+	}()
 	stdinReader, stdinWriter, err := os.Pipe()
 	if err != nil {
 		_ = logFile.Close()
@@ -202,9 +231,10 @@ func (t *ShellJobTools) start(ctx context.Context, raw json.RawMessage) (string,
 	}
 	_ = stdinReader.Close()
 	_ = stdoutWriter.Close()
-	job := &shellJob{id: id, command: args.Command, cwd: cwd, logPath: logPath, stdin: stdinWriter, stdinGate: make(chan struct{}, 1), process: cmd.Process, startedAt: time.Now(), status: "running", done: make(chan struct{})}
+	job := &shellJob{id: id, command: args.Command, cwd: cwd, logPath: logPath, stdin: stdinWriter, stdinGate: make(chan struct{}, 1), process: cmd.Process, startedAt: time.Now(), status: "running", done: make(chan struct{}), sandboxCleanup: cleanupSandbox}
 	t.jobs[id] = job
 	t.mu.Unlock()
+	started = true
 	captureDone := make(chan error, 1)
 	go func() { captureDone <- t.capture(job, logFile, stdout) }()
 	go t.wait(job, cmd, captureDone)
@@ -323,6 +353,9 @@ func (t *ShellJobTools) wait(job *shellJob, cmd *exec.Cmd, captureDone <-chan er
 	// including descendants that redirected output and would otherwise outlive
 	// the log reader. Reap the group immediately after observing parent exit.
 	groupErr := stopProcessGroup(job.process)
+	if job.sandboxCleanup != nil {
+		job.sandboxCleanup()
+	}
 	captureErr := <-captureDone
 	_ = job.stdin.Close()
 	job.mu.Lock()
