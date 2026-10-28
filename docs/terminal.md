@@ -97,13 +97,14 @@ mode selected when enabling Fusion applies to workers; operations needing an una
 An original user goal over 8 KiB is rejected before delegation rather than
 shortened. Worker session artifacts live under the parent session directory.
 
-For example, with a separately installed Codex ACP adapter and the local Mellum
-route, configure the worker and start the CLI:
+For example, install the [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp)
+and configure the local Mellum route before starting the CLI:
 
 ```sh
+npm install -g @agentclientprotocol/codex-acp
 export GOBOT_FUSION_WORKER_ENDPOINT=http://127.0.0.1:11434/v1
 export GOBOT_FUSION_WORKER_MODEL=broadcom/mellum-2.1
-export GOBOT_FUSION_WORKER_CONTEXT_LENGTH=8192
+export GOBOT_FUSION_WORKER_CONTEXT_LENGTH=32768
 export GOBOT_FUSION_ORCHESTRATOR_ACP_COMMAND=codex-acp
 gobot
 ```
@@ -115,6 +116,8 @@ the JSON array variable above when needed.
 `gobot exec --fusion` enables Fusion explicitly for one headless run. Without
 that flag, CLI execution keeps using the configured default local model.
 Headless mode fails closed when delegation requires an approval it cannot ask.
+An interactive project approval can authorize the same delegation call in
+later runs; worker operations remain independently subject to their own guard.
 
 ## Headless execution output
 
