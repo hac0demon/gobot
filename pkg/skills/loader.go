@@ -72,7 +72,9 @@ func (l *Loader) discoverGobotSkills(discovered *[]Skill, seenNames map[string]b
 		}
 
 		normalized := filepath.ToSlash(path)
-		if strings.Contains(normalized, "/.gobot/skills/") && strings.HasSuffix(strings.ToLower(normalized), ".md") {
+		isRootGobotSkill := strings.HasPrefix(normalized, ".gobot/skills/")
+		isNestedGobotSkill := strings.Contains(normalized, "/.gobot/skills/")
+		if (isRootGobotSkill || isNestedGobotSkill) && strings.HasSuffix(strings.ToLower(normalized), ".md") {
 			data, err := os.ReadFile(path)
 			if err == nil {
 				skill := parseSkillFile(path, data)
@@ -172,19 +174,109 @@ func parseSkillFile(filePath string, data []byte) Skill {
 			frontmatter := parts[1]
 			skill.Content = strings.TrimSpace(parts[2])
 
-			lines := strings.Split(frontmatter, "\n")
-			for _, line := range lines {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "name:") {
-					skill.Name = strings.Trim(strings.TrimPrefix(trimmed, "name:"), ` "'`)
-				} else if strings.HasPrefix(trimmed, "description:") {
-					skill.Description = strings.Trim(strings.TrimPrefix(trimmed, "description:"), ` "'`)
-				} else if strings.HasPrefix(trimmed, "argument-hint:") {
-					skill.ArgumentHint = strings.Trim(strings.TrimPrefix(trimmed, "argument-hint:"), ` "'`)
-				}
-			}
+			parseSkillFrontmatter(frontmatter, &skill)
 		}
 	}
 
 	return skill
+}
+
+func parseSkillFrontmatter(frontmatter string, skill *Skill) {
+	lines := strings.Split(frontmatter, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		key, value, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "name":
+			skill.Name = strings.Trim(value, ` "'`)
+		case "description":
+			if isYAMLBlockScalar(value) {
+				block, next := readYAMLBlock(lines, i+1, leadingWhitespace(line))
+				i = next - 1
+				if value[0] == '>' {
+					skill.Description = foldYAMLBlock(block)
+				} else {
+					skill.Description = strings.TrimSpace(strings.Join(block, "\n"))
+				}
+			} else {
+				skill.Description = strings.Trim(value, ` "'`)
+			}
+		case "argument-hint":
+			skill.ArgumentHint = strings.Trim(value, ` "'`)
+		}
+	}
+}
+
+func isYAMLBlockScalar(value string) bool {
+	if value == "" {
+		return false
+	}
+	return value[0] == '>' || value[0] == '|'
+}
+
+func leadingWhitespace(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " \t"))
+}
+
+func readYAMLBlock(lines []string, start, parentIndent int) ([]string, int) {
+	indent := -1
+	end := start
+	for ; end < len(lines); end++ {
+		line := lines[end]
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		currentIndent := leadingWhitespace(line)
+		if currentIndent <= parentIndent {
+			break
+		}
+		indent = currentIndent
+		break
+	}
+	if indent < 0 {
+		return nil, start
+	}
+
+	block := make([]string, 0, len(lines)-start)
+	for end = start; end < len(lines); end++ {
+		line := lines[end]
+		if strings.TrimSpace(line) == "" {
+			block = append(block, "")
+			continue
+		}
+		currentIndent := leadingWhitespace(line)
+		if currentIndent <= parentIndent {
+			break
+		}
+		if currentIndent < indent {
+			indent = currentIndent
+		}
+		block = append(block, strings.TrimLeft(line[indent:], " \t"))
+	}
+	return block, end
+}
+
+func foldYAMLBlock(lines []string) string {
+	var b strings.Builder
+	previousBlank := false
+	for i, line := range lines {
+		blank := strings.TrimSpace(line) == ""
+		if i > 0 {
+			if blank && !previousBlank {
+				b.WriteByte('\n')
+			} else if !blank && !previousBlank {
+				b.WriteByte(' ')
+			}
+		}
+		if !blank {
+			b.WriteString(line)
+		}
+		previousBlank = blank
+	}
+	return strings.TrimSpace(b.String())
 }
