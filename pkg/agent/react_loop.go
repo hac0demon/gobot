@@ -110,17 +110,18 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 
 	// --- ADAPTER INITIALIZATION ---
 	adapter := GetToolAdapter(*lctx.ModelID)
-	InjectAdapterInstructions(lctx.Messages, adapter)
+	requestMessages := requestMessagesForLoop(*lctx.Messages, lctx)
+	InjectAdapterInstructions(&requestMessages, adapter)
 	// ------------------------------
 
-	maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
+	maxTokens, err := CalculateDynamicMaxTokens(requestMessages, toolsDef, lctx.MaxContextLength, 4096)
 	if err != nil {
 		return fmt.Errorf("context allocation error: %w", err)
 	}
 
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
-		Messages:    adapter.PrepareMessagesForRequest(*lctx.Messages),
+		Messages:    adapter.PrepareMessagesForRequest(requestMessages),
 		Tools:       toolDefinitions,
 		Temperature: 0,
 		MaxTokens:   maxTokens,
@@ -150,7 +151,7 @@ func (r *ReActLoop) step(ctx context.Context, lctx *LoopContext, depth int) erro
 	}
 
 	// 1. Calculate prompt context tokens directly using EstimateMessageTokens
-	usedTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	usedTokens := EstimateMessageTokens(requestMessages, toolsDef)
 	usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 
 	assistantMsg := chatResp.Choices[0].Message

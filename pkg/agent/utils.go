@@ -992,21 +992,22 @@ func contextAttachmentBudget(lctx *LoopContext, input string) (int, error) {
 		return -1, nil
 	}
 	window := lctx.MaxContextLength
-	base := 0
+	baseMessages := []types.Message(nil)
 	if lctx.Messages != nil {
-		base = EstimateMessageTokens(*lctx.Messages, nil)
-		found := false
-		for i := len(*lctx.Messages) - 1; i >= 0; i-- {
-			if (*lctx.Messages)[i].Role == "user" {
-				found = (*lctx.Messages)[i].Content == input
-				break
-			}
+		baseMessages = *lctx.Messages
+	}
+	requestMessages := requestMessagesForLoop(baseMessages, lctx)
+	base := EstimateMessageTokens(requestMessages, nil)
+	found := false
+	for i := len(requestMessages) - 1; i >= 0; i-- {
+		if requestMessages[i].Role == "user" {
+			found = requestMessages[i].Content == input
+			break
 		}
-		if !found {
-			base += EstimateMessageTokens([]types.Message{{Role: "user", Content: input}}, nil)
-		}
-	} else {
+	}
+	if !found {
 		base = EstimateMessageTokens([]types.Message{{Role: "user", Content: input}}, nil)
+		base += EstimateMessageTokens(requestMessages, nil)
 	}
 	var schema interface{}
 	if lctx.Registry != nil {
@@ -1049,7 +1050,7 @@ func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
 	if outputReserve < 1 {
 		outputReserve = 1
 	}
-	totalTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	totalTokens := EstimateMessageTokens(requestMessagesForLoop(*lctx.Messages, lctx), toolsDef)
 	if totalTokens+outputReserve <= maxWindow {
 		return nil
 	}
@@ -1070,12 +1071,12 @@ func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if used := EstimateMessageTokens(compressedMessages, toolsDef) + outputReserve; used > maxWindow {
+	if used := EstimateMessageTokens(requestMessagesForLoop(compressedMessages, lctx), toolsDef) + outputReserve; used > maxWindow {
 		return fmt.Errorf("context summarization produced %d tokens including tools and output reserve, exceeding window %d; original history retained", used, maxWindow)
 	}
 	*lctx.Messages = compressedMessages
 	lctx.CompactionCount++
-	newTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+	newTokens := EstimateMessageTokens(requestMessagesForLoop(*lctx.Messages, lctx), toolsDef)
 	fmt.Printf("\033[32m✔ Context compressed to %d prompt tokens (output reserve %d)\033[0m\n", newTokens, outputReserve)
 	return nil
 }

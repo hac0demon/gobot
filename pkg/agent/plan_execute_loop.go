@@ -205,15 +205,16 @@ Return ONLY a valid JSON object matching this schema:
 	planMessages := make([]types.Message, len(*lctx.Messages))
 	copy(planMessages, *lctx.Messages)
 	planMessages[len(planMessages)-1] = types.Message{Role: "user", Content: plannerPrompt}
+	requestMessages := requestMessagesForLoop(planMessages, lctx)
 
-	maxTokens, err := CalculateDynamicMaxTokens(planMessages, nil, lctx.MaxContextLength, 2048)
+	maxTokens, err := CalculateDynamicMaxTokens(requestMessages, nil, lctx.MaxContextLength, 2048)
 	if err != nil {
 		return nil, fmt.Errorf("planning context allocation error: %w", err)
 	}
 
 	// --- USE THE ADAPTER TO SANITIZE MESSAGES BEFORE SENDING ---
 	adapter := GetToolAdapter(*lctx.ModelID)
-	safeMessages := adapter.PrepareMessagesForRequest(planMessages)
+	safeMessages := adapter.PrepareMessagesForRequest(requestMessages)
 
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
@@ -285,13 +286,14 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 		}
 		var toolsDef interface{} = toolDefinitions
 		adapter := GetToolAdapter(*lctx.ModelID)
-		InjectAdapterInstructions(lctx.Messages, adapter)
-		maxTokens, err := CalculateDynamicMaxTokens(*lctx.Messages, toolsDef, lctx.MaxContextLength, 4096)
+		requestMessages := requestMessagesForLoop(*lctx.Messages, lctx)
+		InjectAdapterInstructions(&requestMessages, adapter)
+		maxTokens, err := CalculateDynamicMaxTokens(requestMessages, toolsDef, lctx.MaxContextLength, 4096)
 		if err != nil {
 			return false, fmt.Errorf("context allocation error: %w", err)
 		}
 		reqPayload := types.ChatRequest{
-			Model: *lctx.ModelID, Messages: adapter.PrepareMessagesForRequest(*lctx.Messages),
+			Model: *lctx.ModelID, Messages: adapter.PrepareMessagesForRequest(requestMessages),
 			Tools: toolsDef, Temperature: 0, MaxTokens: maxTokens,
 		}
 		var streamed streamDeltaCapture
@@ -311,7 +313,7 @@ func (p *PlanExecuteLoop) executeStep(ctx context.Context, lctx *LoopContext, st
 		if chatResp == nil || len(chatResp.Choices) == 0 {
 			return false, fmt.Errorf("failed to decode response")
 		}
-		usedTokens := EstimateMessageTokens(*lctx.Messages, toolsDef)
+		usedTokens := EstimateMessageTokens(requestMessages, toolsDef)
 		usageTag := formatContextUsage(usedTokens, lctx.MaxContextLength)
 		assistantMsg := chatResp.Choices[0].Message
 		finishReason := chatResp.Choices[0].FinishReason
@@ -411,15 +413,16 @@ Re-evaluate the problem and output an updated JSON list of remaining steps:
 	replanMessages := make([]types.Message, len(*lctx.Messages))
 	copy(replanMessages, *lctx.Messages)
 	replanMessages = append(replanMessages, types.Message{Role: "user", Content: replanPrompt})
+	requestMessages := requestMessagesForLoop(replanMessages, lctx)
 
-	maxTokens, err := CalculateDynamicMaxTokens(replanMessages, nil, lctx.MaxContextLength, 2048)
+	maxTokens, err := CalculateDynamicMaxTokens(requestMessages, nil, lctx.MaxContextLength, 2048)
 	if err != nil {
 		return nil, fmt.Errorf("replan context allocation error: %w", err)
 	}
 
 	// --- USE THE ADAPTER TO SANITIZE MESSAGES BEFORE SENDING ---
 	adapter := GetToolAdapter(*lctx.ModelID)
-	safeMessages := adapter.PrepareMessagesForRequest(replanMessages)
+	safeMessages := adapter.PrepareMessagesForRequest(requestMessages)
 
 	reqPayload := types.ChatRequest{
 		Model:       *lctx.ModelID,
