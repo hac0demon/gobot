@@ -63,6 +63,23 @@ The answer is recorded as a user message and the same durable task resumes.
 Headless `gobot exec` cannot answer questions, so it exits nonzero with the
 `needs_input` status and structured question in its output.
 
+## Skills
+
+Gobot discovers project skills under `.gobot/skills/` and global skills under
+`~/.gobot/skills/`. A directory skill uses `SKILL.md`. Invoke a discovered
+skill with `/name` followed by the task, or use a leading `/name` in the
+prompt passed to `gobot exec --prompt`. The complete skill instructions are
+included in the user turn; the available-skills catalog only lists descriptions.
+
+For example, after installing upstream `ub-mode` as
+`~/.gobot/skills/ub-mode/SKILL.md`, use `/ub-mode <task>`. Its Crapper, Dryer,
+and Mutator companions are shell commands and must be installed separately.
+They write quality reports and can run tests; the shell sandbox may prevent
+access to tools installed outside its allowed paths. The upstream skill asks
+for commits and pushes: those operations remain subject to the user's request
+and Gobot's security guard. Headless execution fails closed if an operation
+needs an approval it cannot request.
+
 ## Fusion mode
 
 Fusion mode is opt-in. In an interactive session use `/fusion on` to route
