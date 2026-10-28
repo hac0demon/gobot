@@ -172,8 +172,14 @@ func TestHeadlessSessionUsesSharedPromptContextAndNonInteractiveSecurity(t *test
 	if err := os.WriteFile(".gobot/prompts/default_common.md", []byte("custom common prompt"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(".gobot/skills/headless-check", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".gobot/skills/headless-check/SKILL.md", []byte("Headless skill instructions."), 0600); err != nil {
+		t.Fatal(err)
+	}
 
-	loopCtx, shellJobs, err := newHeadlessLoopContext("exec-test", "task goal", "Qwen3.8", 8192, &config.ModelsConfig{}, &http.Client{}, headlessTestClient{}, &events.Emitter{Format: "text", SessionID: "exec-test"}, "manual")
+	loopCtx, shellJobs, err := newHeadlessLoopContext("exec-test", "/headless-check payload argument", "Qwen3.8", 8192, &config.ModelsConfig{}, &http.Client{}, headlessTestClient{}, &events.Emitter{Format: "text", SessionID: "exec-test"}, "manual")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +192,10 @@ func TestHeadlessSessionUsesSharedPromptContextAndNonInteractiveSecurity(t *test
 	}
 	if len(*loopCtx.Messages) != 2 || !strings.Contains((*loopCtx.Messages)[0].Content, "custom common prompt") || !strings.Contains((*loopCtx.Messages)[0].Content, "project instructions") {
 		t.Fatalf("headless prompt composition differs from interactive setup: %+v", *loopCtx.Messages)
+	}
+	userMessage := (*loopCtx.Messages)[1]
+	if userMessage.Role != "user" || !strings.Contains(userMessage.Content, "[SKILL INVOCATION: /headless-check]") || !strings.Contains(userMessage.Content, "Arguments: payload argument") || !strings.Contains(userMessage.Content, "Headless skill instructions.") {
+		t.Fatalf("headless skill invocation was not expanded as a user message: %+v", userMessage)
 	}
 }
 

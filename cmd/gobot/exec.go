@@ -354,6 +354,7 @@ func newHeadlessLoopContextAt(
 	}
 	skillsLoader := skills.NewLoader()
 	discoveredSkills, _ := skillsLoader.Discover()
+	taskPrompt, _ = expandSkillInvocation(taskPrompt, discoveredSkills)
 	fullSystemContent := dynamicSystemPrompt + loadProjectInstructions() + loadClaudeRules() + promptManager.DiscoverNestedPrompts() + skillsLoader.BuildSkillsContext(discoveredSkills)
 	userTurnContent := taskPrompt
 	if memoryContext := experience.NewInjector(expStore).BuildMemoryContext(taskPrompt); memoryContext != "" {

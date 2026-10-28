@@ -597,12 +597,7 @@ func main() {
 			if matchedSkill != nil {
 				args := strings.TrimSpace(strings.TrimPrefix(commandInput, parts[0]))
 				fmt.Printf("\033[35m⚡ Executing Skill: /%s [%s]\033[0m\n", matchedSkill.Name, matchedSkill.FilePath)
-
-				skillPrompt := fmt.Sprintf("[SKILL INVOCATION: /%s]\nSource: %s\n", matchedSkill.Name, matchedSkill.FilePath)
-				if args != "" {
-					skillPrompt += fmt.Sprintf("Arguments: %s\n", args)
-				}
-				skillPrompt += fmt.Sprintf("\n[INSTRUCTIONS]:\n%s", matchedSkill.Content)
+				skillPrompt := buildSkillInvocationPrompt(matchedSkill, args)
 
 				messages = append(messages, types.Message{Role: "user", Content: skillPrompt})
 
