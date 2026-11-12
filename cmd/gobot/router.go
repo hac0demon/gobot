@@ -3,13 +3,23 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"gobot/pkg/agent"
 	"gobot/pkg/config"
+	"gobot/pkg/prompts"
 	"gobot/pkg/types"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// routerTimeout bounds the classifier call. Routing is an optimisation, so both
+// transport failures and unusable configuration fail open to the default tier.
+const routerTimeout = 15 * time.Second
+
+// routerTimeoutSec mirrors routerTimeout for the auxiliary HTTP client so the
+// classifier's transport timeout cannot exceed its context deadline.
+const routerTimeoutSec = 15
 
 type RouteDecision string
 
@@ -53,17 +63,20 @@ func classifyWithRouter(
 	userPrompt string,
 	identity types.RequestIdentity,
 ) RouterResult {
-	routerSystemPrompt := `You are an AI task routing classifier for a software engineering assistant.
-Analyze the user prompt and classify it into exactly ONE route:
-1. "default": Standard single-file edits, local code adjustments, unit test additions, or simple bug fixes.
-2. "complex": Intricate architectural changes, multi-file refactoring, deep algorithmic work, or high-reasoning tasks.
-3. "claude": Full-system rewrites, multi-module architectural migrations, or tasks requiring frontier capability beyond local models.
+	routerSystemPrompt := prompts.RouterSingleShotPrompt()
 
-Respond STRICTLY with valid JSON in this exact structure:
-{"route": "default"|"complex"|"claude", "reason": "brief explanation"}`
+	// The classifier may live on a different host/port than the main model. When
+	// no "router" block is configured this returns the caller's own client and
+	// modelsCfg.RoutingModel, which preserves the previous behaviour exactly.
+	route, routeErr := agent.ResolveAuxRoute(
+		modelsCfg, config.AuxRouter, llmClient, modelsCfg.RoutingModel, nil, routerTimeoutSec,
+	)
+	if routeErr != nil {
+		return RouterResult{Route: RouteDefault, Reason: fmt.Sprintf("Router endpoint configuration failed fallback: %v", routeErr)}
+	}
 
 	reqPayload := types.ChatRequest{
-		Model: modelsCfg.RoutingModel,
+		Model: route.ModelID,
 		Messages: []types.Message{
 			{Role: "system", Content: routerSystemPrompt},
 			{Role: "user", Content: userPrompt},
@@ -72,10 +85,10 @@ Respond STRICTLY with valid JSON in this exact structure:
 	}
 	reqPayload = agent.PrepareRequestMetadata(reqPayload, identity)
 
-	routerCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	routerCtx, cancel := context.WithTimeout(ctx, routerTimeout)
 	defer cancel()
 
-	chatResp, err := llmClient.CallLLM(routerCtx, reqPayload)
+	chatResp, err := route.Client.CallLLM(routerCtx, reqPayload)
 	if err != nil || len(chatResp.Choices) == 0 {
 		return RouterResult{Route: RouteDefault, Reason: "Router request failed fallback"}
 	}

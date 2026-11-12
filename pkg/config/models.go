@@ -15,10 +15,65 @@ type ExternalToolConfig struct {
 	Args    []string `json:"args"`
 }
 
+// AuxEndpointConfig describes an optional OpenAI-compatible endpoint used for
+// low-cost auxiliary work: the routing classifier, and (once the evidence
+// reducer lands) compression of large build/test logs. It may point at a
+// different host and port than the main model.
+//
+// APIKey is deliberately excluded from JSON so a credential can never be
+// serialized into ordinary config; it is read from the matching
+// GOBOT_<ROLE>_API_KEY environment variable instead, exactly like Fusion.
+//
+// A block that is absent entirely means "no separate route": callers must fall
+// back to the main model rather than invent an endpoint.
+type AuxEndpointConfig struct {
+	Endpoint      string `json:"endpoint,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ContextLength int    `json:"context_length,omitempty"`
+
+	// APIKey is populated from the environment, never from models.json.
+	APIKey string `json:"-"`
+}
+
+// AuxRole identifies which auxiliary consumer owns an endpoint block.
+type AuxRole string
+
+const (
+	// AuxReducer compresses oversized build/test logs.
+	AuxReducer AuxRole = "reducer"
+	// AuxRouter classifies the incoming prompt for tier routing.
+	AuxRouter AuxRole = "router"
+	// AuxMicro is the shared micro-model endpoint that backs the auxiliary
+	// slots when a role has no dedicated block of its own.
+	AuxMicro AuxRole = "micro"
+	// AuxSafety screens a pending tool call for destructiveness / task drift.
+	AuxSafety AuxRole = "safety"
+	// AuxCompactor produces the extractive state summary for compaction.
+	AuxCompactor AuxRole = "compactor"
+)
+
+// EnvAPIKey returns the environment variable that carries the bearer token for
+// an auxiliary endpoint. Credentials are kept out of models.json on purpose.
+func (r AuxRole) EnvAPIKey() string {
+	return "GOBOT_" + strings.ToUpper(string(r)) + "_API_KEY"
+}
+
+// IsConfigured reports whether the block names an endpoint at all. A block that
+// exists but names no endpoint is treated as unconfigured so callers fall back
+// to the main model instead of sending requests to an empty URL.
+func (a *AuxEndpointConfig) IsConfigured() bool {
+	return a != nil && strings.TrimSpace(a.Endpoint) != ""
+}
+
 type ModelsConfig struct {
 	RoutingModel      string             `json:"routing_model"`
 	DefaultLocalModel string             `json:"default_local_model"`
 	ComplexLocalModel string             `json:"complex_local_model"`
+	Reducer           *AuxEndpointConfig `json:"reducer,omitempty"`
+	Router            *AuxEndpointConfig `json:"router,omitempty"`
+	Micro             *AuxEndpointConfig `json:"micro,omitempty"`
+	Safety            *AuxEndpointConfig `json:"safety,omitempty"`
+	Compactor         *AuxEndpointConfig `json:"compactor,omitempty"`
 	ExternalTool      ExternalToolConfig `json:"external_tool"`
 }
 
@@ -147,5 +202,65 @@ func LoadModelsConfig() (*ModelsConfig, error) {
 		return nil, fmt.Errorf("failed parsing models.json: %w", err)
 	}
 
+	if err := normalizeAuxEndpoint(cfg.Reducer, AuxReducer); err != nil {
+		return nil, fmt.Errorf("models.json \"reducer\": %w", err)
+	}
+	if err := normalizeAuxEndpoint(cfg.Router, AuxRouter); err != nil {
+		return nil, fmt.Errorf("models.json \"router\": %w", err)
+	}
+	if err := normalizeAuxEndpoint(cfg.Micro, AuxMicro); err != nil {
+		return nil, fmt.Errorf("models.json \"micro\": %w", err)
+	}
+	if err := normalizeAuxEndpoint(cfg.Safety, AuxSafety); err != nil {
+		return nil, fmt.Errorf("models.json \"safety\": %w", err)
+	}
+	if err := normalizeAuxEndpoint(cfg.Compactor, AuxCompactor); err != nil {
+		return nil, fmt.Errorf("models.json \"compactor\": %w", err)
+	}
+
 	return &cfg, nil
+}
+
+// normalizeAuxEndpoint validates one optional auxiliary block and attaches its
+// bearer token from the environment. It accepts three shapes:
+//
+//   - absent / empty block  -> unconfigured; the caller must use the main model
+//   - model only            -> main endpoint, different model (the shape that
+//     matters on a provider which serves a single model and therefore has no
+//     cheaper tier to escalate to)
+//   - endpoint + model      -> a separate host/port, which also requires an
+//     explicit positive context_length, mirroring Fusion's strictness
+//
+// A partial block is an error rather than a silent fallback, so a typo cannot
+// quietly send auxiliary traffic to the wrong host.
+func normalizeAuxEndpoint(block *AuxEndpointConfig, role AuxRole) error {
+	if block == nil {
+		return nil
+	}
+
+	block.Endpoint = strings.TrimSpace(block.Endpoint)
+	block.Model = strings.TrimSpace(block.Model)
+
+	if block.Endpoint == "" {
+		// No dedicated endpoint: either nothing is configured, or this is the
+		// model-only shape where the main provider's context applies. Either way a
+		// configured context_length would be misleading, so it is cleared.
+		block.ContextLength = 0
+		return nil
+	}
+
+	validated, err := ValidateProviderEndpoint(block.Endpoint)
+	if err != nil {
+		return fmt.Errorf("endpoint: %w", err)
+	}
+	block.Endpoint = validated
+	if block.Model == "" {
+		return fmt.Errorf("model is required when endpoint is set")
+	}
+	if block.ContextLength <= 0 {
+		return fmt.Errorf("context_length must be a positive integer when endpoint is set")
+	}
+
+	block.APIKey = strings.TrimSpace(os.Getenv(role.EnvAPIKey()))
+	return nil
 }
