@@ -1,0 +1,56 @@
+# Gobot — Go CLI + optional Python MLX server.
+
+# Compiled CLI binary (the binary is literally named "gobot" at the repo root).
+/gobot
+/bin/
+/dist/
+
+# Go build/test artifacts.
+*.test
+*.out
+coverage.*
+coverage.txt
+
+# Gobot runtime & personal state under .gobot/ (project config like
+# prompts/, skills/, hooks.json and whitelist.json stays trackable).
+/.gobot/sessions/
+/.gobot/input_history.json
+/.gobot/hook_runs.jsonl
+
+# Local per-dev tooling / indexes (not shared team config).
+/.codegraph/
+/codegraph.json
+/.explyt/
+/.idea/
+/.junie/
+/.vscode/
+/.cursor/
+*.code-workspace
+
+# Claude / agent personal overrides (shared .claude/settings.json stays tracked).
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Python caches / virtualenvs (server + scripts).
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+venv/
+.venv/
+*.egg-info/
+
+# Local secrets / env / logs.
+.env
+.env.*
+!.env.example
+*.log
+
+# OS / editor noise.
+.DS_Store
+*.swp
+*.swo
+*~
+\#*\#
