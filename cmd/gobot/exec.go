@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,7 +28,8 @@ import (
 )
 
 func runHeadlessExec(args []string) int {
-	execFlags := flag.NewFlagSet("exec", flag.ExitOnError)
+	execFlags := flag.NewFlagSet("exec", flag.ContinueOnError)
+	execFlags.SetOutput(os.Stderr)
 	promptFlag := execFlags.String("prompt", "", "Prompt instruction for headless execution")
 	fileFlag := execFlags.String("file", "", "Path to task specification file")
 	outputFormat := execFlags.String("output", "stream-json", "Output format: text, json, stream-json")
@@ -37,7 +39,7 @@ func runHeadlessExec(args []string) int {
 	sandboxFlag := execFlags.Bool("sandbox", false, "Contain shell subprocesses in the OS sandbox")
 	sandboxNoNetworkFlag := execFlags.Bool("sandbox-no-network", false, "Disable network access for sandboxed shell subprocesses")
 
-	_ = execFlags.Parse(args)
+	parseErr := execFlags.Parse(args)
 
 	sessionID := newHeadlessSessionID()
 	stdout := os.Stdout
@@ -45,6 +47,10 @@ func runHeadlessExec(args []string) int {
 		Format:    *outputFormat,
 		SessionID: sessionID,
 		Writer:    stdout,
+	}
+	if parseErr != nil {
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("invalid exec flags: %w", parseErr))
+		return 1
 	}
 	if *outputFormat != "text" && *outputFormat != "json" && *outputFormat != "stream-json" {
 		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("unsupported output format %q", *outputFormat))
@@ -72,18 +78,9 @@ func runHeadlessExec(args []string) int {
 	}
 
 	// 1. Validate Input Source
-	var taskPrompt string
-	if *fileFlag != "" {
-		data, err := os.ReadFile(filepath.Clean(*fileFlag))
-		if err != nil {
-			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed reading task file %q: %w", *fileFlag, err))
-			return 1
-		}
-		taskPrompt = string(data)
-	} else if *promptFlag != "" {
-		taskPrompt = *promptFlag
-	} else {
-		emitHeadlessError(emitter, stdout, *outputFormat, errors.New("either --prompt or --file must be provided for headless execution"))
+	taskPrompt, promptErr := resolveHeadlessTaskPrompt(execFlags, *fileFlag, *promptFlag)
+	if promptErr != nil {
+		emitHeadlessError(emitter, stdout, *outputFormat, promptErr)
 		return 1
 	}
 
@@ -97,8 +94,15 @@ func runHeadlessExec(args []string) int {
 	client := agent.NewConfiguredHTTPClient(*timeoutSec)
 	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
 
-	targetModel := modelsCfg.DefaultLocalModel
-	maxCtx := 0
+	// Resolve tiers against the connected provider so a single-model backend is
+	// used as-is rather than a configured Gemma tier it does not serve.
+	tiers, providerModels, tierErr := resolveProviderTiers(client, modelsCfg)
+	if tierErr != nil {
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("could not detect models from %s: %w", agent.GetBaseURL(), tierErr))
+		return 1
+	}
+	targetModel := tiers.ActiveModel
+	maxCtx := tiers.ContextLength
 	var fusionMode *fusionSession
 	if *fusionFlag {
 		acpCommand, acpConfigured, acpErr := loadFusionACPCommand()
@@ -134,7 +138,7 @@ func runHeadlessExec(args []string) int {
 			targetModel = fusionConfig.Orchestrator.Model
 			maxCtx = fusionConfig.Orchestrator.ContextLength
 		}
-	} else {
+	} else if maxCtx <= 0 {
 		maxCtx = agent.GetModelContextLength(client, agent.GetBaseURL(), targetModel)
 	}
 
@@ -160,6 +164,16 @@ func runHeadlessExec(args []string) int {
 			return 1
 		}
 		fusionMode.apply(loopCtx)
+	}
+	// A single-model provider has no bigger tier to escalate to, so record the
+	// thinking levels this model supports for in-session deepening.
+	loopCtx.Reasoning = agent.ReasoningStateForModel(targetModel, providerModels)
+	if err := applyReasoningEnvOverride(loopCtx.Reasoning); err != nil {
+		fmt.Fprintf(os.Stderr, "model thinking warning: %v\n", err)
+	}
+	if levels := loopCtx.Reasoning.Ladder(); len(levels) > 0 {
+		fmt.Fprintf(os.Stderr, "ℹ️ [%s] thinking levels: %s (current: %s)\n",
+			targetModel, strings.Join(levels, ", "), loopCtx.Reasoning.CurrentEffort())
 	}
 	security := loopCtx.Security
 
@@ -191,11 +205,22 @@ func runHeadlessExec(args []string) int {
 	// 5. Exit Code Mapping
 	if execErr != nil {
 		emitHeadlessError(emitter, stdout, *outputFormat, execErr)
+		return headlessExitCode(execErr)
+	}
 
-		// Return Exit Code 2 for security permission denials, Exit Code 1 for standard runtime failures
-		if execErr.Error() == "User disallowed execution." {
-			return 2
+	// A nil loop error means the loop reached terminal success, but the durable
+	// task record is the source of truth for the outcome: only report success
+	// when it agrees, and fail closed otherwise.
+	finalStatus := agent.TaskCompleted
+	if loopCtx.TaskState != nil {
+		if snap := loopCtx.TaskState.Snapshot(); snap.Status != "" {
+			finalStatus = snap.Status
 		}
+	}
+	if finalStatus != agent.TaskCompleted {
+		emitHeadlessError(emitter, stdout, *outputFormat, &agent.LoopOutcomeError{
+			State: finalStatus, Err: fmt.Errorf("task did not complete: %s", finalStatus),
+		})
 		return 1
 	}
 
@@ -255,8 +280,42 @@ func emitHeadlessError(emitter *events.Emitter, output io.Writer, format string,
 	}
 }
 
+// headlessExitCode maps a loop outcome to a process exit code: 0 for success,
+// 2 for a security approval denial, and 1 for every other failure, including
+// the blocked / needs-input / canceled outcomes that the loop reports through
+// durable task state.
+func headlessExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, agent.ErrApprovalDenied) {
+		return 2
+	}
+	return 1
+}
 func newHeadlessSessionID() string {
 	return fmt.Sprintf("exec_%s_%s", time.Now().Format("20060102_150405"), types.NewRequestID()[4:])
+}
+
+// resolveHeadlessTaskPrompt picks the prompt source for a headless run: an
+// explicit --file, then --prompt, then positional text so `gobot exec "prompt"`
+// works. With no source it returns the guidance error rather than letting a
+// confusing flag-parse failure stand in for a clear message.
+func resolveHeadlessTaskPrompt(execFlags *flag.FlagSet, fileFlag, promptFlag string) (string, error) {
+	if fileFlag != "" {
+		data, err := os.ReadFile(filepath.Clean(fileFlag))
+		if err != nil {
+			return "", fmt.Errorf("failed reading task file %q: %w", fileFlag, err)
+		}
+		return string(data), nil
+	}
+	if promptFlag != "" {
+		return promptFlag, nil
+	}
+	if positional := execFlags.Args(); len(positional) > 0 {
+		return strings.Join(positional, " "), nil
+	}
+	return "", errors.New("either --prompt or --file must be provided for headless execution")
 }
 
 func newHeadlessLoopContext(

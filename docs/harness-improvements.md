@@ -109,6 +109,24 @@ When the Go client is given a delta callback, it requests streaming and delivers
 
 The server filters protocol-bearing output while generation is in progress. Ordinary text can stream before generation ends; tool-shaped output and unclosed reasoning may remain buffered until final parsing. Once streaming has begun, a transport failure is returned rather than retried as a second generation. The transport requires a complete stream terminator. Streaming tests exercise the stubbed protocol path; they do not establish live MLX model behavior or performance.
 
+ ## Micro-model auxiliary endpoints
+ 
+ Four high-frequency auxiliary jobs — routing, safety screening, log reduction, and context compaction — can run on a cheap micro model (for example Gemma-4-2B) instead of the main model. `~/.gobot/models.json` configures them. A shared `micro` block backs all four slots; a per-role block (`reducer`, `router`, `safety`, `compactor`) overrides it when one role needs its own endpoint. A role with no dedicated block falls back to `micro`; with neither configured, the role uses the main model.
+ 
+ ```jsonc
+ {
+   "micro": {
+     "endpoint": "http://localhost:11434/v1",
+     "model": "broadcom/gemma-4-e2b",
+     "context_length": 262144
+   }
+ }
+ ```
+ 
+ The micro endpoint may be a different host and port than the main model — that is the point. Credentials are never stored in the file; they come from `GOBOT_MICRO_API_KEY`, `GOBOT_ROUTER_API_KEY`, `GOBOT_SAFETY_API_KEY`, `GOBOT_REDUCER_API_KEY`, or `GOBOT_COMPACTOR_API_KEY` (a per-role key overrides the micro key). An endpoint block requires a positive `context_length`; a partial block is an error, not a silent fallback.
+ 
+ Each auxiliary request is single-shot and sends no tool schemas, because small models collapse under the large tool-schema session prompt. Requests carry an `X-Gobot-Slot` header (the role name) so the server keeps one persistent KV cache per slot; a slot miss is a normal cold prefill, not an error. Micro output is advisory: the safety YES/NO and router label gate but never authorize, and the security guard stays authoritative.
+ 
 ## Review map
 
 Each feature was implemented in a Luna High session and checked by the main model. Functional commits include:

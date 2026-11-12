@@ -26,16 +26,19 @@ type cliSessionRuntime struct {
 	workspace  string
 	sessionID  string
 	sessionDir string
-	contexts   *agent.SessionContextState
-	profiles   *tools.ToolProfileState
-	metrics    *agent.SessionMetrics
-	task       *agent.TaskStateStore
-	jobs       *tools.ShellJobTools
-	controller *turnController
+	// contextBudget is the budget the runtime was created with; a fork reuses it
+	// so the fork matches the initial session's context-budget semantics.
+	contextBudget int
+	contexts      *agent.SessionContextState
+	profiles      *tools.ToolProfileState
+	metrics       *agent.SessionMetrics
+	task          *agent.TaskStateStore
+	jobs          *tools.ShellJobTools
+	controller    *turnController
 }
 
 func newCLISessionRuntime(workspace, sessionID, sessionDir string, contextBudget int) (*cliSessionRuntime, error) {
-	runtime := &cliSessionRuntime{workspace: workspace, sessionID: sessionID, sessionDir: sessionDir}
+	runtime := &cliSessionRuntime{workspace: workspace, sessionID: sessionID, sessionDir: sessionDir, contextBudget: contextBudget}
 	contexts, err := agent.NewSessionContextState(workspace, sessionDir, contextBudget)
 	if err != nil {
 		return nil, fmt.Errorf("load session context pins: %w", err)
@@ -65,6 +68,20 @@ func (r *cliSessionRuntime) registerTools(registry *tools.Registry) {
 	registry.Register(&tools.ApplyPatchTool{WorkspaceRoot: r.workspace})
 	if r.jobs != nil {
 		registry.RegisterMulti(r.jobs)
+	}
+}
+
+// unregisterTools removes the tool registrations this runtime added so a closed
+// runtime's tools cannot be invoked or advertised from a shared registry.
+func (r *cliSessionRuntime) unregisterTools(registry *tools.Registry) {
+	if r == nil || registry == nil {
+		return
+	}
+	registry.Unregister((&tools.ApplyPatchTool{WorkspaceRoot: r.workspace}).Name())
+	if r.jobs != nil {
+		for _, def := range r.jobs.Definitions() {
+			registry.Unregister(def.Function.Name)
+		}
 	}
 }
 
@@ -110,17 +127,24 @@ func (r *cliSessionRuntime) switchToFork(workspace string, fork SessionFork, reg
 	if r.controller != nil && r.controller.QueueLength() > 0 {
 		return fmt.Errorf("cannot switch sessions while queued input remains")
 	}
-	budget := 8192
-	if r.contexts != nil {
-		budget = r.contexts.AttachmentBudget
-	}
+	// Reuse the budget this runtime was created with so the fork matches the
+	// initial session's context-budget semantics rather than an attachment-only
+	// or hardcoded fallback.
+	budget := r.contextBudget
 	next, err := newCLISessionRuntime(workspace, fork.ID, fork.Dir, budget)
 	if err != nil {
 		return err
 	}
+	// Drop the parent's registrations before closing its jobs so the shared
+	// registry never advertises or invokes a closed parent tool, then register
+	// the fork's live tools.
+	r.unregisterTools(registry)
 	if r.jobs != nil {
 		if err := r.jobs.Close(); err != nil {
 			_ = next.jobs.Close()
+			// The switch failed: restore the parent's registrations and leave the
+			// parent runtime active with its (still-open) tools.
+			r.registerTools(registry)
 			return fmt.Errorf("close parent session jobs: %w", err)
 		}
 	}

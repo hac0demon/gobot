@@ -2,200 +2,126 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"gobot/pkg/agent"
+	"gobot/pkg/config"
 	gobotCtx "gobot/pkg/context"
 )
 
-func fetchV1Models(client *http.Client) ([]agent.V1ModelItem, error) {
-	fullURL, err := url.JoinPath(agent.GetBaseURL(), "models")
-	if err != nil {
-		return nil, err
-	}
+const fallbackContextLength = 32768
 
-	resp, err := client.Get(fullURL)
-	if err != nil {
-		return nil, err
+// requestTimeoutForContext scales the HTTP request timeout with a model's
+// context window so a manual /model selection does not keep a stale (possibly
+// short) startup timeout that would cut off long generations. It is clamped to
+// the tier timeout range used by the router.
+func requestTimeoutForContext(contextLength int) time.Duration {
+	const (
+		minTimeout = 60 * time.Second
+		maxTimeout = 1200 * time.Second
+	)
+	if contextLength <= 0 {
+		return 420 * time.Second
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status code %d", resp.StatusCode)
+	timeout := time.Duration(contextLength) * time.Millisecond
+	if timeout < minTimeout {
+		return minTimeout
 	}
-
-	var res agent.V1ModelsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
+	if timeout > maxTimeout {
+		return maxTimeout
 	}
-
-	var models []agent.V1ModelItem
-	for _, m := range res.Data {
-		if m.Object == "model" || m.Object == "" {
-			models = append(models, m)
-		}
-	}
-
-	if len(models) == 0 {
-		return nil, fmt.Errorf("no models found")
-	}
-	return models, nil
+	return timeout
 }
 
-func fetchApiV1Models(client *http.Client) ([]agent.ApiV1ModelItem, error) {
-	rootURL := strings.TrimSuffix(agent.GetBaseURL(), "/v1")
-	endpoint := strings.TrimSuffix(rootURL, "/") + "/api/v1/models"
-
-	resp, err := client.Get(endpoint)
+// resolveProviderTiers asks the connected provider which models it can serve and
+// rewrites modelsCfg so every tier points at a model that actually exists there.
+// A provider exposing a single model uses that model for every tier, which turns
+// routing and tier escalation into no-ops instead of requests for absent models.
+func resolveProviderTiers(client *http.Client, modelsCfg *config.ModelsConfig) (agent.ModelTiers, []agent.ProviderModel, error) {
+	available, err := agent.DiscoverProviderModels(client, agent.GetBaseURL())
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status code %d", resp.StatusCode)
-	}
-
-	var res agent.ApiV1ModelsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-
-	var models []agent.ApiV1ModelItem
-	for _, m := range res.Models {
-		if m.Type == "llm" {
-			models = append(models, m)
+		if modelsCfg == nil || modelsCfg.DefaultLocalModel == "" {
+			return agent.ModelTiers{}, nil, err
 		}
+		// The provider publishes no model list; keep the configured model and let
+		// the first chat request decide whether it is servable.
+		return agent.ModelTiers{ActiveModel: modelsCfg.DefaultLocalModel, ContextLength: fallbackContextLength}, nil, nil
 	}
 
-	if len(models) == 0 {
-		return nil, fmt.Errorf("no models found")
+	tiers := agent.ResolveModelTiers(modelsCfg, available)
+	if tiers.ContextLength <= 0 {
+		tiers.ContextLength = fallbackContextLength
 	}
-	return models, nil
+	if modelsCfg != nil {
+		modelsCfg.DefaultLocalModel = tiers.ActiveModel
+		modelsCfg.RoutingModel = tiers.RoutingModel
+		modelsCfg.ComplexLocalModel = tiers.ComplexModel
+	}
+	return tiers, available, nil
 }
 
-// getActiveModelInfo queries the server and matches against modelsCfg.DefaultLocalModel
-func getActiveModelInfo(client *http.Client, defaultModelID string) (string, int, error) {
-	baseURL := agent.GetBaseURL()
-
-	// 1. Check native LM Studio endpoint (/api/v1/models) for explicit loaded instances
-	rootURL := strings.TrimSuffix(baseURL, "/v1")
-	endpoint := strings.TrimSuffix(rootURL, "/") + "/api/v1/models"
-	if resp, err := client.Get(endpoint); err == nil {
-		defer resp.Body.Close()
-		var res agent.ApiV1ModelsResponse
-		if json.NewDecoder(resp.Body).Decode(&res) == nil {
-			for _, m := range res.Models {
-				// Prioritize explicitly loaded instances
-				if len(m.LoadedInstances) > 0 {
-					mID := m.Key
-					if mID == "" {
-						mID = m.SelectedVariant
-					}
-					ctxLen := m.LoadedInstances[0].Config.ContextLength
-					if ctxLen <= 0 {
-						ctxLen = m.MaxContextLength
-					}
-					return mID, ctxLen, nil
-				}
-			}
-		}
+// applyReasoningEnvOverride lets an operator pin the starting thinking level.
+// Only levels the connected provider actually offers are accepted.
+func applyReasoningEnvOverride(state *agent.ReasoningState) error {
+	override := strings.TrimSpace(os.Getenv("GOBOT_REASONING_EFFORT"))
+	if override == "" {
+		return nil
 	}
-
-	// 2. Check OpenAI-compatible endpoint (/v1/models) used by MLX servers
-	if fullURL, err := url.JoinPath(baseURL, "models"); err == nil {
-		if resp, err := client.Get(fullURL); err == nil {
-			defer resp.Body.Close()
-			var res agent.V1ModelsResponse
-			if json.NewDecoder(resp.Body).Decode(&res) == nil && len(res.Data) > 0 {
-				// Priority A: Try to match configured DefaultLocalModel in the server's list
-				for _, m := range res.Data {
-					if m.ID == defaultModelID {
-						ctxLen := m.ContextLen()
-						if ctxLen <= 0 {
-							ctxLen = 32768
-						}
-						return m.ID, ctxLen, nil
-					}
-				}
-
-				// Priority B: Fallback to the first model entry if defaultModelID isn't found
-				firstModel := res.Data[0]
-				ctxLen := firstModel.ContextLen()
-				if ctxLen <= 0 {
-					ctxLen = 32768
-				}
-				return firstModel.ID, ctxLen, nil
-			}
-		}
+	if state.SetEffort(override) {
+		return nil
 	}
-
-	// 3. Fallback if server returns no model metadata
-	if defaultModelID != "" {
-		return defaultModelID, 32768, nil
-	}
-
-	return "", 0, fmt.Errorf("could not detect active or available models from %s", baseURL)
+	return fmt.Errorf("GOBOT_REASONING_EFFORT=%q is not offered by [%s] (available: %s)",
+		override, state.ModelID, strings.Join(state.Ladder(), ", "))
 }
 
-func handleModelCommand(client *http.Client, currentModelID *string, currentMaxContext *int, ctxManager *gobotCtx.ContextManager) {
-	if models, err := fetchV1Models(client); err == nil {
-		fmt.Println("\n--- Available Models (/v1) ---")
-		for i, m := range models {
-			fmt.Printf("%d. %s (Context: %d)\n", i+1, m.ID, m.ContextLen())
-		}
-
-		if choice, done := DoSelection(len(models)); !done {
-			selected := models[choice-1]
-			*currentModelID = selected.ID
-			*currentMaxContext = selected.ContextLen()
-			if *currentMaxContext <= 0 {
-				*currentMaxContext = 32768
-			}
-			ctxManager.SetMaxTokens(*currentMaxContext)
-			fmt.Printf("\033[32m✔ Active model updated to: %s (Max Context: %d tokens)\033[0m\n", *currentModelID, *currentMaxContext)
-		}
-		return
-	}
-
-	models, err := fetchApiV1Models(client)
+// handleModelCommand lists the provider's models and, when the user picks one,
+// updates the active model and context budget. It reads the selection from the
+// caller's shared stdin reader (never a second reader, which would steal bytes
+// already buffered by the main input loop) and returns the freshly discovered
+// provider models so the caller can refresh tier metadata, timeout, and the
+// thinking ladder. The second result reports whether the active model changed.
+func handleModelCommand(client *http.Client, currentModelID *string, currentMaxContext *int, ctxManager *gobotCtx.ContextManager, stdinReader *bufio.Reader) ([]agent.ProviderModel, bool) {
+	models, err := agent.DiscoverProviderModels(client, agent.GetBaseURL())
 	if err != nil {
 		fmt.Printf("\033[31mError fetching model list: %v\033[0m\n", err)
-		return
+		return nil, false
 	}
 
-	fmt.Println("\n--- Available LM Studio Models (/api/v1) ---")
+	fmt.Println("\n--- Available Models ---")
 	for i, m := range models {
-		quant := m.Quantization.Name
-		if quant == "" {
-			quant = "N/A"
+		label := m.ID
+		if m.DisplayName != "" && m.DisplayName != m.ID {
+			label = m.DisplayName
 		}
-		fmt.Printf("%d. %s:%s:Context - %d\n", i+1, m.DisplayName, quant, m.ContextLen())
+		if m.Quantization != "" {
+			label += ":" + m.Quantization
+		}
+		fmt.Printf("%d. %s (Context: %d)\n", i+1, label, m.ContextLength)
 	}
 
-	if choice, done := DoSelection(len(models)); !done {
+	if choice, done := DoSelection(stdinReader, len(models)); !done {
 		selected := models[choice-1]
-		*currentModelID = selected.ModelID()
-		*currentMaxContext = selected.ContextLen()
+		*currentModelID = selected.ID
+		*currentMaxContext = selected.ContextLength
 		if *currentMaxContext <= 0 {
-			*currentMaxContext = 32768
+			*currentMaxContext = fallbackContextLength
 		}
 		ctxManager.SetMaxTokens(*currentMaxContext)
 		fmt.Printf("\033[32m✔ Active model updated to: %s (Max Context: %d tokens)\033[0m\n", *currentModelID, *currentMaxContext)
+		return models, true
 	}
+	return models, false
 }
 
-func DoSelection(llmModelsCount int) (int, bool) {
+func DoSelection(stdinReader *bufio.Reader, llmModelsCount int) (int, bool) {
 	fmt.Println("----------------------------------")
 	fmt.Print("Select model number to use (or Enter to cancel): ")
 
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
+	input, _ := stdinReader.ReadString('\n')
 	input = strings.TrimSpace(input)
 
 	var choice int

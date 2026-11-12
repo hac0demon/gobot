@@ -216,26 +216,22 @@ func handleRunTasksCommand(ctx context.Context, lctx *agent.LoopContext) {
 	}
 }
 
-func handleInitCommand(
-	ctx context.Context,
-	llmClient types.LLMClient,
-	modelID string,
-	registry *tools.Registry,
-	security *agent.SecurityGuard,
-	ctxManager *gobotCtx.ContextManager,
-	messages *[]types.Message,
-	maxContextLength int,
-	identity types.RequestIdentity,
-) {
-	fmt.Println("\n\033[35m🚀 Running /init Project Analysis & AGENTS.md Generator...\033[0m")
+// initTreeMaxEntries / initTreeMaxBytes bound the workspace walk used to build
+// the /init prompt so a huge tree cannot make the prompt unbounded.
+const (
+	initTreeMaxEntries = 2000
+	initTreeMaxBytes   = 256 * 1024
+)
 
-	var toolsCatalog strings.Builder
-	for _, tool := range registry.GetDefinitions() {
-		toolsCatalog.WriteString(fmt.Sprintf("- **%s**: %s\n", tool.Function.Name, tool.Function.Description))
-	}
-
+// collectInitTree walks the workspace from root for the /init prompt, skipping
+// heavy directories (.git, node_modules, sessions, vendor, target, dist, bin)
+// and bounding the walk by the entry and byte limits. It returns the newline-
+// separated tree text and whether truncation stopped the walk early.
+func collectInitTree(root string) (string, bool) {
 	var treeBuilder strings.Builder
-	_ = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+	treeEntries := 0
+	truncated := false
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -246,11 +242,44 @@ func handleInitCommand(
 				return filepath.SkipDir
 			}
 		}
+		if treeEntries >= initTreeMaxEntries || treeBuilder.Len() >= initTreeMaxBytes {
+			truncated = true
+			return filepath.SkipAll
+		}
+		treeEntries++
 		treeBuilder.WriteString(path + "\n")
 		return nil
 	})
+	return treeBuilder.String(), truncated
+}
 
-	initPrompt := buildInitPrompt(toolsCatalog.String(), treeBuilder.String())
+func handleInitCommand(
+	ctx context.Context,
+	llmClient types.LLMClient,
+	modelID string,
+	registry *tools.Registry,
+	security *agent.SecurityGuard,
+	ctxManager *gobotCtx.ContextManager,
+	messages *[]types.Message,
+	maxContextLength int,
+	identity types.RequestIdentity,
+	hooks *agent.HookRunner,
+) {
+	fmt.Println("\n\033[35m🚀 Running /init Project Analysis & AGENTS.md Generator...\033[0m")
+
+	var toolsCatalog strings.Builder
+	for _, tool := range registry.GetDefinitions() {
+		toolsCatalog.WriteString(fmt.Sprintf("- **%s**: %s\n", tool.Function.Name, tool.Function.Description))
+	}
+
+	// Bound the workspace walk by entries and bytes so a huge tree cannot make
+	// the prompt unbounded; report truncation instead of silently walking all.
+	treeText, treeTruncated := collectInitTree(".")
+	if treeTruncated {
+		fmt.Printf("\033[33m⚠️ Workspace tree truncated at %d entries for the /init prompt.\033[0m\n", initTreeMaxEntries)
+	}
+
+	initPrompt := buildInitPrompt(toolsCatalog.String(), treeText)
 
 	initMessages := []types.Message{
 		{Role: "system", Content: "You are an expert software architect initializing the canonical developer instructions file (AGENTS.md)."},
@@ -284,10 +313,25 @@ func handleInitCommand(
 	}
 
 	content := chatResp.Choices[0].Message.Content
-	err = os.WriteFile("AGENTS.md", []byte(content), 0644)
-	if err != nil {
-		fmt.Printf("\033[31m❌ Failed to write AGENTS.md: %v\033[0m\n", err)
+
+	// Write AGENTS.md through the security guard so the active mode authorizes
+	// the write (plan mode blocks it, manual/auto prompt for approval), then run
+	// the configured after_edit hooks just like a normal file-edit tool would.
+	if security != nil {
+		if allowed, reason := security.AuthorizeExecutionContext(ctx, "write_file", true, "AGENTS.md"); !allowed {
+			fmt.Printf("\033[31m⛔ /init did not write AGENTS.md: %s\033[0m\n", reason)
+			return
+		}
+	}
+	if writeErr := os.WriteFile("AGENTS.md", []byte(content), 0644); writeErr != nil {
+		fmt.Printf("\033[31m❌ Failed to write AGENTS.md: %v\033[0m\n", writeErr)
 		return
+	}
+
+	if hooks != nil {
+		if hookErr := hooks.Run(ctx, "after_edit"); hookErr != nil {
+			fmt.Printf("\033[33m⚠️ after_edit hook reported: %v\033[0m\n", hookErr)
+		}
 	}
 
 	fmt.Println("\033[32m✔ Successfully generated AGENTS.md with Tool Capabilities section!\033[0m")

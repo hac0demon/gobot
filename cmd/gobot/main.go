@@ -93,23 +93,34 @@ func main() {
 	client := agent.NewConfiguredHTTPClient(*timeoutSec)
 	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
 
-	defaultModel := ""
-	if modelsCfg != nil {
-		defaultModel = modelsCfg.DefaultLocalModel
-	}
-
-	modelID, maxContextLength, err := getActiveModelInfo(client, defaultModel)
+	// Resolve every configured tier against the models this provider can actually
+	// serve, so a single-model backend is used as-is instead of a Gemma-only tier.
+	tiers, providerModels, err := resolveProviderTiers(client, modelsCfg)
 	if err != nil {
 		fmt.Printf("\033[31mError connecting to LLM server: %v\033[0m\n", err)
 		os.Exit(1)
 	}
 
-	// Overwrite initial modelID if router is OFF to bypass small routing models (e.g. e2b)
-	if !*enableRouter && modelsCfg != nil && modelsCfg.DefaultLocalModel != "" {
-		modelID = modelsCfg.DefaultLocalModel
-		if ctxLen := agent.GetModelContextLength(client, agent.GetBaseURL(), modelID); ctxLen > 0 {
-			maxContextLength = ctxLen
+	modelID := tiers.ActiveModel
+	maxContextLength := tiers.ContextLength
+	// With one model on the provider the only way to make the agent stronger after a
+	// failure is to deepen that model's thinking, so track the levels it offers.
+	reasoningState := agent.ReasoningStateForModel(modelID, providerModels)
+	if err := applyReasoningEnvOverride(reasoningState); err != nil {
+		fmt.Printf("\033[33m[Warning] %v\033[0m\n", err)
+	}
+	if modelsCfg != nil {
+		if tiers.SingleModel {
+			fmt.Printf("\033[36mℹ️ Provider %s serves 1 model [%s] (context %d). Router and tier escalation are disabled.\033[0m\n",
+				agent.GetBaseURL(), modelID, maxContextLength)
+		} else if tiers.RoutingModel == "" || tiers.ComplexModel == "" {
+			fmt.Printf("\033[36mℹ️ Provider %s serves %d models; unavailable tiers are disabled.\033[0m\n",
+				agent.GetBaseURL(), len(tiers.AvailableModels))
 		}
+	}
+	if levels := reasoningState.Ladder(); len(levels) > 0 {
+		fmt.Printf("\033[36mℹ️ Thinking levels for [%s]: %s (current: %s). Use /thinking <level> to change it.\033[0m\n",
+			modelID, strings.Join(levels, ", "), reasoningState.CurrentEffort())
 	}
 
 	stdinReader := bufio.NewReader(os.Stdin)
@@ -184,6 +195,20 @@ func main() {
 		}
 	}()
 
+	// Advisory micro-model safety bouncer. It is interactive-only: headless stays
+	// fail-closed. A confident NO lets the guard skip the human prompt for a call
+	// it already classified as dangerous; any YES/uncertainty/timeout/absent route
+	// still prompts. The guard remains the sole authority. A dedicated client is
+	// used so bouncer traffic never inherits the main client's timeout mutations.
+	if safetyRoute, safetyErr := agent.ResolveAuxRoute(modelsCfg, config.AuxSafety, llmClient, modelID, nil, 15); safetyErr != nil {
+		fmt.Printf("\033[33m[Warning] Safety bouncer route unavailable: %v. Dangerous calls will always prompt.\033[0m\n", safetyErr)
+	} else if safetyRoute.Slot == string(config.AuxSafety) {
+		security.SetSafetyBouncer(agent.NewSafetyBouncer(safetyRoute, func() string {
+			return latestUserGoal(messages)
+		}, cliRuntime.metrics))
+		fmt.Printf("\033[36mℹ️ Micro-model safety bouncer enabled [%s]. A confident NO auto-runs a dangerous call; YES or any uncertainty still prompts you.\033[0m\n", safetyRoute.ModelID)
+	}
+
 	promptManager := prompts.NewManager(filepath.Join(".gobot", "prompts"))
 	sessionPromptPath, _ := promptManager.CreateSessionPrompt(sessionDir)
 	fusionMode := newFusionSession(projectRoot, sessionID, sessionDir, registry, modelsCfg, *timeoutSec, *maxMsgs, promptManager)
@@ -252,6 +277,28 @@ func main() {
 
 	var nextInputDraft string
 	var deferredInputs []string
+	// newLoopContext is the single builder for every interactive-loop turn. It
+	// captures the stable session dependencies and reads their current values at
+	// call time; the per-turn ModelID pointer, PromptManager, and escalation
+	// toggle are passed explicitly so each call site keeps its exact semantics.
+	newLoopContext := func(modelIDPtr *string, pm *prompts.Manager, disableEscalation bool) *agent.LoopContext {
+		return &agent.LoopContext{
+			HTTPClient:        client,
+			LLMClient:         llmClient,
+			ModelID:           modelIDPtr,
+			Registry:          registry,
+			Security:          security,
+			CtxManager:        ctxManager,
+			PromptManager:     pm,
+			Messages:          &messages,
+			MaxContextLength:  maxContextLength,
+			ModelsConfig:      modelsCfg,
+			SessionDir:        sessionDir,
+			SessionID:         sessionID,
+			DisableEscalation: disableEscalation,
+			Reasoning:         reasoningState,
+		}
+	}
 	for {
 		var activeLoop agent.AgentLoop
 		if security.GetMode() == agent.ModePlan {
@@ -410,27 +457,72 @@ func main() {
 			}
 
 			if cmd == "/model" {
-				if len(parts) > 1 {
+				if len(parts) > 1 && modelsCfg != nil {
 					switch strings.ToLower(parts[1]) {
 					case "routing":
+						if modelsCfg.RoutingModel == "" {
+							fmt.Printf("\033[33m[Warning] No routing model is available on this provider.\033[0m\n\n")
+							continue
+						}
 						modelID = modelsCfg.RoutingModel
+						reasoningState = agent.ReasoningStateForModel(modelID, providerModels)
 						client.Timeout = 60 * time.Second
 						fmt.Printf("\033[32m✔ Active model set to Routing Tier: %s\033[0m\n\n", modelID)
 						continue
 					case "default":
 						modelID = modelsCfg.DefaultLocalModel
+						reasoningState = agent.ReasoningStateForModel(modelID, providerModels)
 						client.Timeout = 420 * time.Second
 						fmt.Printf("\033[32m✔ Active model set to Default Local Tier: %s\033[0m\n\n", modelID)
 						continue
 					case "complex":
+						if modelsCfg.ComplexLocalModel == "" {
+							fmt.Printf("\033[33m[Warning] No escalation model is available on this provider.\033[0m\n\n")
+							continue
+						}
 						modelID = modelsCfg.ComplexLocalModel
+						reasoningState = agent.ReasoningStateForModel(modelID, providerModels)
 						client.Timeout = 1200 * time.Second
 						fmt.Printf("\033[32m✔ Active model set to Complex Local Tier: %s\033[0m\n\n", modelID)
 						continue
 					}
 				}
-				handleModelCommand(client, &modelID, &maxContextLength, ctxManager)
+				if models, changed := handleModelCommand(client, &modelID, &maxContextLength, ctxManager, stdinReader); models != nil {
+					// Refresh provider metadata so the thinking ladder reflects the
+					// selected model, and scale the request timeout to its context.
+					providerModels = models
+					reasoningState = agent.ReasoningStateForModel(modelID, providerModels)
+					if changed {
+						client.Timeout = requestTimeoutForContext(maxContextLength)
+					}
+				}
 				fmt.Println()
+				continue
+			}
+
+			if cmd == "/thinking" || cmd == "/reasoning" {
+				ladder := reasoningState.Ladder()
+				if len(parts) < 2 {
+					fmt.Printf("Current thinking level: %s\nAvailable: %s\n\n",
+						reasoningState.CurrentEffort(), strings.Join(ladder, ", "))
+					continue
+				}
+				level := strings.ToLower(strings.TrimSpace(parts[1]))
+				if level == "list" || level == "help" {
+					if len(ladder) == 0 {
+						fmt.Printf("\033[33m[Warning] [%s] does not expose thinking levels.\033[0m\n\n", modelID)
+					} else {
+						fmt.Printf("Available thinking levels: %s (current: %s)\n\n",
+							strings.Join(ladder, ", "), reasoningState.CurrentEffort())
+					}
+					continue
+				}
+				if reasoningState.SetEffort(level) {
+					fmt.Printf("\033[32m✔ Thinking level set to [%s]\033[0m\n\n", level)
+				} else {
+					fmt.Printf("\033[33m[Warning] [%s] does not support thinking level %q. Available: %s\033[0m\n\n",
+						modelID, level, strings.Join(ladder, ", "))
+				}
 				continue
 			}
 
@@ -470,21 +562,7 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(taskPrompt)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				loopCtx := &agent.LoopContext{
-					HTTPClient:        client,
-					LLMClient:         llmClient,
-					ModelID:           &modelID,
-					Registry:          registry,
-					Security:          security,
-					CtxManager:        ctxManager,
-					PromptManager:     promptManager,
-					Messages:          &messages,
-					MaxContextLength:  maxContextLength,
-					ModelsConfig:      modelsCfg,
-					SessionDir:        sessionDir,
-					SessionID:         sessionID,
-					DisableEscalation: disableEscalationState,
-				}
+				loopCtx := newLoopContext(&modelID, promptManager, disableEscalationState)
 				if err := cliRuntime.attach(loopCtx); err != nil {
 					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
 					continue
@@ -523,21 +601,7 @@ func main() {
 			}
 
 			if cmd == "/run-tasks" {
-				loopCtx := &agent.LoopContext{
-					HTTPClient:        client,
-					LLMClient:         llmClient,
-					ModelID:           &modelID,
-					Registry:          registry,
-					Security:          security,
-					CtxManager:        ctxManager,
-					PromptManager:     promptManager,
-					Messages:          &messages,
-					MaxContextLength:  maxContextLength,
-					ModelsConfig:      modelsCfg,
-					SessionDir:        sessionDir,
-					SessionID:         sessionID,
-					DisableEscalation: disableEscalationState,
-				}
+				loopCtx := newLoopContext(&modelID, promptManager, disableEscalationState)
 				if err := cliRuntime.attach(loopCtx); err != nil {
 					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
 					continue
@@ -550,7 +614,8 @@ func main() {
 
 			if cmd == "/init" {
 				initLLMClient := agent.NewDefaultLLMClient(&http.Client{Timeout: 15 * time.Minute}, agent.GetBaseURL())
-				handleInitCommand(context.Background(), initLLMClient, modelID, registry, security, ctxManager, &messages, maxContextLength, types.RequestIdentity{SessionID: sessionID})
+				initHooks := agent.NewHookRunner(projectRoot, sessionDir, security)
+				handleInitCommand(context.Background(), initLLMClient, modelID, registry, security, ctxManager, &messages, maxContextLength, types.RequestIdentity{SessionID: sessionID}, initHooks)
 				fmt.Println()
 				continue
 			}
@@ -601,20 +666,7 @@ func main() {
 
 				messages = append(messages, types.Message{Role: "user", Content: skillPrompt})
 
-				loopCtx := &agent.LoopContext{
-					HTTPClient:        client,
-					LLMClient:         llmClient,
-					ModelID:           &modelID,
-					Registry:          registry,
-					Security:          security,
-					CtxManager:        ctxManager,
-					Messages:          &messages,
-					MaxContextLength:  maxContextLength,
-					ModelsConfig:      modelsCfg,
-					SessionDir:        sessionDir,
-					SessionID:         sessionID,
-					DisableEscalation: disableEscalationState,
-				}
+				loopCtx := newLoopContext(&modelID, nil, disableEscalationState)
 				if err := cliRuntime.attach(loopCtx); err != nil {
 					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
 					continue
@@ -640,7 +692,7 @@ func main() {
 
 		targetModelID := modelID
 
-		if *enableRouter && !fusionMode.orchestratorMode() {
+		if *enableRouter && modelsCfg != nil && modelsCfg.RoutingModel != "" && !fusionMode.orchestratorMode() {
 			var routeDecision RouteDecision
 			var routeReason string
 
@@ -664,21 +716,7 @@ func main() {
 				memoryContext := expInjector.BuildMemoryContext(input)
 				fullSystemContent := dynamicSystemPrompt + projectInstructions + claudeRulesContext + nestedPromptsContext + skillsContext + memoryContext
 
-				loopCtx := &agent.LoopContext{
-					HTTPClient:        client,
-					LLMClient:         llmClient,
-					ModelID:           &modelID,
-					Registry:          registry,
-					Security:          security,
-					CtxManager:        ctxManager,
-					PromptManager:     promptManager,
-					Messages:          &messages,
-					MaxContextLength:  maxContextLength,
-					ModelsConfig:      modelsCfg,
-					SessionDir:        sessionDir,
-					SessionID:         sessionID,
-					DisableEscalation: disableEscalationState,
-				}
+				loopCtx := newLoopContext(&modelID, promptManager, disableEscalationState)
 				if err := cliRuntime.attach(loopCtx); err != nil {
 					fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
 					continue
@@ -691,6 +729,9 @@ func main() {
 
 			case RouteComplex:
 				targetModelID = modelsCfg.ComplexLocalModel
+				if targetModelID == "" {
+					targetModelID = modelsCfg.DefaultLocalModel
+				}
 				fmt.Printf("\033[35m🎯 [Router Decision] -> Complex Local Model [%s] | Reason: %s\033[0m\n", targetModelID, routeReason)
 
 			case RouteDefault:
@@ -714,20 +755,7 @@ func main() {
 			Content: userTurnContent.String(),
 		})
 
-		loopCtx := &agent.LoopContext{
-			HTTPClient:        client,
-			LLMClient:         llmClient,
-			ModelID:           &targetModelID,
-			Registry:          registry,
-			Security:          security,
-			CtxManager:        ctxManager,
-			Messages:          &messages,
-			MaxContextLength:  maxContextLength,
-			ModelsConfig:      modelsCfg,
-			SessionDir:        sessionDir,
-			SessionID:         sessionID,
-			DisableEscalation: disableEscalationState,
-		}
+		loopCtx := newLoopContext(&targetModelID, nil, disableEscalationState)
 		if err := cliRuntime.attach(loopCtx); err != nil {
 			fmt.Printf("\033[31mCould not initialize session runtime: %v\033[0m\n", err)
 			continue
@@ -743,4 +771,20 @@ func main() {
 			fmt.Printf("\033[31mLoop Execution Error: %v\033[0m\n\n", loopErr)
 		}
 	}
+}
+
+// latestUserGoal returns the most recent user request text, stripped of the
+// injected dynamic-context tail, for the advisory safety bouncer prompt.
+func latestUserGoal(messages []types.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "user" {
+			continue
+		}
+		content := messages[i].Content
+		if idx := strings.Index(content, "--- DYNAMIC CONTEXT (TAIL) ---"); idx >= 0 {
+			content = content[:idx]
+		}
+		return strings.TrimSpace(content)
+	}
+	return ""
 }
