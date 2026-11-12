@@ -74,3 +74,23 @@ func (cm *ContextManager) Summarize(
 	}
 	return cm.summarizer.GenerateProtocol(ctx, client, modelID, maxContextLength, messages, tools, futureOutputReserve, identity...)
 }
+
+// SummarizeExtractive routes compaction through an extractive single-shot prompt
+// (the micro compactor slot). The economic gate still decides whether to compact;
+// this only changes who summarizes and in what shape.
+func (cm *ContextManager) SummarizeExtractive(
+	ctx context.Context,
+	client types.LLMClient,
+	modelID string,
+	maxContextLength int,
+	messages []types.Message,
+	tools interface{},
+	futureOutputReserve int,
+	extractivePrompt string,
+	identity ...types.RequestIdentity,
+) ([]types.Message, error) {
+	if cm.summarizer == nil {
+		return nil, fmt.Errorf("summarizer is not configured in ContextManager")
+	}
+	return cm.summarizer.GenerateExtractiveProtocol(ctx, client, modelID, maxContextLength, messages, tools, futureOutputReserve, extractivePrompt, identity...)
+}

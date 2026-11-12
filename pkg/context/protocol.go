@@ -29,15 +29,51 @@ func (s *Summarizer) GenerateProtocol(
 	futureOutputReserve int,
 	identity ...types.RequestIdentity,
 ) ([]types.Message, error) {
+	summarizePrompt, err := s.promptLoader.LoadSummarizePrompt()
+	if err != nil {
+		return nil, fmt.Errorf("failed loading summarize prompt: %w", err)
+	}
+	return s.summarizeWithPrompt(ctx, client, modelID, maxContextLength, messages, tools, futureOutputReserve, summarizePrompt, identity...)
+}
+
+// GenerateExtractiveProtocol summarizes with a caller-supplied extractive prompt
+// (the micro compactor's YAML state summary) instead of the loaded narrative
+// summarize prompt. Small models drop exact class/file names in prose, so the
+// extractive shape preserves them. Everything else — budgeting, tool-group
+// pairing, and validation against the target window — is identical.
+func (s *Summarizer) GenerateExtractiveProtocol(
+	ctx context.Context,
+	client types.LLMClient,
+	modelID string,
+	maxContextLength int,
+	messages []types.Message,
+	tools interface{},
+	futureOutputReserve int,
+	extractivePrompt string,
+	identity ...types.RequestIdentity,
+) ([]types.Message, error) {
+	if strings.TrimSpace(extractivePrompt) == "" {
+		return nil, fmt.Errorf("extractive summary prompt is empty")
+	}
+	return s.summarizeWithPrompt(ctx, client, modelID, maxContextLength, messages, tools, futureOutputReserve, extractivePrompt, identity...)
+}
+
+func (s *Summarizer) summarizeWithPrompt(
+	ctx context.Context,
+	client types.LLMClient,
+	modelID string,
+	maxContextLength int,
+	messages []types.Message,
+	tools interface{},
+	futureOutputReserve int,
+	summarizePrompt string,
+	identity ...types.RequestIdentity,
+) ([]types.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("cannot summarize empty history")
-	}
-	summarizePrompt, err := s.promptLoader.LoadSummarizePrompt()
-	if err != nil {
-		return nil, fmt.Errorf("failed loading summarize prompt: %w", err)
 	}
 	if maxContextLength <= 0 {
 		maxContextLength = 8192

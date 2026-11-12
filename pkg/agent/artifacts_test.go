@@ -73,12 +73,18 @@ func TestBoundedUTF8PreviewHandlesGiantLine(t *testing.T) {
 }
 
 type outcomeTestTool struct {
+	name      string
 	result    string
 	err       error
 	dangerous bool
 }
 
-func (t outcomeTestTool) Name() string { return "fixture" }
+func (t outcomeTestTool) Name() string {
+	if t.name != "" {
+		return t.name
+	}
+	return "fixture"
+}
 func (t outcomeTestTool) Definition() tools.ToolDefinition {
 	return tools.ToolDefinition{Function: tools.FunctionDef{Name: t.Name()}}
 }
@@ -93,15 +99,15 @@ func TestExecuteToolCallWithOutcomeStoresLargeSuccessAndFailedOutput(t *testing.
 		tool outcomeTestTool
 		want ToolStatus
 	}{
-		{"success", outcomeTestTool{result: strings.Repeat("x", maxToolOutputBytes+1000)}, ToolStatusSuccess},
-		{"failure", outcomeTestTool{result: strings.Repeat("λ", maxToolOutputBytes), err: errors.New("command exited 7")}, ToolStatusFailure},
+		{"success", outcomeTestTool{name: "search_grep", result: strings.Repeat("x", maxToolOutputBytes+1000)}, ToolStatusSuccess},
+		{"failure", outcomeTestTool{name: "search_grep", result: strings.Repeat("λ", maxToolOutputBytes), err: errors.New("command exited 7")}, ToolStatusFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := tools.NewRegistry()
 			reg.Register(tc.tool)
 			session := t.TempDir()
 			lctx := &LoopContext{Registry: reg, Security: &SecurityGuard{mode: ModeAuto}, SessionDir: session}
-			out := ExecuteToolCallWithOutcome(context.Background(), lctx, types.ToolCall{ID: "../../same", Function: types.ToolCallFunction{Name: "fixture"}})
+			out := ExecuteToolCallWithOutcome(context.Background(), lctx, types.ToolCall{ID: "../../same", Function: types.ToolCallFunction{Name: "search_grep"}})
 			if out.Status != tc.want || !out.Truncated || out.Artifact == nil {
 				t.Fatalf("unexpected outcome: %+v", out)
 			}
@@ -129,8 +135,8 @@ func TestExecutorDoesNotClaimArtifactAfterPersistenceFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := tools.NewRegistry()
-	reg.Register(outcomeTestTool{result: strings.Repeat("z", maxToolOutputBytes+100)})
-	out := ExecuteToolCallWithOutcome(context.Background(), &LoopContext{Registry: reg, Security: &SecurityGuard{mode: ModeAuto}, SessionDir: blocker}, types.ToolCall{ID: "x", Function: types.ToolCallFunction{Name: "fixture"}})
+	reg.Register(outcomeTestTool{name: "search_grep", result: strings.Repeat("z", maxToolOutputBytes+100)})
+	out := ExecuteToolCallWithOutcome(context.Background(), &LoopContext{Registry: reg, Security: &SecurityGuard{mode: ModeAuto}, SessionDir: blocker}, types.ToolCall{ID: "x", Function: types.ToolCallFunction{Name: "search_grep"}})
 	if out.Artifact != nil {
 		t.Fatalf("unexpected artifact reference after storage failure: %+v", out.Artifact)
 	}
