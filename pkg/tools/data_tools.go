@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 )
@@ -50,22 +49,31 @@ func (t *ProcessDataQueryTool) Execute(ctx context.Context, rawArgs json.RawMess
 	if _, err := exec.LookPath(binary); err == nil {
 		cmd := exec.CommandContext(ctx, binary, args.Query, args.Filepath)
 		out, err := cmd.CombinedOutput()
-		if err == nil && len(out) > 0 {
-			return strings.TrimSpace(string(out)), nil
+		if err != nil {
+			return "", fmt.Errorf("%s query failed: %s (%w)", binary, strings.TrimSpace(string(out)), err)
 		}
-		return fmt.Sprintf("Query execution failed: %s", string(out)), nil
+		if len(out) == 0 {
+			return "No matching fields found.", nil
+		}
+		return strings.TrimSpace(string(out)), nil
 	}
 
-	data, err := os.ReadFile(args.Filepath)
+	data, truncated, err := readBoundedFile(args.Filepath, maxFileReadBytes)
 	if err != nil {
-		return fmt.Sprintf("Error reading file: %v", err), nil
+		return "", fmt.Errorf("error reading file: %w", err)
+	}
+	if truncated {
+		return "", fmt.Errorf("file '%s' exceeds %d bytes; install '%s' for large-file queries", args.Filepath, maxFileReadBytes, binary)
 	}
 
 	var jsonObj map[string]any
 	if err := json.Unmarshal(data, &jsonObj); err != nil {
-		return fmt.Sprintf("Fallback supports simple JSON. Binary '%s' recommended: %v", binary, err), nil
+		return "", fmt.Errorf("fallback supports simple JSON objects; binary '%s' recommended: %w", binary, err)
 	}
 
-	out, _ := json.MarshalIndent(jsonObj, "", "  ")
+	out, err := json.MarshalIndent(jsonObj, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("failed to serialize JSON: %w", err)
+	}
 	return string(out), nil
 }

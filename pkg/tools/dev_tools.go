@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,9 +12,12 @@ import (
 	"strings"
 )
 
-type CodeEditorTool struct{}
-
-type BatchWriteFilesTool struct{}
+// CodeEditorTool edits files inside the workspace. An empty WorkspaceRoot
+// resolves to the process working directory at execution time, matching the
+// apply_patch workspace root used in interactive and headless runs.
+type CodeEditorTool struct {
+	WorkspaceRoot string
+}
 
 type FilePayload struct {
 	Filepath string `json:"filepath"`
@@ -28,7 +32,7 @@ func (t *CodeEditorTool) Definition() ToolDefinition {
 		Type: "function",
 		Function: FunctionDef{
 			Name:        t.Name(),
-			Description: "Advanced code file editing (read range, full overwrite, or chunk replacement).",
+			Description: "Advanced code file editing (read range, full overwrite, or unique chunk replacement).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -39,7 +43,7 @@ func (t *CodeEditorTool) Definition() ToolDefinition {
 					},
 					"filepath":     map[string]any{"type": "string", "description": "Target source file path."},
 					"content":      map[string]any{"type": "string", "description": "Content for 'write' or replacement for 'replace_chunk'."},
-					"target_chunk": map[string]any{"type": "string", "description": "Exact text chunk to replace when action is 'replace_chunk'."},
+					"target_chunk": map[string]any{"type": "string", "description": "Exact, unique text chunk to replace when action is 'replace_chunk'."},
 					"start_line":   map[string]any{"type": "integer", "description": "Start line number when action is 'read'."},
 					"end_line":     map[string]any{"type": "integer", "description": "End line number when action is 'read'."},
 				},
@@ -50,6 +54,9 @@ func (t *CodeEditorTool) Definition() ToolDefinition {
 }
 
 func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var args struct {
 		Action      string `json:"action"`
 		Filepath    string `json:"filepath"`
@@ -68,7 +75,9 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 
 	switch strings.ToLower(args.Action) {
 	case "read":
-		data, err := os.ReadFile(args.Filepath)
+		// Bounded read: never dump an unbounded file into context. Reads are not
+		// workspace-contained, but the returned body is capped and labelled.
+		data, truncated, err := readBoundedFile(args.Filepath, maxFileReadBytes)
 		if err != nil {
 			return "", fmt.Errorf("error reading file: %w", err)
 		}
@@ -78,47 +87,70 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 			if start < 0 {
 				start = 0
 			}
+			if start >= len(lines) {
+				return "", fmt.Errorf("start line %d exceeds the readable window of %d lines", args.StartLine, len(lines))
+			}
 			end := args.EndLine
 			if end <= 0 || end > len(lines) {
 				end = len(lines)
 			}
-			if start >= len(lines) {
-				return "", fmt.Errorf("start line %d exceeds file length of %d lines", args.StartLine, len(lines))
+			section := strings.Join(lines[start:end], "\n")
+			if truncated {
+				section += fmt.Sprintf("\n... [read stopped at %d bytes; file is larger — narrow the range]", maxFileReadBytes)
 			}
-			return strings.Join(lines[start:end], "\n"), nil
+			return section, nil
 		}
-		return string(data), nil
+		out := string(data)
+		if truncated {
+			out += fmt.Sprintf("\n... [read stopped at %d bytes; file is larger — request a line range or read_tool_artifact]", maxFileReadBytes)
+		}
+		return out, nil
 
 	case "write":
-		if err := os.WriteFile(args.Filepath, []byte(args.Content), 0644); err != nil {
+		target, err := containWriteTarget(t.WorkspaceRoot, args.Filepath)
+		if err != nil {
+			return "", err
+		}
+		if err := ensureWritableParent(target); err != nil {
+			return "", fmt.Errorf("error preparing directory: %w", err)
+		}
+		mode := fileModeForWrite(target)
+		if err := atomicPatchWrite(target, []byte(args.Content), mode); err != nil {
 			return "", fmt.Errorf("error writing file: %w", err)
 		}
-		fmt.Printf("\033[32m✔ [code_editor] Overwrote '%s' (%d bytes)\033[0m\n", args.Filepath, len(args.Content))
 		return fmt.Sprintf("Successfully wrote %d bytes to '%s'.", len(args.Content), args.Filepath), nil
 
 	case "replace_chunk":
 		if args.TargetChunk == "" {
 			return "", fmt.Errorf("'target_chunk' parameter is required for replace_chunk action")
 		}
-		data, err := os.ReadFile(args.Filepath)
+		target, err := containWriteTarget(t.WorkspaceRoot, args.Filepath)
+		if err != nil {
+			return "", err
+		}
+		data, truncated, err := readBoundedFile(target, maxFileReadBytes)
 		if err != nil {
 			return "", fmt.Errorf("error reading file: %w", err)
 		}
-
-		// Normalize line endings to prevent OS-level mismatch failures
-		fileStr := strings.ReplaceAll(string(data), "\r\n", "\n")
-		targetChunk := strings.ReplaceAll(args.TargetChunk, "\r\n", "\n")
-
-		if !strings.Contains(fileStr, targetChunk) {
+		if truncated {
+			return "", fmt.Errorf("file '%s' exceeds %d bytes; replace_chunk needs the whole file — use apply_patch", args.Filepath, maxFileReadBytes)
+		}
+		content := string(data)
+		count := strings.Count(content, args.TargetChunk)
+		if count == 0 {
 			return "", fmt.Errorf("specified 'target_chunk' was not found in '%s'. Ensure indentation, line breaks, and spacing match exactly", args.Filepath)
 		}
-
-		updated := strings.Replace(fileStr, targetChunk, args.Content, 1)
-		if err := os.WriteFile(args.Filepath, []byte(updated), 0644); err != nil {
+		if count > 1 {
+			return "", fmt.Errorf("'target_chunk' matched %d times in '%s'; provide a unique chunk or use apply_patch", count, args.Filepath)
+		}
+		updated := strings.Replace(content, args.TargetChunk, args.Content, 1)
+		if err := ensureWritableParent(target); err != nil {
+			return "", fmt.Errorf("error preparing directory: %w", err)
+		}
+		mode := fileModeForWrite(target)
+		if err := atomicPatchWrite(target, []byte(updated), mode); err != nil {
 			return "", fmt.Errorf("error updating file: %w", err)
 		}
-
-		fmt.Printf("\033[32m✔ [code_editor] Replaced chunk in '%s'\033[0m\n", args.Filepath)
 		return fmt.Sprintf("Successfully replaced target chunk inside '%s'.", args.Filepath), nil
 
 	default:
@@ -126,8 +158,27 @@ func (t *CodeEditorTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 	}
 }
 
+// ensureWritableParent creates the containing directory for a contained target,
+// refusing when an existing parent is not a directory.
+func ensureWritableParent(target string) error {
+	dir := filepath.Dir(target)
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%q is not a directory", dir)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.MkdirAll(dir, 0755)
+}
+
 // RegexEditTool allows agents to perform regex-based substitutions in a file
-type RegexEditTool struct{}
+type RegexEditTool struct {
+	WorkspaceRoot string
+}
 
 func (t *RegexEditTool) Name() string      { return "modify_file_regex" }
 func (t *RegexEditTool) IsDangerous() bool { return true }
@@ -161,6 +212,9 @@ func (t *RegexEditTool) Definition() ToolDefinition {
 }
 
 func (t *RegexEditTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var params struct {
 		Filepath    string `json:"filepath"`
 		Pattern     string `json:"pattern"`
@@ -171,14 +225,22 @@ func (t *RegexEditTool) Execute(ctx context.Context, args json.RawMessage) (stri
 		return "", fmt.Errorf("invalid arguments: %v", err)
 	}
 
-	data, err := os.ReadFile(params.Filepath)
+	target, err := containWriteTarget(t.WorkspaceRoot, params.Filepath)
 	if err != nil {
-		return "", fmt.Errorf("failed to read file '%s': %v", params.Filepath, err)
+		return "", err
 	}
 
 	re, err := regexp.Compile(params.Pattern)
 	if err != nil {
 		return "", fmt.Errorf("invalid regex pattern '%s': %v", params.Pattern, err)
+	}
+
+	data, truncated, err := readBoundedFile(target, maxFileReadBytes)
+	if err != nil {
+		return "", fmt.Errorf("failed to read file '%s': %v", params.Filepath, err)
+	}
+	if truncated {
+		return "", fmt.Errorf("file '%s' exceeds %d bytes; regex edit needs the whole file — use apply_patch", params.Filepath, maxFileReadBytes)
 	}
 
 	content := string(data)
@@ -188,20 +250,21 @@ func (t *RegexEditTool) Execute(ctx context.Context, args json.RawMessage) (stri
 
 	newContent := re.ReplaceAllString(content, params.Replacement)
 
-	if err := os.WriteFile(params.Filepath, []byte(newContent), 0644); err != nil {
+	if err := atomicPatchWrite(target, []byte(newContent), fileModeForWrite(target)); err != nil {
 		return "", fmt.Errorf("failed to write file '%s': %v", params.Filepath, err)
 	}
 
 	return fmt.Sprintf("Successfully modified file '%s' using regex pattern.", params.Filepath), nil
 }
 
-func (t *BatchWriteFilesTool) Name() string      { return "batch_write_files" }
-func (t *BatchWriteFilesTool) IsDangerous() bool { return true }
+type FileWriteTools struct {
+	WorkspaceRoot string
+}
 
-type FileWriteTools struct{}
-
+// IsDangerous reports the per-tool authorization for the write group. Both
+// write operations mutate the workspace, so both require authorization.
 func (f *FileWriteTools) IsDangerous(toolName string) bool {
-	return true // Both write operations require authorization
+	return true
 }
 
 func (f *FileWriteTools) Definitions() []ToolDefinition {
@@ -245,6 +308,146 @@ func (f *FileWriteTools) Definitions() []ToolDefinition {
 				}`),
 			},
 		},
+	}
+}
+
+// canonicalArgKey maps a raw argument key to a canonical field, normalizing case
+// and underscores. It is the single path/content alias table shared by the file
+// payload decoder and the read-tool argument parser.
+func canonicalArgKey(key string) string {
+	norm := strings.ToLower(strings.ReplaceAll(key, "_", ""))
+	switch norm {
+	case "filepath", "path", "filename", "file", "target":
+		return "path"
+	case "content", "text", "body", "code":
+		return "content"
+	}
+	return ""
+}
+
+// UnmarshalJSON normalizes key aliases ("path" -> "filepath", "text" -> "content")
+func (f *FilePayload) UnmarshalJSON(data []byte) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for k, v := range raw {
+		str, ok := v.(string)
+		if !ok {
+			continue
+		}
+		switch canonicalArgKey(k) {
+		case "path":
+			f.Filepath = str
+		case "content":
+			f.Content = str
+		}
+	}
+	return nil
+}
+
+// ParseBatchWriteArgs parses batch/single write arguments. Canonical JSON is
+// authoritative; invalid payloads are repaired only through the shared
+// SanitizeJSONRawArgs normalizer — no regex-slicing fabrication and no debug
+// trace leakage into tool results.
+func ParseBatchWriteArgs(rawArgs json.RawMessage) ([]FilePayload, error) {
+	var wrapper struct {
+		Files []FilePayload `json:"files"`
+	}
+	if err := json.Unmarshal(rawArgs, &wrapper); err == nil && len(wrapper.Files) > 0 {
+		return wrapper.Files, nil
+	}
+	var single FilePayload
+	if err := json.Unmarshal(rawArgs, &single); err == nil && strings.TrimSpace(single.Filepath) != "" {
+		return []FilePayload{single}, nil
+	}
+
+	// Compatibility repair for invalid payloads only.
+	rawStr := string(rawArgs)
+	sanitized := SanitizeJSONRawArgs(rawStr)
+	if sanitized != rawStr {
+		var retryWrapper struct {
+			Files []FilePayload `json:"files"`
+		}
+		if err := json.Unmarshal([]byte(sanitized), &retryWrapper); err == nil && len(retryWrapper.Files) > 0 {
+			return retryWrapper.Files, nil
+		}
+		var retrySingle FilePayload
+		if err := json.Unmarshal([]byte(sanitized), &retrySingle); err == nil && strings.TrimSpace(retrySingle.Filepath) != "" {
+			return []FilePayload{retrySingle}, nil
+		}
+	}
+
+	return nil, errors.New("batch write arguments could not be parsed as a files array or a single {path, content} object")
+}
+
+// execute preflights every target (containment, empty content, duplicate) before
+// writing any file, honours ctx, and returns a real error on any failure so the
+// agent can distinguish success from failure.
+func (f *FileWriteTools) execute(ctx context.Context, files []FilePayload) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	type preparedWrite struct {
+		target  string
+		rel     string
+		content []byte
+		mode    os.FileMode
+	}
+
+	prepared := make([]preparedWrite, 0, len(files))
+	seen := map[string]bool{}
+	for _, file := range files {
+		if strings.TrimSpace(file.Filepath) == "" {
+			continue
+		}
+		target, err := containWriteTarget(f.WorkspaceRoot, file.Filepath)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(file.Content) == "" {
+			return "", fmt.Errorf("file %q has empty 'content'; provide the full file contents", file.Filepath)
+		}
+		if seen[target] {
+			return "", fmt.Errorf("duplicate write target %q", file.Filepath)
+		}
+		seen[target] = true
+		prepared = append(prepared, preparedWrite{target: target, rel: file.Filepath, content: []byte(file.Content), mode: fileModeForWrite(target)})
+	}
+
+	if len(prepared) == 0 {
+		return "", errors.New("no valid file entries provided")
+	}
+
+	results := make([]string, 0, len(prepared))
+	for i, p := range prepared {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("batch write canceled after %d of %d writes: %w", i, len(prepared), err)
+		}
+		if err := ensureWritableParent(p.target); err != nil {
+			return "", fmt.Errorf("prepare %q: %w", p.rel, err)
+		}
+		if err := atomicPatchWrite(p.target, p.content, p.mode); err != nil {
+			return "", fmt.Errorf("write %q: %w", p.rel, err)
+		}
+		results = append(results, fmt.Sprintf("✔ %s (%d bytes)", p.rel, len(p.content)))
+	}
+
+	return strings.Join(results, "\n"), nil
+}
+
+func (f *FileWriteTools) ExecuteTool(ctx context.Context, toolName string, rawArgs json.RawMessage) (string, error) {
+	switch toolName {
+	case "write_file", "batch_write_files":
+		files, err := ParseBatchWriteArgs(rawArgs)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse %s arguments: %w", toolName, err)
+		}
+		return f.execute(ctx, files)
+
+	default:
+		return "", fmt.Errorf("unknown tool name: %s", toolName)
 	}
 }
 
@@ -316,190 +519,4 @@ func SanitizeJSONRawArgs(input string) string {
 	}
 
 	return buf.String()
-}
-
-// UnmarshalJSON normalizes key aliases ("path" -> "filepath", "text" -> "content")
-func (f *FilePayload) UnmarshalJSON(data []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	for k, v := range raw {
-		str, ok := v.(string)
-		if !ok {
-			continue
-		}
-		norm := strings.ToLower(strings.ReplaceAll(k, "_", ""))
-		switch norm {
-		case "filepath", "path", "filename", "file", "target":
-			f.Filepath = str
-		case "content", "text", "body", "code":
-			f.Content = str
-		}
-	}
-	return nil
-}
-
-func extractSingleFilePayload(raw string) (*FilePayload, []string) {
-	var trace []string
-	cleaned := strings.ReplaceAll(raw, `<|"|>`, `"`)
-	cleaned = strings.TrimSpace(cleaned)
-
-	trace = append(trace, fmt.Sprintf("Cleaned raw payload length: %d chars", len(cleaned)))
-
-	// 1. Locate filepath / path property anywhere in the payload
-	pathRegex := regexp.MustCompile(`(?i)"?(?:filepath|path|filename|target)"?\s*[:=]\s*["']?([^"'\r\n,}]+)["']?`)
-	pathMatches := pathRegex.FindStringSubmatchIndex(cleaned)
-
-	if len(pathMatches) < 4 {
-		trace = append(trace, "❌ Path regex failed: could not locate filepath/path key pattern")
-		return nil, trace
-	}
-
-	pathStart := pathMatches[0]
-	pathEnd := pathMatches[1]
-	pathVal := strings.TrimSpace(cleaned[pathMatches[2]:pathMatches[3]])
-	pathVal = strings.Trim(pathVal, `"'`)
-
-	if pathVal == "" {
-		trace = append(trace, "❌ Path extraction failed: matched path key but value was empty")
-		return nil, trace
-	}
-
-	trace = append(trace, fmt.Sprintf("✔ Extracted path: %q (bounds: %d..%d)", pathVal, pathStart, pathEnd))
-
-	// 2. Extract script content relative to path location
-	var content string
-	contentKeyRegex := regexp.MustCompile(`(?i)"?(?:content|body|code|text)"?\s*[:=]\s*"?`)
-	contentKeyMatches := contentKeyRegex.FindStringIndex(cleaned)
-
-	if contentKeyMatches != nil {
-		contentStart := contentKeyMatches[1]
-		if contentStart < pathStart {
-			content = cleaned[contentStart:pathStart]
-		} else {
-			content = cleaned[pathEnd:]
-		}
-	} else {
-		// Keyless content layout: entire prefix before path parameter is script content
-		if pathStart > 0 {
-			content = cleaned[:pathStart]
-		} else {
-			content = cleaned[pathEnd:]
-		}
-	}
-
-	// 3. Strip outer JSON structural brackets/commas
-	content = strings.TrimSpace(content)
-	content = regexp.MustCompile(`(?s)^[\{\["'\s:,]+`).ReplaceAllString(content, "")
-	content = regexp.MustCompile(`(?s)[\}\]"'\s,]+$`).ReplaceAllString(content, "")
-
-	// 4. Restore standard escape sequences
-	content = strings.ReplaceAll(content, `\n`, "\n")
-	content = strings.ReplaceAll(content, `\t`, "\t")
-	content = strings.ReplaceAll(content, `\r`, "\r")
-	content = strings.ReplaceAll(content, `\"`, `"`)
-	content = strings.ReplaceAll(content, `\\`, `\`)
-
-	trace = append(trace, fmt.Sprintf("✔ Processed content payload (%d chars)", len(content)))
-
-	return &FilePayload{
-		Filepath: pathVal,
-		Content:  content,
-	}, trace
-}
-
-func ParseBatchWriteArgs(rawArgs json.RawMessage) ([]FilePayload, error) {
-	rawStr := string(rawArgs)
-	var diagnostics []string
-
-	// 1. Standard Unmarshal Attempts
-	var wrapper struct {
-		Files []FilePayload `json:"files"`
-	}
-	if err := json.Unmarshal(rawArgs, &wrapper); err == nil && len(wrapper.Files) > 0 {
-		return wrapper.Files, nil
-	}
-
-	var single FilePayload
-	if err := json.Unmarshal(rawArgs, &single); err == nil && single.Filepath != "" && strings.TrimSpace(single.Content) != "" {
-		return []FilePayload{single}, nil
-	}
-
-	// 2. Fallback Structural Extraction with Debug Trace
-	payload, traceLogs := extractSingleFilePayload(rawStr)
-	if payload != nil && payload.Filepath != "" && strings.TrimSpace(payload.Content) != "" {
-		return []FilePayload{*payload}, nil
-	}
-
-	diagnostics = append(diagnostics, "Fallback extractor trace:")
-	for _, log := range traceLogs {
-		diagnostics = append(diagnostics, "  └─ "+log)
-	}
-
-	payloadSnippet := rawStr
-	if len(payloadSnippet) > 250 {
-		payloadSnippet = payloadSnippet[:250] + "... [TRUNCATED]"
-	}
-
-	return nil, fmt.Errorf(
-		"JSON parsing failed across all strategies\n"+
-			"  ┌─ Payload Snippet: %s\n"+
-			"  └─ Diagnostic Failures:\n     • %s",
-		payloadSnippet,
-		strings.Join(diagnostics, "\n     • "),
-	)
-}
-
-func execute(ctx context.Context, files []FilePayload) (string, error) {
-
-	var results []string
-	var hasError bool
-
-	for _, f := range files {
-		targetPath := f.Filepath
-		if targetPath == "" {
-			continue
-		}
-
-		// Reject empty content payloads to prevent 0-byte file creation
-		if strings.TrimSpace(f.Content) == "" {
-			results = append(results, fmt.Sprintf("❌ %s: Error - 'content' argument is empty or missing. You must provide the full file contents in the 'content' field.", targetPath))
-			hasError = true
-			continue
-		}
-
-		_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
-		if err := os.WriteFile(targetPath, []byte(f.Content), 0644); err != nil {
-			results = append(results, fmt.Sprintf("❌ %s: %v", targetPath, err))
-			hasError = true
-		} else {
-			results = append(results, fmt.Sprintf("✔ %s (%d bytes)", targetPath, len(f.Content)))
-		}
-	}
-
-	if len(results) == 0 {
-		return "Error: No valid file entries provided.", nil
-	}
-
-	// If content was missing, inform the agent so it retries with complete arguments
-	if hasError {
-		return fmt.Sprintf("Tool Execution Warning:\n%s\n\nPlease re-run batch_write_files with non-empty content.", strings.Join(results, "\n")), nil
-	}
-
-	return strings.Join(results, "\n"), nil
-}
-
-func (f *FileWriteTools) ExecuteTool(ctx context.Context, toolName string, rawArgs json.RawMessage) (string, error) {
-	switch toolName {
-	case "write_file", "batch_write_files":
-		files, err := ParseBatchWriteArgs(rawArgs)
-		if err != nil {
-			return "", fmt.Errorf("failed to parse %s arguments: %w", toolName, err)
-		}
-		return execute(ctx, files) // Fixed: Changed 'Execute' to 'executeWriteFiles'
-
-	default:
-		return "", fmt.Errorf("unknown tool name: %s", toolName)
-	}
 }

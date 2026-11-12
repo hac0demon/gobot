@@ -22,6 +22,13 @@ const (
 	ToolProfileCompact ToolProfile = "compact"
 )
 
+// Bounds for the discover_tools "list" payload so it cannot serialize every
+// registered schema without limit.
+const (
+	maxDiscoverListItems   = 100
+	maxDiscoverSchemaItems = 40
+)
+
 var compactCoreTools = map[string]bool{
 	"run_terminal_command": true,
 	"read_local_file":      true,
@@ -296,12 +303,31 @@ func (t *DiscoverToolsTool) Execute(_ context.Context, raw json.RawMessage) (str
 		for _, definition := range t.Registry.GetDefinitions() {
 			definitions[definition.Function.Name] = definition
 		}
-		items := make([]map[string]any, 0)
-		for _, name := range t.Registry.ListToolNames() {
+		// Bound the payload: list at most maxDiscoverListItems tools, and only
+		// embed full schemas when the whole registry is small enough to fit.
+		names := t.Registry.ListToolNames()
+		schemasIncluded := len(names) <= maxDiscoverSchemaItems
+		items := make([]map[string]any, 0, len(names))
+		for i, name := range names {
+			if i >= maxDiscoverListItems {
+				break
+			}
 			definition := definitions[name]
-			items = append(items, map[string]any{"name": name, "description": definition.Function.Description, "schema": definition, "enabled": enabled[name]})
+			item := map[string]any{"name": name, "description": definition.Function.Description, "enabled": enabled[name]}
+			if schemasIncluded {
+				item["schema"] = definition
+			}
+			items = append(items, item)
 		}
-		payload, err := json.Marshal(map[string]any{"profile": t.State.Profile(), "tools": items, "hint": "Use action=enable with registered names; the new schemas are available on the next model request."})
+		payload, err := json.Marshal(map[string]any{
+			"profile":          t.State.Profile(),
+			"tools":            items,
+			"count":            len(names),
+			"returned":         len(items),
+			"truncated":        len(items) < len(names),
+			"schemas_included": schemasIncluded,
+			"hint":             "Use action=enable with registered names; the new schemas are available on the next model request.",
+		})
 		return string(payload), err
 	case "enable":
 		if len(args.Names) == 0 {

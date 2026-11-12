@@ -46,14 +46,15 @@ func TestReadFilesBatchTool_Execute(t *testing.T) {
 	})
 }
 
-func TestModifyFileRegexToolReturnsErrorsForFailedOperations(t *testing.T) {
-	tool := &ModifyFileRegexTool{}
-	readArgs, _ := json.Marshal(map[string]string{"filepath": filepath.Join(t.TempDir(), "missing.txt"), "pattern": "x", "replacement": "y"})
+func TestRegexEditToolReturnsErrorsForFailedOperations(t *testing.T) {
+	root := t.TempDir()
+	tool := &RegexEditTool{WorkspaceRoot: root}
+	readArgs, _ := json.Marshal(map[string]string{"filepath": filepath.Join(root, "missing.txt"), "pattern": "x", "replacement": "y"})
 	if _, err := tool.Execute(context.Background(), readArgs); err == nil {
 		t.Fatal("missing-file read failure was returned as a successful tool result")
 	}
 
-	path := filepath.Join(t.TempDir(), "source.txt")
+	path := filepath.Join(root, "source.txt")
 	if err := os.WriteFile(path, []byte("value"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -62,12 +63,8 @@ func TestModifyFileRegexToolReturnsErrorsForFailedOperations(t *testing.T) {
 		t.Fatal("invalid regex was returned as a successful tool result")
 	}
 
-	fullDevice := "/dev/full"
-	if _, err := os.Stat(fullDevice); err != nil {
-		t.Skip("/dev/full is unavailable for a deterministic write failure")
-	}
-	writeFailureArgs, _ := json.Marshal(map[string]string{"filepath": fullDevice, "pattern": "^$", "replacement": "x"})
-	if _, err := tool.Execute(context.Background(), writeFailureArgs); err == nil {
-		t.Fatal("write failure was returned as a successful tool result")
+	noMatchArgs, _ := json.Marshal(map[string]string{"filepath": path, "pattern": "zzzz", "replacement": "y"})
+	if _, err := tool.Execute(context.Background(), noMatchArgs); err == nil {
+		t.Fatal("a no-match regex edit was returned as a successful tool result")
 	}
 }

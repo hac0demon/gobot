@@ -8,10 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+)
+
+const (
+	maxFetchBytes     = 1 << 20 // 1 MiB response-body cap per fetch
+	maxFetchRedirects = 5
 )
 
 // --- Helper HTML text stripper ---
@@ -20,6 +24,65 @@ func stripHTML(html string) string {
 	text := re.ReplaceAllString(html, " ")
 	spaces := regexp.MustCompile(`\s+`)
 	return strings.TrimSpace(spaces.ReplaceAllString(text, " "))
+}
+
+// validateFetchURL rejects anything but http/https so a tool cannot be pointed at
+// file:// or other local schemes.
+func validateFetchURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid URL %q: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("unsupported URL scheme %q; only http and https are allowed", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("URL %q has no host", raw)
+	}
+	return u, nil
+}
+
+// newFetchClient limits redirect hops and re-validates the scheme on every hop so
+// a redirect cannot downgrade to a local scheme (SSRF).
+func newFetchClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > maxFetchRedirects {
+				return http.ErrUseLastResponse
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect to unsupported scheme %q", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
+
+// fetchBounded performs a GET/POST with a bounded body read so an unbounded
+// response cannot exhaust memory. It returns the body, status, and final URL.
+func fetchBounded(ctx context.Context, client *http.Client, rawURL, method string, payload io.Reader) ([]byte, int, string, error) {
+	u, err := validateFetchURL(rawURL)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if method == "" {
+		method = "GET"
+	}
+	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), u.String(), payload)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("error crafting request: %w", err)
+	}
+	req.Header.Set("User-Agent", "GoBot-Agent/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("HTTP request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(maxFetchBytes)+1))
+	if readErr != nil {
+		return nil, resp.StatusCode, resp.Request.URL.String(), fmt.Errorf("failed reading response: %w", readErr)
+	}
+	return data, resp.StatusCode, resp.Request.URL.String(), nil
 }
 
 // --- 1. Web Search Tool ---
@@ -63,16 +126,10 @@ func (t *WebSearchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 		}
 	}
 
-	// Fallback HTTP Fetch
-	req, _ := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) GoBot/1.0")
-	resp, err := http.DefaultClient.Do(req)
+	body, _, _, err := fetchBounded(ctx, newFetchClient(), searchURL, "GET", nil)
 	if err != nil {
-		return fmt.Sprintf("Web search HTTP request failed: %v", err), nil
+		return "", err
 	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
 	text := stripHTML(string(body))
 	if len(text) > 3000 {
 		text = text[:3000] + "\n... [truncated]"
@@ -123,15 +180,10 @@ func (t *OpenURLTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 		}
 	}
 
-	req, _ := http.NewRequestWithContext(ctx, "GET", args.URL, nil)
-	req.Header.Set("User-Agent", "GoBot-Agent/1.0")
-	resp, err := http.DefaultClient.Do(req)
+	body, _, _, err := fetchBounded(ctx, newFetchClient(), args.URL, "GET", nil)
 	if err != nil {
-		return fmt.Sprintf("Failed opening URL: %v", err), nil
+		return "", err
 	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
 	text := stripHTML(string(body))
 	if len(text) > 4000 {
 		text = text[:4000] + "\n... [truncated]"
@@ -163,10 +215,10 @@ func (t *WebExtractTool) Definition() ToolDefinition {
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"url": map[string]any{"type": "string", "description": "Target webpage URL."},
+					"url": map[string]any{"type": "string", "description": "HTTP/HTTPS URL to read."},
 					"element_type": map[string]any{
 						"type":        "string",
-						"description": "Target node type: 'links', 'images', or 'tables'.",
+						"description": "node type: 'links', 'images', or 'tables'.",
 						"enum":        []string{"links", "images", "tables"},
 					},
 				},
@@ -185,15 +237,10 @@ func (t *WebExtractTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 		return "", err
 	}
 
-	req, _ := http.NewRequestWithContext(ctx, "GET", args.URL, nil)
-	req.Header.Set("User-Agent", "GoBot-Agent/1.0")
-	resp, err := http.DefaultClient.Do(req)
+	body, _, _, err := fetchBounded(ctx, newFetchClient(), args.URL, "GET", nil)
 	if err != nil {
-		return fmt.Sprintf("Failed fetching URL: %v", err), nil
+		return "", err
 	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
 	htmlStr := string(body)
 
 	var matches []string
@@ -225,7 +272,11 @@ func (t *WebExtractTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 }
 
 // --- 5. Curl Tool ---
-type CurlTool struct{}
+// CurlTool downloads to disk inside the workspace. An empty WorkspaceRoot
+// resolves to the process working directory, matching the apply_patch root.
+type CurlTool struct {
+	WorkspaceRoot string
+}
 
 func (t *CurlTool) Name() string      { return "curl" }
 func (t *CurlTool) IsDangerous() bool { return false }
@@ -251,6 +302,9 @@ func (t *CurlTool) Definition() ToolDefinition {
 }
 
 func (t *CurlTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var args struct {
 		URL     string `json:"url"`
 		Method  string `json:"method"`
@@ -261,41 +315,33 @@ func (t *CurlTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return "", err
 	}
 
-	if args.Method == "" {
-		args.Method = "GET"
-	}
-
 	var reqBody io.Reader
 	if args.Payload != "" {
 		reqBody = bytes.NewBufferString(args.Payload)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(args.Method), args.URL, reqBody)
+	data, status, finalURL, err := fetchBounded(ctx, newFetchClient(), args.URL, args.Method, reqBody)
 	if err != nil {
-		return fmt.Sprintf("Error crafting request: %v", err), nil
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Sprintf("HTTP Execution Error: %v", err), nil
-	}
-	defer resp.Body.Close()
-
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Sprintf("Failed reading response: %v", err), nil
+		return "", err
 	}
 
 	if args.Output != "" {
-		if err := os.WriteFile(args.Output, data, 0644); err != nil {
-			return fmt.Sprintf("Failed writing output file '%s': %v", args.Output, err), nil
+		target, err := containWriteTarget(t.WorkspaceRoot, args.Output)
+		if err != nil {
+			return "", err
 		}
-		return fmt.Sprintf("Successfully saved %d bytes from '%s' to '%s'.", len(data), args.URL, args.Output), nil
+		if err := ensureWritableParent(target); err != nil {
+			return "", fmt.Errorf("error preparing directory: %w", err)
+		}
+		if err := atomicPatchWrite(target, data, fileModeForWrite(target)); err != nil {
+			return "", fmt.Errorf("failed to write output file '%s': %w", args.Output, err)
+		}
+		return fmt.Sprintf("Successfully saved %d bytes from '%s' to '%s'.", len(data), finalURL, args.Output), nil
 	}
 
 	outStr := string(data)
 	if len(outStr) > 4000 {
 		outStr = outStr[:4000] + "\n... [response body truncated]"
 	}
-	return fmt.Sprintf("HTTP %d:\n%s", resp.StatusCode, outStr), nil
+	return fmt.Sprintf("HTTP %d:\n%s", status, outStr), nil
 }

@@ -9,6 +9,9 @@ import (
 type Registry struct {
 	entries     map[string]ToolEntry
 	definitions []ToolDefinition
+	// registerErr records the first duplicate-name attempt so a collision is
+	// detectable instead of silently overwriting the earlier definition.
+	registerErr error
 }
 
 func NewRegistry() *Registry {
@@ -54,6 +57,15 @@ func (r *Registry) RegisterMulti(mt MultiTool) {
 
 func (r *Registry) registerEntry(name string, entry ToolEntry) {
 	entry.Definition.Function.Name = name
+	if _, exists := r.entries[name]; exists {
+		// Reject the duplicate: keep the first registration and surface the
+		// collision so this class of bug cannot return silently. A legitimate
+		// runtime swap must Unregister first, which clears the entry.
+		if r.registerErr == nil {
+			r.registerErr = fmt.Errorf("duplicate tool name %q rejected on re-registration", name)
+		}
+		return
+	}
 	r.entries[name] = entry
 	for i := range r.definitions {
 		if r.definitions[i].Function.Name == name {
@@ -62,6 +74,28 @@ func (r *Registry) registerEntry(name string, entry ToolEntry) {
 		}
 	}
 	r.definitions = append(r.definitions, entry.Definition)
+}
+
+// RegistrationErr reports the first duplicate-name collision recorded during
+// registration, or nil when every registered set of names was unique.
+func (r *Registry) RegistrationErr() error {
+	return r.registerErr
+}
+
+// Unregister removes a tool registration by name so a stale or closed
+// registration cannot be invoked or advertised. It is a no-op when the name is
+// absent, which keeps it safe to call during a runtime switch.
+func (r *Registry) Unregister(name string) {
+	if _, ok := r.entries[name]; !ok {
+		return
+	}
+	delete(r.entries, name)
+	for i := range r.definitions {
+		if r.definitions[i].Function.Name == name {
+			r.definitions = append(r.definitions[:i], r.definitions[i+1:]...)
+			break
+		}
+	}
 }
 
 func (r *Registry) Get(name string) *ToolEntry {

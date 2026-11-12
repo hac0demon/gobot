@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -55,7 +56,7 @@ func (t *FindFilesTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 
 	pattern := strings.TrimSpace(args.Pattern)
 	if pattern == "" {
-		return "Error: pattern argument cannot be empty.", nil
+		return "", errors.New("pattern argument cannot be empty")
 	}
 
 	binary := ""
@@ -216,16 +217,25 @@ func (t *SearchGrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 
 	if _, err := exec.LookPath("rg"); err == nil {
 		cmd := exec.CommandContext(ctx, "rg", "--vimgrep", args.Pattern, args.Path)
-		out, _ := cmd.Output()
+		out, cmdErr := cmd.Output()
 		if len(out) > 0 {
 			return strings.TrimSpace(string(out)), nil
+		}
+		// rg exits 1 for "no matches" (a legitimate empty result) and 2 for a
+		// real error such as an invalid pattern or unreadable path.
+		if cmdErr != nil {
+			var ee *exec.ExitError
+			if errors.As(cmdErr, &ee) && ee.ExitCode() == 1 {
+				return "No matches found.", nil
+			}
+			return "", fmt.Errorf("search_grep failed: %w", cmdErr)
 		}
 		return "No matches found.", nil
 	}
 
 	re, err := regexp.Compile(args.Pattern)
 	if err != nil {
-		return fmt.Sprintf("Invalid regex: %v", err), nil
+		return "", fmt.Errorf("invalid regex: %w", err)
 	}
 
 	var results []string
@@ -233,7 +243,7 @@ func (t *SearchGrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 		if err != nil || len(results) >= 50 || d.IsDir() {
 			return nil
 		}
-		data, err := os.ReadFile(p)
+		data, _, err := readBoundedFile(p, maxFileReadBytes)
 		if err != nil {
 			return nil
 		}
@@ -346,17 +356,39 @@ func (t *FuzzyFindTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 		fzfCmd.Stdin = r
 
 		var out bytes.Buffer
+		var fzfErr bytes.Buffer
 		fzfCmd.Stdout = &out
+		fzfCmd.Stderr = &fzfErr
 
-		_ = findCmd.Start()
-		_ = fzfCmd.Start()
-		_ = findCmd.Wait()
+		if err := findCmd.Start(); err != nil {
+			_ = w.Close()
+			return "", fmt.Errorf("fuzzy_find failed to start 'find': %w", err)
+		}
+		if err := fzfCmd.Start(); err != nil {
+			_ = w.Close()
+			_ = findCmd.Wait()
+			return "", fmt.Errorf("fuzzy_find failed to start 'fzf': %w", err)
+		}
+		findErr := findCmd.Wait()
 		_ = w.Close()
-		_ = fzfCmd.Wait()
+		fzfWaitErr := fzfCmd.Wait()
 
 		res := strings.TrimSpace(out.String())
 		if res != "" {
 			return res, nil
+		}
+		// fzf filter mode exits 1 for "no match" (a legitimate empty result) and
+		// 2 for a real error. Surface genuine process failures instead of
+		// reporting them as an empty success.
+		if fzfWaitErr != nil {
+			var ee *exec.ExitError
+			if errors.As(fzfWaitErr, &ee) && ee.ExitCode() == 1 {
+				return "No matches.", nil
+			}
+			return "", fmt.Errorf("fuzzy_find failed: %s (%w)", strings.TrimSpace(fzfErr.String()), fzfWaitErr)
+		}
+		if findErr != nil {
+			return "", fmt.Errorf("fuzzy_find file listing failed: %w", findErr)
 		}
 		return "No matches.", nil
 	}

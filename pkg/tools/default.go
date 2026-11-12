@@ -13,7 +13,6 @@ func RegisterDefaultToolsWithSandbox(r *Registry, sandbox *ShellSandbox) {
 func registerDefaultTools(r *Registry, sandbox *ShellSandbox) {
 	// Base & File Tools
 	r.Register(&RunTerminalCommandTool{Sandbox: sandbox})
-	r.Register(&ReadLocalFileTool{})
 	r.Register(&ReadFilesBatchTool{})
 	r.RegisterMulti(&FileWriteTools{})
 	r.Register(&FindFilesTool{})
@@ -36,4 +35,7 @@ func registerDefaultTools(r *Registry, sandbox *ShellSandbox) {
 	// Phase 3: Code Editor & GitHub
 	r.Register(&CodeEditorTool{})
 	r.Register(&RegexEditTool{})
+	// Fused edit + verification: registered (visible in the full profile) but
+	// not in the compact core set, so compact sessions opt in via discover_tools.
+	r.Register(&EditAndVerifyTool{Registry: r})
 }

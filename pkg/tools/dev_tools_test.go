@@ -46,7 +46,7 @@ func TestCodeEditorTool_WriteAndReplace(t *testing.T) {
 	tmpDir := t.TempDir()
 	targetFile := filepath.Join(tmpDir, "edit_test.go")
 
-	tool := &CodeEditorTool{}
+	tool := &CodeEditorTool{WorkspaceRoot: tmpDir}
 	ctx := context.Background()
 
 	t.Run("Write File", func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestFileWriteTools_BatchWrite(t *testing.T) {
 	f1 := filepath.Join(tmpDir, "f1.txt")
 	f2 := filepath.Join(tmpDir, "f2.txt")
 
-	tool := &FileWriteTools{}
+	tool := &FileWriteTools{WorkspaceRoot: tmpDir}
 	ctx := context.Background()
 
 	t.Run("Valid Batch Write", func(t *testing.T) {
@@ -117,12 +117,11 @@ func TestFileWriteTools_BatchWrite(t *testing.T) {
 	t.Run("Empty Content Rejection", func(t *testing.T) {
 		args := []byte(`{"files": [{"filepath": "` + filepath.ToSlash(f1) + `", "content": "   "}]}`)
 		out, err := tool.ExecuteTool(ctx, "batch_write_files", args)
-		if err != nil {
-			t.Fatalf("did not expect hard error: %v", err)
+		if err == nil {
+			t.Fatalf("expected an error for empty content, got result=%q", out)
 		}
-
-		if !strings.Contains(out, "empty or missing") {
-			t.Errorf("expected rejection warning for empty content, got: %s", out)
+		if !strings.Contains(err.Error(), "empty") {
+			t.Errorf("expected rejection reason for empty content, got: %v", err)
 		}
 	})
 }
@@ -167,15 +166,17 @@ func TestSanitizeJSONRawArgs(t *testing.T) {
 }
 
 func TestCodeEditorAndBatchWritePreserveCanonicalStringContent(t *testing.T) {
+	workspace := t.TempDir()
 	content := "const marker = `<|\"|>`;\nconst sample = {foo: \"bar\", nested: {count: 2}};\nconst code = \"line one\";\nconst id = \"00123\";\n"
-	args, err := json.Marshal(map[string]any{"action": "write", "filepath": filepath.Join(t.TempDir(), "single.js"), "content": content})
+	singleFile := filepath.Join(workspace, "single.js")
+	args, err := json.Marshal(map[string]any{"action": "write", "filepath": singleFile, "content": content})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := SanitizeJSONRawArgs(string(args)); got != string(args) {
 		t.Fatalf("valid JSON argument bytes were rewritten:\n got %s\nwant %s", got, args)
 	}
-	if _, err := (&CodeEditorTool{}).Execute(context.Background(), args); err != nil {
+	if _, err := (&CodeEditorTool{WorkspaceRoot: workspace}).Execute(context.Background(), args); err != nil {
 		t.Fatal(err)
 	}
 	var single struct {
@@ -189,11 +190,12 @@ func TestCodeEditorAndBatchWritePreserveCanonicalStringContent(t *testing.T) {
 	}
 
 	batchContent := "// <|\"|> remains literal\nconst example = {foo: \"quoted\"};\nconst numeric = \"0007\";\n"
-	batchArgs, err := json.Marshal(map[string]any{"files": []FilePayload{{Filepath: filepath.Join(t.TempDir(), "batch.js"), Content: batchContent}}})
+	batchFile := filepath.Join(workspace, "batch.js")
+	batchArgs, err := json.Marshal(map[string]any{"files": []FilePayload{{Filepath: batchFile, Content: batchContent}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&FileWriteTools{}).ExecuteTool(context.Background(), "batch_write_files", batchArgs); err != nil {
+	if _, err := (&FileWriteTools{WorkspaceRoot: workspace}).ExecuteTool(context.Background(), "batch_write_files", batchArgs); err != nil {
 		t.Fatal(err)
 	}
 	var batch struct {

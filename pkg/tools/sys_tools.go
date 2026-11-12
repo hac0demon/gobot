@@ -61,7 +61,7 @@ func (t *FileSystemTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 		var err error
 		duration, err = time.ParseDuration(args.ModifiedWithin)
 		if err != nil {
-			return fmt.Sprintf("Invalid duration format '%s' (use 24h, 1h, 30m): %v", args.ModifiedWithin, err), nil
+			return "", fmt.Errorf("invalid duration format '%s' (use 24h, 1h, 30m): %w", args.ModifiedWithin, err)
 		}
 	}
 
@@ -171,7 +171,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 		results = append(results, fmt.Sprintf("[stderr]\n%s", strings.TrimSpace(stderr.String())))
 	}
 	if err != nil && len(results) == 0 {
-		return fmt.Sprintf("Command error: %v", err), nil
+		return "", fmt.Errorf("command failed: %w", err)
 	}
 	if len(results) == 0 {
 		return "Shell command completed with no output.", nil
@@ -206,7 +206,7 @@ func (t *JournalTool) Definition() ToolDefinition {
 
 func (t *JournalTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	if _, err := exec.LookPath("journalctl"); err != nil {
-		return "Error: 'journalctl' binary is not present on this operating system.", nil
+		return "", fmt.Errorf("'journalctl' binary is not present on this operating system")
 	}
 
 	var args struct {
@@ -237,7 +237,7 @@ func (t *JournalTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 	cmd := exec.CommandContext(ctx, "journalctl", cmdArgs...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Sprintf("journalctl error: %s (%v)", string(out), err), nil
+		return "", fmt.Errorf("journalctl error: %s (%w)", string(out), err)
 	}
 
 	res := strings.TrimSpace(string(out))

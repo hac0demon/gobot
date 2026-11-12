@@ -27,9 +27,9 @@ func (t *ReadToolArtifactTool) Name() string      { return "read_tool_artifact" 
 func (t *ReadToolArtifactTool) IsDangerous() bool { return false }
 func (t *ReadToolArtifactTool) Definition() ToolDefinition {
 	return ToolDefinition{Type: "function", Function: FunctionDef{
-		Name: t.Name(), Description: "Read a bounded page from a saved tool output artifact.",
+		Name: t.Name(), Description: "Read a bounded page from a saved tool output artifact using its short handle (e.g. H-1a2b3c4d) or a legacy full artifact ID.",
 		Parameters: map[string]any{"type": "object", "properties": map[string]any{
-			"id":           map[string]any{"type": "string", "description": "Artifact ID from a tool result."},
+			"id":           map[string]any{"type": "string", "description": "Artifact handle (e.g. H-1a2b3c4d) or legacy full ID from a tool result."},
 			"offset_bytes": map[string]any{"type": "integer", "description": "Byte offset to start reading from."},
 			"limit_bytes":  map[string]any{"type": "integer", "description": "Maximum bytes to return (up to 65536)."},
 		}, "required": []string{"id"}},
@@ -89,9 +89,9 @@ func (t *SearchToolArtifactTool) Name() string      { return "search_tool_artifa
 func (t *SearchToolArtifactTool) IsDangerous() bool { return false }
 func (t *SearchToolArtifactTool) Definition() ToolDefinition {
 	return ToolDefinition{Type: "function", Function: FunctionDef{
-		Name: t.Name(), Description: "Search a saved tool output artifact from a byte offset.",
+		Name: t.Name(), Description: "Search a saved tool output artifact from a byte offset using its short handle (e.g. H-1a2b3c4d) or a legacy full artifact ID.",
 		Parameters: map[string]any{"type": "object", "properties": map[string]any{
-			"id":           map[string]any{"type": "string", "description": "Artifact ID from a tool result."},
+			"id":           map[string]any{"type": "string", "description": "Artifact handle (e.g. H-1a2b3c4d) or legacy full ID from a tool result."},
 			"query":        map[string]any{"type": "string", "description": "Literal text to find."},
 			"offset_bytes": map[string]any{"type": "integer", "description": "Byte offset to begin the search."},
 			"limit":        map[string]any{"type": "integer", "description": "Maximum matches (up to 20)."},
