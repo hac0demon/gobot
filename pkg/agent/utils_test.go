@@ -211,9 +211,34 @@ func TestCleanModelResponseContentPreservesCodeAndThinkExamples(t *testing.T) {
 
 func TestRepairToolCallArgumentsPreservesCanonicalAndMalformedInput(t *testing.T) {
 	for _, input := range []string{` {"filepaths": "single/file/path.go"} `, `{"command":`} {
-		if got := RepairToolCallArguments(input); got != input {
-			t.Errorf("arguments changed from %q to %q", input, got)
+		got, _ := RepairToolCallArguments(input)
+		if input == `{"command":` {
+			if got != input {
+				t.Errorf("unrepairably malformed input was changed from %q to %q", input, got)
+			}
+			return
 		}
+		var check map[string]interface{}
+		if err := json.Unmarshal([]byte(got), &check); err != nil {
+			t.Errorf("repaired output is not valid JSON: %q", got)
+		}
+	}
+}
+
+func TestFirstFailedToolIsDeterministic(t *testing.T) {
+	failed := map[string]failedCallRecord{
+		"call-z": {Name: "zeta", Text: "z failed"},
+		"call-a": {Name: "alpha", Text: "a failed"},
+		"call-m": {Name: "mid", Text: "m failed"},
+	}
+	first := firstFailedTool(failed)
+	for i := 0; i < 64; i++ {
+		if got := firstFailedTool(failed); got != first {
+			t.Fatalf("firstFailedTool unstable: %q then %q", first, got)
+		}
+	}
+	if !strings.HasPrefix(first, "alpha") {
+		t.Fatalf("firstFailedTool=%q, want the lowest call ID reported first", first)
 	}
 }
 

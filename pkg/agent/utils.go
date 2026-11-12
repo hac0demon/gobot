@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,8 @@ type V1ModelItem struct {
 	OwnedBy       string `json:"owned_by"`
 	ContextLength int64  `json:"context_length,omitempty"`
 	ContextSize   int64  `json:"context_size,omitempty"`
+	MaxModelLen   int64  `json:"max_model_len,omitempty"`
+	MaxContextLen int64  `json:"max_context_length,omitempty"`
 }
 
 type V1ModelsResponse struct {
@@ -133,10 +136,12 @@ func shouldSkipDir(name string) bool {
 }
 
 func (m V1ModelItem) ContextLen() int {
-	if m.ContextSize > 0 {
-		return int(m.ContextSize)
+	for _, value := range []int64{m.ContextSize, m.ContextLength, m.MaxModelLen, m.MaxContextLen} {
+		if value > 0 {
+			return int(value)
+		}
 	}
-	return int(m.ContextLength)
+	return 0
 }
 
 func (m ApiV1ModelItem) ModelID() string {
@@ -157,6 +162,9 @@ type DefaultLLMClient struct {
 	HTTPClient *http.Client
 	BaseURL    string
 	APIKey     string
+	// Slot, when set, is sent as the X-Gobot-Slot header so the server keeps a
+	// role-specific persistent KV cache. Only auxiliary clients set it.
+	Slot string
 }
 
 func NewConfiguredHTTPClient(timeoutSec int) *http.Client {
@@ -227,6 +235,9 @@ func (c *DefaultLLMClient) chatCompletionsURL() (string, error) {
 func (c *DefaultLLMClient) authorizeRequest(req *http.Request) {
 	if c != nil && c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	if c != nil && c.Slot != "" {
+		req.Header.Set("X-Gobot-Slot", c.Slot)
 	}
 }
 
@@ -300,6 +311,11 @@ func PrepareLoopRequest(lctx *LoopContext, req types.ChatRequest) types.ChatRequ
 		identity = types.RequestIdentity{SessionID: loopSessionID(lctx), UserID: lctx.UserID}
 	}
 	req = PrepareRequestMetadata(req, identity)
+	// Session-level thinking level wins over the profile default so escalation can
+	// deepen reasoning on a single-model provider without switching models.
+	if lctx != nil {
+		req = lctx.Reasoning.Apply(req)
+	}
 	if !req.TemperatureSet && req.Temperature == 0 {
 		profile := config.ProfileForModel(req.Model)
 		if profile.DefaultTemperature != 0 {
@@ -812,16 +828,91 @@ func EnsureModelPrewarmed(client *http.Client, baseURL, modelID string, systemMs
 	}
 }
 
-func GetToolCallSignature(toolCalls []types.ToolCall) string {
-	var sigs []string
-	for _, tc := range toolCalls {
-		sigs = append(sigs, fmt.Sprintf("%s:%s", tc.Function.Name, tc.Function.Arguments))
-	}
-	return strings.Join(sigs, "|")
+// failedCallRecord keeps the tool identity and failure text for one tool call.
+// Failures are keyed by call ID so a later success of the same tool cannot
+// erase an earlier unresolved failure.
+type failedCallRecord struct {
+	Name string
+	Text string
 }
 
-func RepairToolCallArguments(raw string) string {
-	return raw
+// firstFailedTool reports a stable description of the earliest recorded failure
+// (lowest call ID) so error text is deterministic across runs.
+func firstFailedTool(failed map[string]failedCallRecord) string {
+	if len(failed) == 0 {
+		return "unknown tool"
+	}
+	ids := make([]string, 0, len(failed))
+	for id := range failed {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	record := failed[ids[0]]
+	if record.Name == "" {
+		return "unknown tool"
+	}
+	return record.Name + ": " + TruncateString(record.Text, 200)
+}
+
+// persistLoopHistory writes the canonical history for a session-backed loop.
+func persistLoopHistory(lctx *LoopContext) error {
+	if lctx.SessionDir != "" {
+		return SaveSessionHistory(lctx.SessionDir, *lctx.Messages)
+	}
+	return nil
+}
+
+func RepairToolCallArguments(raw string) (string, bool) {
+	if raw == "" {
+		return raw, true
+	}
+
+	// Try direct unmarshal of a JSON object first.
+	var obj map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &obj); err == nil {
+		b, _ := json.Marshal(obj)
+		return string(b), true
+	}
+
+	// Repair unbalanced braces and quotes.
+	repaired := []byte(raw)
+	braceCount := 0
+	inString := false
+	for i := 0; i < len(repaired); i++ {
+		if inString {
+			if repaired[i] == 92 {
+				i++ // skip escaped char
+				continue
+			}
+			if repaired[i] == '"' {
+				inString = false
+			}
+			continue
+		}
+		if repaired[i] == '"' {
+			inString = true
+			continue
+		}
+		if repaired[i] == '{' {
+			braceCount++
+		} else if repaired[i] == '}' {
+			braceCount--
+		}
+	}
+
+	// Close unbalanced braces, never invent content.
+	if braceCount > 0 {
+		for i := 0; i < braceCount; i++ {
+			repaired = append(repaired, '}')
+		}
+	}
+
+	if err := json.Unmarshal(repaired, &obj); err == nil {
+		b, _ := json.Marshal(obj)
+		return string(b), true
+	}
+
+	return raw, false
 }
 
 func SaveSessionHistory(sessionDir string, messages []types.Message) error {
@@ -934,6 +1025,10 @@ func extractToolDetail(fnName string, rawArgs json.RawMessage) string {
 		if cmd, ok := args["command"].(string); ok {
 			return cmd
 		}
+	case "edit_and_verify":
+		if cmd, ok := args["command"].(string); ok {
+			return cmd
+		}
 	case "code_editor", "read_local_file", "process_data_query":
 		if fp, ok := args["filepath"].(string); ok {
 			return fp
@@ -1031,7 +1126,22 @@ func TrimOldToolResults(messages []types.Message, keepRecentTurns int) []types.M
 	return append([]types.Message(nil), messages...)
 }
 
+// PruneContextIfNecessary is the request-preparation compaction entry point: it
+// compacts only under window pressure (a hard override), preserving the existing
+// behavior for every request-prep caller.
 func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
+	return pruneContext(ctx, lctx, false)
+}
+
+// PruneContextAtBoundary evaluates compaction at a plan-step / subtask boundary.
+// Window overflow remains a hard override; otherwise the economic gate decides
+// whether rewriting the prefix is worth it. When the gate rejects the trade, or
+// cache metadata is unavailable, no compaction happens.
+func PruneContextAtBoundary(ctx context.Context, lctx *LoopContext) error {
+	return pruneContext(ctx, lctx, true)
+}
+
+func pruneContext(ctx context.Context, lctx *LoopContext, atBoundary bool) error {
 	if lctx == nil || lctx.Messages == nil || lctx.ModelID == nil {
 		return nil
 	}
@@ -1051,10 +1161,23 @@ func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
 		outputReserve = 1
 	}
 	totalTokens := EstimateMessageTokens(requestMessagesForLoop(*lctx.Messages, lctx), toolsDef)
-	if totalTokens+outputReserve <= maxWindow {
-		return nil
-	}
-	if lctx.CtxManager == nil {
+	overflow := totalTokens+outputReserve > maxWindow
+	if !overflow {
+		// Request-prep callers compact only under pressure; boundary callers consult
+		// the economic gate before rewriting an already-fitting context.
+		if !atBoundary {
+			return nil
+		}
+		compact, reason := evaluateCompactionEconomics(totalTokens, outputReserve, maxWindow, lctx.Metrics.LatestCacheEconomics())
+		if !compact {
+			lctx.uiPrintf("🧩 context fits; compaction skipped at boundary: %s", reason)
+			return nil
+		}
+		lctx.uiPrintf("🧩 compaction at step boundary: %s", reason)
+		if lctx.CtxManager == nil {
+			return nil
+		}
+	} else if lctx.CtxManager == nil {
 		return fmt.Errorf("context requires compaction (%d prompt + %d output tokens exceeds %d), but no context manager is configured", totalTokens, outputReserve, maxWindow)
 	}
 	if strings.TrimSpace(lctx.SessionDir) == "" {
@@ -1063,8 +1186,8 @@ func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
 	if err := ArchiveSessionHistory(lctx.SessionDir, *lctx.Messages); err != nil {
 		return fmt.Errorf("archive history before context compaction: %w", err)
 	}
-	fmt.Printf("\033[33m🧹 [Context Ceiling Reached] %d prompt + %d output tokens exceeds %d; summarizing archived history.\033[0m\n", totalTokens, outputReserve, maxWindow)
-	compressedMessages, err := lctx.CtxManager.Summarize(ctx, lctx.LLMClient, *lctx.ModelID, maxWindow, *lctx.Messages, toolsDef, outputReserve, types.RequestIdentity{SessionID: loopSessionID(lctx), UserID: lctx.UserID})
+	lctx.uiPrintf("\033[33m🧹 [Context Ceiling Reached] %d prompt + %d output tokens exceeds %d; summarizing archived history.\033[0m", totalTokens, outputReserve, maxWindow)
+	compressedMessages, err := summarizeCompaction(ctx, lctx, maxWindow, *lctx.Messages, toolsDef, outputReserve)
 	if err != nil {
 		return fmt.Errorf("context summarization failed; original history retained: %w", err)
 	}
@@ -1077,7 +1200,7 @@ func PruneContextIfNecessary(ctx context.Context, lctx *LoopContext) error {
 	*lctx.Messages = compressedMessages
 	lctx.CompactionCount++
 	newTokens := EstimateMessageTokens(requestMessagesForLoop(*lctx.Messages, lctx), toolsDef)
-	fmt.Printf("\033[32m✔ Context compressed to %d prompt tokens (output reserve %d)\033[0m\n", newTokens, outputReserve)
+	lctx.uiPrintf("\033[32m✔ Context compressed to %d prompt tokens (output reserve %d)\033[0m", newTokens, outputReserve)
 	return nil
 }
 
@@ -1104,14 +1227,6 @@ func ExtractLastUserPrompt(messages []types.Message) string {
 		}
 	}
 	return ""
-}
-
-func ShouldEscalateTier(currentTurnPrompt string, fastProbeThreshold int) bool {
-	if fastProbeThreshold <= 0 {
-		fastProbeThreshold = 1500
-	}
-	turnTokens := types.EstimateMessageTokens([]types.Message{{Role: "user", Content: currentTurnPrompt}}, nil)
-	return turnTokens > fastProbeThreshold
 }
 
 func GetModelContextLength(client *http.Client, baseURL string, targetModelID string) int {
@@ -1169,6 +1284,21 @@ func SwitchModel(lctx *LoopContext, newModelID string) {
 	if lctx.CtxManager != nil {
 		lctx.CtxManager.SetMaxTokens(ctxLen)
 	}
+
+	// Every model has its own thinking levels, so re-derive the session reasoning
+	// state for the new model while keeping the current level when it accepts it.
+	models, err := DiscoverProviderModels(lctx.HTTPClient, GetBaseURL())
+	if err != nil || lctx.Reasoning == nil {
+		return
+	}
+	next := ReasoningStateForModel(newModelID, models)
+	if next.EffortAccepted(lctx.Reasoning.CurrentEffort()) {
+		next.Effort = lctx.Reasoning.CurrentEffort()
+	}
+	if next.Thinking == nil {
+		next.Thinking = lctx.Reasoning.Thinking
+	}
+	lctx.Reasoning = next
 }
 
 func CleanModelResponseContent(content string) string {

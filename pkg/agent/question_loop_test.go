@@ -67,3 +67,21 @@ func TestAskUserStopsFollowingToolCallsAndPreservesPairing(t *testing.T) {
 }
 
 func errorsAs(err error, target any) bool { return errors.As(err, target) }
+
+func TestAskUserNeedsInputSurvivesToolError(t *testing.T) {
+	tool := &functionalTestTool{
+		name: "ask_user",
+		fn: func(json.RawMessage) (string, error) {
+			return `{"status":"needs_input","question":{"prompt":"Which option?","options":["A","B"]}}`, errors.New("question recorded with warning")
+		},
+	}
+	llm := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("", scriptedCall("call-question-error", "ask_user", `{"prompt":"Which option?"}`))}}
+	lctx := newLoopContext(llm, tool, "choose")
+	// Keep the session runtime from replacing the fixture ask_user tool.
+	lctx.SkipTaskLifecycle = true
+	err := NewReActLoop(4).Run(context.Background(), lctx)
+	var outcome *LoopOutcomeError
+	if !errors.As(err, &outcome) || outcome.State != TaskNeedsInput || outcome.Question == nil || outcome.Question.Prompt != "Which option?" {
+		t.Fatalf("Run error=%v, want needs_input outcome despite the tool error", err)
+	}
+}

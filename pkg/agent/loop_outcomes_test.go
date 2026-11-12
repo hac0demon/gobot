@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -245,7 +247,7 @@ func TestReActBoundsRepeatedFailedToolCalls(t *testing.T) {
 	}
 }
 
-func TestPlanStepReasonsAfterFailureAndRetriesUntilSuccessfulCompletion(t *testing.T) {
+func TestPlanStepKeepsUnresolvedFailureAfterSuccessfulRetry(t *testing.T) {
 	tool := &functionalTestTool{name: "fixture"}
 	tool.fn = func(raw json.RawMessage) (string, error) {
 		var args struct {
@@ -264,8 +266,10 @@ func TestPlanStepReasonsAfterFailureAndRetriesUntilSuccessfulCompletion(t *testi
 	}}
 	lctx := newLoopContext(llm, tool, "complete one step")
 	done, err := NewPlanExecuteLoop(8).executeStep(context.Background(), lctx, 1, 1, "complete the work")
-	if err != nil || !done {
-		t.Fatalf("done=%t err=%v", done, err)
+	// A later success of the same tool must not erase the earlier failure: the
+	// step stays failed so the loop cannot report terminal success over it.
+	if done || err == nil || !strings.Contains(err.Error(), "unresolved") {
+		t.Fatalf("done=%t err=%v, want unresolved failure", done, err)
 	}
 	if len(llm.requests) != 3 || tool.calls != 2 {
 		t.Fatalf("model calls=%d tool calls=%d", len(llm.requests), tool.calls)
@@ -292,6 +296,119 @@ func TestPlanStepBoundsToolRoundsAndPropagatesCancellation(t *testing.T) {
 	done, err = NewPlanExecuteLoop(8).executeStep(context.Background(), newLoopContext(canceledLLM, canceledTool, "work"), 1, 1, "step")
 	if done || err == nil || len(canceledLLM.requests) != 1 {
 		t.Fatalf("done=%t err=%v model calls=%d", done, err, len(canceledLLM.requests))
+	}
+}
+
+func TestPlanCanceledPlannerPropagatesCancellationWithoutEscalation(t *testing.T) {
+	llm := &scriptedLLM{
+		errors:    []error{context.Canceled},
+		responses: []*types.ChatResponse{scriptedResponse(`{"task":"t","steps":["run the fixture"]}`)},
+	}
+	tool := &functionalTestTool{name: "fixture", fn: func(json.RawMessage) (string, error) { return "ok", nil }}
+	lctx := newLoopContext(llm, tool, "do the task")
+	lctx.DisableEscalation = false
+	lctx.ModelsConfig = &config.ModelsConfig{DefaultLocalModel: "local-default", ComplexLocalModel: "local-complex"}
+	err := NewPlanExecuteLoop(4).Run(context.Background(), lctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error=%v, want context.Canceled to propagate", err)
+	}
+	if len(llm.requests) != 1 {
+		t.Fatalf("planner calls=%d, want no second planner call on a canceled turn", len(llm.requests))
+	}
+	if *lctx.ModelID != "local-default" {
+		t.Fatalf("canceled turn escalated to %q", *lctx.ModelID)
+	}
+}
+
+func TestPlanStepEmptyTerminalResponseDoesNotComplete(t *testing.T) {
+	llm := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("   \n")}}
+	lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "work")
+	done, err := NewPlanExecuteLoop(8).executeStep(context.Background(), lctx, 1, 1, "step")
+	if done || err == nil || !strings.Contains(err.Error(), "empty terminal") {
+		t.Fatalf("done=%t err=%v, want empty terminal response failure", done, err)
+	}
+}
+
+func TestGeneratePlanEmptyHistoryReturnsError(t *testing.T) {
+	llm := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse(`{"task":"t","steps":["s"]}`)}}
+	lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "work")
+	empty := []types.Message{}
+	lctx.Messages = &empty
+	if _, err := NewPlanExecuteLoop(4).generatePlan(context.Background(), lctx); err == nil {
+		t.Fatal("generatePlan on empty history returned nil error")
+	}
+}
+
+func TestEscalationRaisesHTTPTimeoutAcrossAllLoops(t *testing.T) {
+	failingTool := func() *functionalTestTool {
+		return &functionalTestTool{name: "fixture", fn: func(json.RawMessage) (string, error) { return "", errors.New("command failed") }}
+	}
+	models := &config.ModelsConfig{DefaultLocalModel: "local-default", ComplexLocalModel: "local-complex"}
+
+	t.Run("react", func(t *testing.T) {
+		llm := &scriptedLLM{responses: []*types.ChatResponse{
+			scriptedResponse("", scriptedCall("call-1", "fixture", `{}`)),
+			scriptedResponse("handled after escalation"),
+		}}
+		lctx := newLoopContext(llm, failingTool(), "do the task")
+		lctx.DisableEscalation = false
+		lctx.ModelsConfig = models
+		if err := NewReActLoop(6).Run(context.Background(), lctx); err == nil {
+			t.Fatal("expected unresolved failure")
+		}
+		if lctx.HTTPClient.Timeout != escalatedHTTPTimeout {
+			t.Fatalf("react escalation timeout=%v, want %v", lctx.HTTPClient.Timeout, escalatedHTTPTimeout)
+		}
+	})
+
+	t.Run("plan", func(t *testing.T) {
+		llm := &scriptedLLM{
+			errors:    []error{errors.New("planner hiccup")},
+			responses: []*types.ChatResponse{scriptedResponse(`{"task":"t","steps":["finish"]}`), scriptedResponse("step done")},
+		}
+		lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "do the task")
+		lctx.DisableEscalation = false
+		lctx.ModelsConfig = models
+		if err := NewPlanExecuteLoop(4).Run(context.Background(), lctx); err != nil {
+			t.Fatalf("Run error=%v", err)
+		}
+		if lctx.HTTPClient.Timeout != escalatedHTTPTimeout {
+			t.Fatalf("plan escalation timeout=%v, want %v", lctx.HTTPClient.Timeout, escalatedHTTPTimeout)
+		}
+	})
+
+	t.Run("hierarchical", func(t *testing.T) {
+		llm := &scriptedLLM{
+			errors:    []error{errors.New("probe failed")},
+			responses: []*types.ChatResponse{scriptedResponse(`{"task":"t","steps":["finish"]}`), scriptedResponse("worker done")},
+		}
+		lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "do the task")
+		lctx.DisableEscalation = false
+		lctx.ModelsConfig = models
+		err := NewHierarchicalLoop(4, 4).Run(context.Background(), lctx)
+		if err != nil && !strings.Contains(err.Error(), "unresolved") {
+			t.Fatalf("Run error=%v", err)
+		}
+		if lctx.HTTPClient.Timeout != escalatedHTTPTimeout {
+			t.Fatalf("hierarchical escalation timeout=%v, want %v", lctx.HTTPClient.Timeout, escalatedHTTPTimeout)
+		}
+	})
+}
+
+func TestHierarchicalEscalationWithNilHTTPClientDoesNotPanic(t *testing.T) {
+	llm := &scriptedLLM{
+		errors:    []error{errors.New("probe failed")},
+		responses: []*types.ChatResponse{scriptedResponse(`{"task":"t","steps":["finish"]}`), scriptedResponse("worker done")},
+	}
+	lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "do the task")
+	lctx.HTTPClient = nil
+	lctx.DisableEscalation = false
+	lctx.ModelsConfig = &config.ModelsConfig{DefaultLocalModel: "local-default", ComplexLocalModel: "local-complex"}
+	if err := NewHierarchicalLoop(4, 4).Run(context.Background(), lctx); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error=%v, want completion after tier escalation without HTTPClient", err)
+	}
+	if *lctx.ModelID != "local-complex" {
+		t.Fatalf("model=%q, want the complex tier after escalation", *lctx.ModelID)
 	}
 }
 
@@ -390,5 +507,214 @@ func TestHierarchicalLoopContinuesPlanningWhenProbeHasNoAnswerContent(t *testing
 	}
 	if len(llm.requests) != 3 {
 		t.Fatalf("model calls=%d, want probe, plan, and worker", len(llm.requests))
+	}
+}
+
+func TestPlanACPHandoffFailsClosedWithoutAuthorization(t *testing.T) {
+	llm := &scriptedLLM{responses: []*types.ChatResponse{
+		scriptedResponse(`{"task":"t","steps":["s1","s2"]}`),
+		scriptedResponse("step 1 done"),
+	}}
+	lctx := newLoopContext(llm, &functionalTestTool{name: "fixture"}, "task")
+	lctx.DisableEscalation = false
+	guard := NewSecurityGuard()
+	guard.SetNonInteractive(true)
+	lctx.Security = guard
+	err := NewPlanExecuteLoop(1).Run(context.Background(), lctx)
+	if err == nil || !strings.Contains(err.Error(), "ACP delegation was not authorized") {
+		t.Fatalf("Run error=%v, want fail-closed ACP authorization error", err)
+	}
+}
+
+func TestToolBatchOutcomesAreIdenticalAcrossLoops(t *testing.T) {
+	type batchScenario struct {
+		name     string
+		toolName string
+		args     string
+		toolFn   func(json.RawMessage) (string, error)
+		setup    func(t *testing.T, lctx *LoopContext)
+		assert   func(t *testing.T, err error)
+	}
+	scenarios := []batchScenario{
+		{
+			name: "needs_input", toolName: "ask_user", args: `{}`,
+			toolFn: func(json.RawMessage) (string, error) {
+				return `{"status":"needs_input","question":{"prompt":"Which option?","options":["A","B"]}}`, nil
+			},
+			assert: func(t *testing.T, err error) {
+				var outcome *LoopOutcomeError
+				if !errors.As(err, &outcome) || outcome.State != TaskNeedsInput || outcome.Question == nil || outcome.Question.Prompt != "Which option?" {
+					t.Fatalf("outcome=%v, want needs_input with the question", err)
+				}
+			},
+		},
+		{
+			name: "blocked", toolName: "report_task_status", args: `{}`,
+			toolFn: func(json.RawMessage) (string, error) {
+				return `{"status":"blocked","reason":"missing credentials","evidence":"env absent"}`, nil
+			},
+			assert: func(t *testing.T, err error) {
+				var outcome *LoopOutcomeError
+				if !errors.As(err, &outcome) || outcome.State != TaskBlocked || outcome.Evidence != "env absent" {
+					t.Fatalf("outcome=%v, want blocked with evidence", err)
+				}
+			},
+		},
+		{
+			name: "hook_failure", toolName: "write_file", args: `{"path":"hook-target.txt"}`,
+			toolFn: func(json.RawMessage) (string, error) { return "written", nil },
+			setup: func(t *testing.T, lctx *LoopContext) {
+				project := t.TempDir()
+				writeHooksConfig(t, project, HookConfig{Hooks: []HookDefinition{{Event: "after_edit", Command: []string{hookTestProgram(t, "false")}, CWD: ".", TimeoutSeconds: 5}}})
+				lctx.Hooks = NewHookRunner(project, t.TempDir(), approvedHookSecurity())
+			},
+			assert: func(t *testing.T, err error) {
+				var outcome *LoopOutcomeError
+				if !errors.As(err, &outcome) || outcome.State != TaskBlocked {
+					t.Fatalf("outcome=%v, want blocked hook failure", err)
+				}
+			},
+		},
+		{
+			name: "canceled", toolName: "fixture", args: `{}`,
+			toolFn: func(json.RawMessage) (string, error) { return "partial work", context.Canceled },
+			assert: func(t *testing.T, err error) {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("err=%v, want context.Canceled", err)
+				}
+			},
+		},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			calls := []types.ToolCall{scriptedCall("c1", scenario.toolName, scenario.args), scriptedCall("c2", scenario.toolName, scenario.args)}
+
+			reactTool := &functionalTestTool{name: scenario.toolName, fn: scenario.toolFn}
+			reactLLM := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("", calls...)}}
+			reactCtx := newLoopContext(reactLLM, reactTool, "work")
+			// The batch semantics are the subject; keep the session runtime from
+			// registering the real ask_user/report_task_status tools over fixtures.
+			reactCtx.SkipTaskLifecycle = true
+			if scenario.setup != nil {
+				scenario.setup(t, reactCtx)
+			}
+			reactErr := NewReActLoop(4).Run(context.Background(), reactCtx)
+			scenario.assert(t, reactErr)
+
+			planTool := &functionalTestTool{name: scenario.toolName, fn: scenario.toolFn}
+			planLLM := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("", calls...)}}
+			planCtx := newLoopContext(planLLM, planTool, "work")
+			planCtx.SkipTaskLifecycle = true
+			if scenario.setup != nil {
+				scenario.setup(t, planCtx)
+			}
+			_, planErr := NewPlanExecuteLoop(8).executeStep(context.Background(), planCtx, 1, 1, "step")
+			scenario.assert(t, planErr)
+
+			// Both loops must pair the executed call and mark the skipped one.
+			for label, lctx := range map[string]*LoopContext{"react": reactCtx, "plan": planCtx} {
+				messages := *lctx.Messages
+				var executed, skipped types.Message
+				for _, message := range messages {
+					if message.Role != "tool" {
+						continue
+					}
+					switch message.ToolCallID {
+					case "c1":
+						executed = message
+					case "c2":
+						skipped = message
+					}
+				}
+				if executed.ToolCallID != "c1" || executed.Content == "" {
+					t.Fatalf("%s loop lost the executed call result: %#v", label, messages)
+				}
+				if skipped.ToolCallID != "c2" || !strings.Contains(skipped.Content, "[TOOL NOT EXECUTED]") {
+					t.Fatalf("%s loop did not fill the skipped call: %#v", label, messages)
+				}
+			}
+		})
+	}
+}
+
+func TestToolBatchPersistsIdenticallyAcrossLoops(t *testing.T) {
+	tool := &functionalTestTool{name: "fixture", fn: func(json.RawMessage) (string, error) { return "ok", nil }}
+	reactLLM := &scriptedLLM{responses: []*types.ChatResponse{
+		scriptedResponse("", scriptedCall("c1", "fixture", `{}`)),
+		scriptedResponse("done"),
+	}}
+	reactCtx := newLoopContext(reactLLM, tool, "work")
+	reactCtx.SessionDir = t.TempDir()
+	if err := NewReActLoop(4).Run(context.Background(), reactCtx); err != nil {
+		t.Fatal(err)
+	}
+	reactHistory, err := os.ReadFile(filepath.Join(reactCtx.SessionDir, "history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(reactHistory), "c1") {
+		t.Fatalf("react history missing the tool result: %s", reactHistory)
+	}
+
+	planTool := &functionalTestTool{name: "fixture", fn: func(json.RawMessage) (string, error) { return "ok", nil }}
+	planLLM := &scriptedLLM{responses: []*types.ChatResponse{
+		scriptedResponse("", scriptedCall("c1", "fixture", `{}`)),
+		scriptedResponse("step complete"),
+	}}
+	planCtx := newLoopContext(planLLM, planTool, "work")
+	planCtx.SessionDir = t.TempDir()
+	done, err := NewPlanExecuteLoop(8).executeStep(context.Background(), planCtx, 1, 1, "step")
+	if err != nil || !done {
+		t.Fatalf("done=%t err=%v", done, err)
+	}
+	planHistory, err := os.ReadFile(filepath.Join(planCtx.SessionDir, "history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(planHistory), "c1") {
+		t.Fatalf("plan step history missing the tool result: %s", planHistory)
+	}
+}
+
+func TestToolBatchFailsClosedOnApprovalDeniedInNonInteractiveMode(t *testing.T) {
+	calls := []types.ToolCall{scriptedCall("c1", "fixture", `{}`), scriptedCall("c2", "fixture", `{}`)}
+	llm := &scriptedLLM{responses: []*types.ChatResponse{scriptedResponse("", calls...)}}
+	lctx := newLoopContext(llm, outcomeTestTool{dangerous: true}, "work")
+	guard := NewSecurityGuard()
+	guard.SetNonInteractive(true)
+	lctx.Security = guard
+	lctx.SessionDir = t.TempDir()
+	lctx.TaskState = NewTaskStateStore(lctx.SessionDir)
+	lctx.Hooks = NewHookRunner(t.TempDir(), lctx.SessionDir, guard)
+
+	err := NewReActLoop(4).Run(context.Background(), lctx)
+	var outcome *LoopOutcomeError
+	if !errors.As(err, &outcome) || outcome.State != TaskBlocked {
+		t.Fatalf("outcome=%v, want blocked approval denial", err)
+	}
+	if !errors.Is(err, ErrApprovalDenied) {
+		t.Fatalf("err=%v, want typed ErrApprovalDenied sentinel", err)
+	}
+	if snap := lctx.TaskState.Snapshot(); snap.Status != TaskBlocked {
+		t.Fatalf("durable task status=%s, want blocked", snap.Status)
+	}
+	messages := *lctx.Messages
+	var executed, skipped types.Message
+	for _, message := range messages {
+		if message.Role != "tool" {
+			continue
+		}
+		switch message.ToolCallID {
+		case "c1":
+			executed = message
+		case "c2":
+			skipped = message
+		}
+	}
+	if executed.ToolCallID != "c1" || !strings.Contains(executed.Content, "blocked by security policy") {
+		t.Fatalf("executed denial call not paired with the denial result: %#v", messages)
+	}
+	if skipped.ToolCallID != "c2" || !strings.Contains(skipped.Content, "[TOOL NOT EXECUTED]") {
+		t.Fatalf("second call was not marked unexecuted after the denial: %#v", messages)
 	}
 }

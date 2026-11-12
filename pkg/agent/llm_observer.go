@@ -26,6 +26,20 @@ type LLMCallObserver interface {
 	ObserveLLMCall(LLMCallObservation)
 }
 
+// CacheEconomics is the prompt-cache data of a single request joined to that
+// request's identity and prompt size, so compaction's cache-rewrite cost is
+// computable per request rather than as a session aggregate. Absent cache
+// metadata is reported as Available=false — never as a zero cost — so a missing
+// field cannot be mistaken for "no cache to protect".
+type CacheEconomics struct {
+	Available    bool   `json:"available"`
+	RequestID    string `json:"request_id,omitempty"`
+	Model        string `json:"model,omitempty"`
+	PromptTokens int64  `json:"prompt_tokens"`
+	CachedTokens int64  `json:"cached_tokens"`
+	CacheHit     bool   `json:"cache_hit"`
+}
+
 // ObservedLLMClient transparently delegates canonical requests to an LLMClient
 // and reports actual response usage, timing, cache, and errors to an observer.
 type ObservedLLMClient struct {
@@ -104,6 +118,13 @@ type SessionMetricsSnapshot struct {
 	LatestModel                string             `json:"latest_model,omitempty"`
 	PromptCacheStatusAvailable bool               `json:"prompt_cache_status_available"`
 	LatestPromptCache          *types.PromptCache `json:"latest_prompt_cache,omitempty"`
+	// LatestCacheEconomics joins the most recent request's cache reuse to that
+	// request's prompt size and identity, so the compaction economic gate can
+	// weigh rewriting the prefix against the warm cache it would destroy.
+	LatestCacheEconomics *CacheEconomics  `json:"latest_cache_economics,omitempty"`
+	BouncerVerdictCount  int              `json:"bouncer_verdict_count"`
+	BouncerAutoClears    int              `json:"bouncer_auto_clears"`
+	BouncerVerdicts      []BouncerVerdict `json:"bouncer_verdicts,omitempty"`
 }
 
 // SessionMetrics aggregates actual usage and response telemetry per session.
@@ -145,9 +166,47 @@ func (m *SessionMetrics) ObserveLLMCall(observation LLMCallObservation) {
 		cache := *observation.PromptCache
 		m.snapshot.LatestPromptCache = &cache
 		m.snapshot.PromptCacheStatusAvailable = true
+		var promptTokens int64
+		if observation.Usage != nil {
+			promptTokens = int64(observation.Usage.PromptTokens)
+		}
+		m.snapshot.LatestCacheEconomics = &CacheEconomics{
+			Available:    true,
+			RequestID:    observation.RequestID,
+			Model:        observation.Model,
+			PromptTokens: promptTokens,
+			CachedTokens: int64(observation.PromptCache.CachedTokens),
+			CacheHit:     observation.PromptCache.CacheHit,
+		}
 	} else {
 		m.snapshot.LatestPromptCache = nil
 		m.snapshot.PromptCacheStatusAvailable = false
+		m.snapshot.LatestCacheEconomics = &CacheEconomics{
+			Available: false,
+			RequestID: observation.RequestID,
+			Model:     observation.Model,
+		}
+	}
+}
+
+// maxBouncerVerdicts bounds the attributable verdict list so an unbounded number
+// of advisory calls cannot grow session telemetry without limit.
+const maxBouncerVerdicts = 50
+
+// ObserveSafetyBouncer records one micro-model bouncer verdict for attribution.
+func (m *SessionMetrics) ObserveSafetyBouncer(verdict BouncerVerdict) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshot.BouncerVerdictCount++
+	if verdict.Cleared {
+		m.snapshot.BouncerAutoClears++
+	}
+	m.snapshot.BouncerVerdicts = append(m.snapshot.BouncerVerdicts, verdict)
+	if len(m.snapshot.BouncerVerdicts) > maxBouncerVerdicts {
+		m.snapshot.BouncerVerdicts = append([]BouncerVerdict(nil), m.snapshot.BouncerVerdicts[len(m.snapshot.BouncerVerdicts)-maxBouncerVerdicts:]...)
 	}
 }
 
@@ -162,5 +221,30 @@ func (m *SessionMetrics) Snapshot() SessionMetricsSnapshot {
 		cache := *result.LatestPromptCache
 		result.LatestPromptCache = &cache
 	}
+	if result.LatestCacheEconomics != nil {
+		economics := *result.LatestCacheEconomics
+		result.LatestCacheEconomics = &economics
+	}
+	if len(result.BouncerVerdicts) > 0 {
+		verdicts := make([]BouncerVerdict, len(result.BouncerVerdicts))
+		copy(verdicts, result.BouncerVerdicts)
+		result.BouncerVerdicts = verdicts
+	}
 	return result
+}
+
+// LatestCacheEconomics returns the most recent request's joined cache data. A
+// nil metrics object or a request without cache metadata returns Available=false
+// (unavailable), never a zero-cost result, so callers cannot treat missing data
+// as "no warm cache to protect."
+func (m *SessionMetrics) LatestCacheEconomics() CacheEconomics {
+	if m == nil {
+		return CacheEconomics{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.snapshot.LatestCacheEconomics == nil {
+		return CacheEconomics{}
+	}
+	return *m.snapshot.LatestCacheEconomics
 }

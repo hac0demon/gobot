@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"gobot/pkg/config"
@@ -34,6 +36,10 @@ type LoopContext struct {
 	// response is being generated. Planner requests deliberately leave it unset.
 	OnDelta           func(types.StreamDelta)
 	DisableEscalation bool
+	// Reasoning holds the session thinking level. Providers that expose named effort
+	// levels can be deepened when a task fails and there is no larger model tier to
+	// escalate to. It is shared by every loop of a session.
+	Reasoning         *ReasoningState
 	TaskState         *TaskStateStore
 	PendingQuestion   *QuestionRequest
 	Hooks             *HookRunner
@@ -43,7 +49,12 @@ type LoopContext struct {
 	ToolProfile       tools.ToolProfile
 	EnabledTools      []string
 	ToolProfileState  *tools.ToolProfileState
-	AtSafePoint       func(context.Context, *LoopContext) error
+	// Observations tracks per-session, per-result request counts so the harness
+	// can deliver a large archived tool result in full for the first two model
+	// requests and then swap to the bounded preview + handle. It is shared by
+	// every loop of a session and survives loop copies.
+	Observations *ObservationState
+	AtSafePoint  func(context.Context, *LoopContext) error
 	// Fusion is set only while the session is explicitly acting as an
 	// orchestrator. Worker contexts must leave it nil.
 	Fusion *FusionRuntime
@@ -86,4 +97,27 @@ func (lctx *LoopContext) safePoint(ctx context.Context) error {
 		return nil
 	}
 	return lctx.AtSafePoint(ctx, lctx)
+}
+
+// uiPrintf writes loop progress where the current output contract allows it.
+// With an Emitter attached (headless json/stream-json) stdout is reserved for
+// machine-readable events, so progress goes to stderr instead.
+func (lctx *LoopContext) uiPrintf(format string, args ...any) {
+	if !strings.HasSuffix(format, "\n") {
+		format += "\n"
+	}
+	if lctx != nil && lctx.Emitter != nil {
+		_, _ = fmt.Fprintf(os.Stderr, format, args...)
+		return
+	}
+	fmt.Printf(format, args...)
+}
+
+// uiPrintln writes a plain loop progress line through the same routing as uiPrintf.
+func (lctx *LoopContext) uiPrintln(args ...any) {
+	if lctx != nil && lctx.Emitter != nil {
+		_, _ = fmt.Fprintln(os.Stderr, args...)
+		return
+	}
+	fmt.Println(args...)
 }
