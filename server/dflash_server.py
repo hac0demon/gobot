@@ -21,12 +21,12 @@ from pydantic import BaseModel, Field, StrictInt
 import uvicorn
 try:
     from .protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
-    from .runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
+    from .runtime import ExactPrefixCache, NativeWorker, SlotPrefixCache, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
     from .speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
     from .streaming import BoundedTokenChannel, ChannelClosed, IncrementalProtocolFilter
 except ImportError:
     from protocol import model_capabilities, normalize_messages, parse_model_output, resolve_chat_template_options, template_messages
-    from runtime import ExactPrefixCache, NativeWorker, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
+    from runtime import ExactPrefixCache, NativeWorker, SlotPrefixCache, StateSnapshotPrefixCache, cache_offsets, configured_prefill_step, effective_token_budget, encode_prompt, supports_exact_prefix_cache, supports_state_snapshot_cache
     from speculation import resolve_draft_block_size, snapshot_speculation_stats, speculation_stats_since
     from streaming import BoundedTokenChannel, ChannelClosed, IncrementalProtocolFilter
 
@@ -178,13 +178,40 @@ def _supports_prompt_progress_callback(stream_generate):
 
 # --- REGISTRY UPDATED WITH DFLASH PARAMS ---
 MODEL_REGISTRY = {
-#    "broadcom/gemma-4-e2b": {
-#        "model": os.path.expanduser("~/moe/mlx-community/gemma-4-e2b-it-qat-OptiQ-4bit"),
-#        "prompt_lookup_size": 0,
-#        "ngram_n": 0,
-#        "max_context_size": 65536,
-#        "chat_template": None
-#    },
+    "broadcom/gemma-4-e2b": {
+        "family": "gemma4",
+        "backend": "mlx_lm",
+        "tool_call_parser": "gemma",
+        "prompt_cache": True,
+        "model": os.path.expanduser("~/moe/mlx-community/gemma-4-e2b-it-qat-OptiQ-4bit"),
+        "prompt_lookup_size": 0,
+        "ngram_n": 0,
+        # YaRN RoPE extension lifts the native 64K window to 256K so auxiliary
+        # slot roles (router/safety/reducer/compactor) can ingest long transcripts.
+        "max_context_size": 262144,
+        "rope_scaling": {
+            "rope_type": "yarn",
+            "type": "yarn",
+            "factor": 4.0,  # 262144 / 65536
+            "original_max_position_embeddings": 65536,
+        },
+        "chat_template": None
+    },
+    "broadcom/gemma-4-2b": {
+        "family": "gemma4",
+        "backend": "mlx_lm",
+        "tool_call_parser": "gemma",
+        "prompt_cache": True,
+        "model": os.path.expanduser("~/moe/mlx-community/gemma-4-e2b-it-qat-OptiQ-4bit"),
+        "max_context_size": 262144,
+        "rope_scaling": {
+            "rope_type": "yarn",
+            "type": "yarn",
+            "factor": 4.0,
+            "original_max_position_embeddings": 65536,
+        },
+        "chat_template": None
+    },
     "broadcom/gemma-4-26b-a4b": {
         "family": "gemma4",
         "backend": "mlx_vlm",
@@ -282,6 +309,10 @@ class DynamicMLXModelManager:
         self.state_snapshot_cache = StateSnapshotPrefixCache(
             per_store_budget, array_copy=self._copy_mlx_array
         )
+        # Slot-scoped caches back the auxiliary micro-model roles. They keep a
+        # separate budget from the session stores so persistent role prefixes are
+        # not evicted by ordinary session traffic (and vice versa).
+        self.slot_cache = SlotPrefixCache()
         self._request_events = {}
         self._request_cache_keys = {}
         self.apc_manager = None
@@ -345,6 +376,7 @@ class DynamicMLXModelManager:
         # safer when an entire model stack is evicted.
         self.prefix_cache.clear()
         self.state_snapshot_cache.clear()
+        self.slot_cache.clear()
         self.apc_manager = None
 
         del self.loaded_models[largest_key]
@@ -402,18 +434,48 @@ class DynamicMLXModelManager:
         )
 
     def prepare_prefix_cache(self, friendly_name, session_id, prompt_tokens, processor, config_obj,
-                             *, has_image=False, cache_allowed=True):
+                             *, has_image=False, cache_allowed=True, slot_id=None):
         """Return a cache and only the uncached token suffix when safe."""
         config = self.registry[friendly_name]
         backend = model_capabilities(config)["backend"]
         base = {"cache_hit_tokens": 0, "cache_status": "disabled", "identity": None,
-                "session_id": session_id, "cache_store": self.prefix_cache}
+                "session_id": session_id, "slot_id": slot_id, "cache_store": self.prefix_cache}
         if friendly_name not in self.loaded_models:
             raise RuntimeError("Model must be loaded before preparing a prompt cache.")
         model = self.loaded_models[friendly_name]["model"]
         target_lm = getattr(model, "language_model", model)
         context_limit = config.get("max_context_size", 8192)
         safe_kv_size = context_limit
+
+        # Persistent slot caches back the auxiliary micro-model roles. They are
+        # isolated from session caches and reuse only the shared common prefix.
+        if slot_id and cache_allowed and not has_image and backend == "mlx_lm":
+            probe_cache = make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
+            if supports_exact_prefix_cache(probe_cache):
+                identity = self.cache_identity(friendly_name, processor, config_obj, probe_cache)
+                plan = self.slot_cache.get(identity, slot_id, prompt_tokens)
+                if plan is not None:
+                    base.update(
+                        cache=plan.cache,
+                        prompt_suffix=plan.prompt_suffix,
+                        cache_hit_tokens=plan.hit_tokens,
+                        cache_status="hit",
+                        identity=identity,
+                        cache_store=self.slot_cache,
+                        session_id=f"slot:{slot_id}",
+                        slot_id=slot_id,
+                    )
+                    return base
+                base.update(
+                    cache=probe_cache,
+                    prompt_suffix=tuple(prompt_tokens),
+                    cache_status="miss",
+                    identity=identity,
+                    cache_store=self.slot_cache,
+                    session_id=f"slot:{slot_id}",
+                    slot_id=slot_id,
+                )
+                return base
         if not cache_allowed or not session_id or has_image or backend != "mlx_lm":
             base["cache_status"] = "unsupported_route" if session_id else "no_session"
             base["cache"] = make_prompt_cache(target_lm, max_kv_size=safe_kv_size)
@@ -457,12 +519,17 @@ class DynamicMLXModelManager:
             return False
         with self.lock:
             event = self._request_events.get(request_id)
-            if event is not None and event.is_set():
-                store = plan.get("cache_store", self.prefix_cache)
-                store.invalidate(plan["identity"], plan.get("session_id"))
-                return False
             store = plan.get("cache_store", self.prefix_cache)
-            stored = store.put(plan["identity"], plan.get("session_id"), consumed_tokens, plan["cache"])
+            if event is not None and event.is_set():
+                if store is self.slot_cache:
+                    store.invalidate(plan["identity"], plan.get("slot_id"))
+                else:
+                    store.invalidate(plan["identity"], plan.get("session_id"))
+                return False
+            if store is self.slot_cache:
+                stored = store.put(plan["identity"], plan.get("slot_id"), consumed_tokens, plan["cache"])
+            else:
+                stored = store.put(plan["identity"], plan.get("session_id"), consumed_tokens, plan["cache"])
         if not stored:
             plan["cache_status"] = "not_reusable"
         plan["cache_stored"] = stored
@@ -595,13 +662,42 @@ class DynamicMLXModelManager:
                 config_obj = {}
                 is_tq = False
 
+            # Inject YaRN / RoPE scaling overrides prior to model construction so
+            # the micro-model can extend its native window without clipping tokens.
+            if "rope_scaling" in config:
+                target_max = config.get("max_context_size", 262144)
+                orig_max = (
+                    config_obj.get("max_position_embeddings")
+                    or (config_obj.get("text_config", {}).get("max_position_embeddings") if isinstance(config_obj.get("text_config"), dict) else None)
+                    or config["rope_scaling"].get("original_max_position_embeddings", 65536)
+                )
+                scaling = dict(config["rope_scaling"])
+                if orig_max and target_max > orig_max:
+                    scaling["factor"] = float(target_max) / float(orig_max)
+                    scaling["original_max_position_embeddings"] = orig_max
+                config_obj["rope_scaling"] = scaling
+                config_obj["max_position_embeddings"] = target_max
+                if "text_config" in config_obj and isinstance(config_obj["text_config"], dict):
+                    config_obj["text_config"]["rope_scaling"] = scaling
+                    config_obj["text_config"]["max_position_embeddings"] = target_max
+
             backend = model_capabilities(config)["backend"]
             # Backends are selected from registry metadata, not model object shape.
             if backend == "mlx_lm":
                 if is_tq:
                     raise RuntimeError("TurboQuant is not supported by the configured mlx_lm backend.")
                 from mlx_lm import load as load_lm
-                model, processor = load_lm(target_path)
+                try:
+                    if _supports_keyword(load_lm, "model_config"):
+                        model, processor = load_lm(target_path, model_config=config_obj)
+                    else:
+                        model, processor = load_lm(target_path)
+                except Exception as e:
+                    logger.warning(f"mlx_lm load failed for '{friendly_name}', falling back to mlx_vlm: {e}")
+                    if _supports_keyword(load, "model_config"):
+                        model, processor = load(target_path, lazy=True, strict=False, model_config=config_obj)
+                    else:
+                        model, processor = load(target_path, lazy=True, strict=False)
             # 2. SMART LOADER ROUTING (Integrated from TQ serve.py)
             elif is_tq:
                 if not HAS_TQ:
@@ -655,6 +751,24 @@ class DynamicMLXModelManager:
                 
             if draft_model:
                 mx.eval(draft_model.parameters())
+
+            # Propagate RoPE/max-context overrides onto the instantiated model so
+            # the runtime attention layers match the injected config.
+            if "rope_scaling" in config:
+                target_ctx = config.get("max_context_size", 262144)
+                for target in (model, getattr(model, "language_model", None)):
+                    if target is None:
+                        continue
+                    if hasattr(target, "args"):
+                        setattr(target.args, "max_position_embeddings", target_ctx)
+                        if hasattr(target.args, "rope_scaling"):
+                            setattr(target.args, "rope_scaling", config_obj.get("rope_scaling"))
+                    if hasattr(target, "config"):
+                        if isinstance(target.config, dict):
+                            target.config["max_position_embeddings"] = target_ctx
+                            target.config["rope_scaling"] = config_obj.get("rope_scaling")
+                        else:
+                            setattr(target.config, "max_position_embeddings", target_ctx)
 
             # 5. CHAT TEMPLATE APPLICATION
             try:
@@ -802,6 +916,8 @@ class ChatCompletionRequest(BaseModel):
     top_p: Optional[float] = Field(default=1.0, ge=0.0, le=1.0)
     user: Optional[str] = Field(default=None)
     session_id: Optional[str] = None
+    slot_id: Optional[str] = None
+    slot: Optional[str] = None
     request_id: Optional[str] = None
     thinking: Optional[Union[bool, str, Dict[str, Any]]] = None
     preserve_thinking: Optional[bool] = None
@@ -828,6 +944,8 @@ class AnthropicMessagesRequest(BaseModel):
     tools: Optional[List[Any]] = None
     metadata: Optional[Dict[str, Any]] = None
     session_id: Optional[str] = None
+    slot_id: Optional[str] = None
+    slot: Optional[str] = None
     request_id: Optional[str] = None
     thinking: Optional[Union[bool, str, Dict[str, Any]]] = None
     preserve_thinking: Optional[bool] = None
@@ -857,6 +975,8 @@ class OllamaChatRequest(BaseModel):
     tools: Optional[List[Any]] = None
     keep_alive: Optional[Union[int, str]] = None
     session_id: Optional[str] = None
+    slot_id: Optional[str] = None
+    slot: Optional[str] = None
     request_id: Optional[str] = None
     thinking: Optional[Union[bool, str, Dict[str, Any]]] = None
     preserve_thinking: Optional[bool] = None
@@ -903,6 +1023,7 @@ def _sync_execute_generation_inner(
     reasoning_effort: Optional[str] = None,
     chat_template_kwargs: Optional[Dict[str, Any]] = None,
     request_id: Optional[str] = None,
+    slot_id: Optional[str] = None,
     _worker_request_id: Optional[str] = None,
     _on_delta=None,
 ):
@@ -1022,8 +1143,10 @@ def _sync_execute_generation_inner(
         has_image=has_image,
         cache_allowed=(config_data.get("prompt_cache", False) and not draft_model
                        and not config_data.get("kv_v_bits")),
+        slot_id=slot_id,
     )
-    manager.track_request_cache(cancellation_id, cache_plan.get("identity"), cache_plan.get("session_id"),
+    tracking_key = slot_id if cache_plan.get("cache_store") is manager.slot_cache else cache_plan.get("session_id")
+    manager.track_request_cache(cancellation_id, cache_plan.get("identity"), tracking_key,
                                 cache_plan.get("cache_store"))
     prompt_cache = cache_plan["cache"]
 
@@ -1472,6 +1595,7 @@ def _sync_execute_generation_inner(
             cache_resident_bytes = cache_store.resident_bytes
             cache_budget_bytes = cache_store.byte_budget
         metrics = {
+            "slot_id": slot_id,
             "cache_status": cache_plan["cache_status"],
             "cached_tokens": cache_plan["cache_hit_tokens"],
             "cache_hit": cache_plan["cache_hit_tokens"] > 0,
@@ -2098,6 +2222,7 @@ def unload_model(friendly_name: str):
       manager.loaded_models.pop(friendly_name, None)
       manager.prefix_cache.clear()
       manager.state_snapshot_cache.clear()
+      manager.slot_cache.clear()
       manager.apc_manager = None
       gc.collect()
       mx.clear_cache()
@@ -2121,6 +2246,33 @@ async def auto_unload_checker():
 # ---------------------------------------------------------
 # ROUTE ENDPOINTS
 # ---------------------------------------------------------
+def extract_slot_id(request_obj: Any, client_request: Optional[Request] = None) -> Optional[str]:
+    # 1. Payload model attribute
+    slot_id = getattr(request_obj, "slot_id", None) or getattr(request_obj, "slot", None)
+    if slot_id:
+        return str(slot_id).strip()
+
+    # 2. Metadata attribute (Anthropic)
+    metadata = getattr(request_obj, "metadata", None)
+    if isinstance(metadata, dict):
+        if metadata.get("slot_id"): return str(metadata["slot_id"]).strip()
+        if metadata.get("slot"): return str(metadata["slot"]).strip()
+
+    # 3. Options attribute (Ollama)
+    options = getattr(request_obj, "options", None)
+    if isinstance(options, dict):
+        if options.get("slot_id"): return str(options["slot_id"]).strip()
+        if options.get("slot"): return str(options["slot"]).strip()
+
+    # 4. HTTP Request Header: X-Gobot-Slot
+    if client_request is not None and hasattr(client_request, "headers"):
+        hdr = client_request.headers.get("X-Gobot-Slot") or client_request.headers.get("x-gobot-slot")
+        if hdr:
+            return hdr.strip()
+
+    return None
+
+
 @app.head("/")
 async def ping():
     return Response(status_code=200)
@@ -2134,12 +2286,17 @@ async def chat_completions(request: ChatCompletionRequest, client_request: Reque
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    slot_id = extract_slot_id(request, client_request)
+    session_id = request.session_id or request.user
+    if slot_id and not session_id:
+        session_id = f"slot:{slot_id}"
+
     if request.stream:
         return StreamingResponse(live_generation_stream(client_request, "openai", request.model,
             request.request_id, dict(model_name=request.model, formatted_messages=formatted_messages,
                 has_image=has_image, tools=request.tools, max_tokens=request.max_tokens,
                 temperature=request.temperature, top_p=request.p if request.p is not None else request.top_p,
-                session_id=request.session_id or request.user, dflash_block_size=request.dflash_block_size,
+                session_id=session_id, slot_id=slot_id, dflash_block_size=request.dflash_block_size,
                 draft_block_size=request.draft_block_size, dflash_reasoning_effort=request.dflash_reasoning_effort,
                 top_k=request.top_k, thinking=request.thinking, preserve_thinking=request.preserve_thinking,
                 reasoning_effort=request.reasoning_effort, chat_template_kwargs=request.chat_template_kwargs,
@@ -2154,7 +2311,8 @@ async def chat_completions(request: ChatCompletionRequest, client_request: Reque
         max_tokens=request.max_tokens,
         temperature=request.temperature, 
         top_p=request.p if request.p is not None else request.top_p,
-        session_id=request.session_id or request.user,
+        session_id=session_id,
+        slot_id=slot_id,
         dflash_block_size=request.dflash_block_size,
         draft_block_size=request.draft_block_size,
         dflash_reasoning_effort=request.dflash_reasoning_effort,
@@ -2259,13 +2417,17 @@ async def anthropic_messages(request: AnthropicMessagesRequest, client_request: 
         formatted_messages.extend(tool_results)
 
     session_id = request.metadata.get("user_id") if request.metadata else None
+    slot_id = extract_slot_id(request, client_request)
+    session_id = request.session_id or session_id
+    if slot_id and not session_id:
+        session_id = f"slot:{slot_id}"
 
     if request.stream:
         return StreamingResponse(live_generation_stream(client_request, "anthropic", request.model,
             request.request_id, dict(model_name=request.model, formatted_messages=formatted_messages,
                 has_image=has_image, tools=request.tools, max_tokens=request.max_tokens,
                 temperature=request.temperature, top_p=request.p if request.p is not None else request.top_p,
-                session_id=request.session_id or session_id, dflash_block_size=request.dflash_block_size,
+                session_id=session_id, slot_id=slot_id, dflash_block_size=request.dflash_block_size,
                 draft_block_size=request.draft_block_size, dflash_reasoning_effort=request.dflash_reasoning_effort,
                 top_k=request.top_k, thinking=request.thinking, preserve_thinking=request.preserve_thinking,
                 reasoning_effort=request.reasoning_effort, chat_template_kwargs=request.chat_template_kwargs,
@@ -2280,7 +2442,8 @@ async def anthropic_messages(request: AnthropicMessagesRequest, client_request: 
         max_tokens=request.max_tokens,
         temperature=request.temperature, 
         top_p=request.p if request.p is not None else request.top_p,
-        session_id=request.session_id or session_id,
+        session_id=session_id,
+        slot_id=slot_id,
         dflash_block_size=request.dflash_block_size,
         draft_block_size=request.draft_block_size,
         dflash_reasoning_effort=request.dflash_reasoning_effort,
@@ -2444,11 +2607,16 @@ async def ollama_chat(request: OllamaChatRequest, client_request: Request = None
     # Strip :latest to match your strict registry keys
     clean_model_name = request.model.replace(":latest", "")
 
+    slot_id = extract_slot_id(request, client_request)
+    session_id = request.session_id
+    if slot_id and not session_id:
+        session_id = f"slot:{slot_id}"
+
     if request.stream:
         return StreamingResponse(live_generation_stream(client_request, "ollama", request.model,
             request.request_id, dict(model_name=clean_model_name, formatted_messages=formatted_messages,
                 has_image=has_image, tools=request.tools, max_tokens=max_tokens,
-                temperature=temperature, top_p=top_p, session_id=None,
+                temperature=temperature, top_p=top_p, session_id=session_id, slot_id=slot_id,
                 dflash_block_size=opts.get("dflash_block_size"),
                 draft_block_size=(request.draft_block_size if request.draft_block_size is not None else opts.get("draft_block_size")),
                 dflash_reasoning_effort=opts.get("dflash_reasoning_effort"), top_k=top_k,
@@ -2467,7 +2635,8 @@ async def ollama_chat(request: OllamaChatRequest, client_request: Request = None
         max_tokens=max_tokens,
         temperature=temperature,
         top_p=top_p,
-        session_id=None,
+        session_id=session_id,
+        slot_id=slot_id,
         dflash_block_size=opts.get("dflash_block_size"),
         draft_block_size=(
             request.draft_block_size if request.draft_block_size is not None

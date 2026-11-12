@@ -330,3 +330,100 @@ class StateSnapshotPrefixCache(ExactPrefixCache):
             self.resident_bytes -= evicted.nbytes
         return key in self.entries
 
+
+@dataclass
+class SlotCacheEntry:
+    tokens: tuple[int, ...]
+    cache: Any
+    nbytes: int
+    slot_id: str
+
+
+class SlotPrefixCache:
+    """Slot-scoped persistent KV cache for specialized agent roles (router, safety, reducer, compactor)."""
+
+    def __init__(self, byte_budget: int = 512 * 1024 * 1024):
+        self.byte_budget = max(0, int(byte_budget))
+        self.entries: dict[tuple[Hashable, str], SlotCacheEntry] = {}
+        self.resident_bytes = 0
+
+    def clear(self, slot_id: Optional[str] = None) -> None:
+        if slot_id:
+            keys_to_del = [k for k in self.entries if k[1] == slot_id]
+            for k in keys_to_del:
+                self.resident_bytes -= self.entries[k].nbytes
+                del self.entries[k]
+        else:
+            self.entries.clear()
+            self.resident_bytes = 0
+
+    def invalidate(self, identity: Hashable, slot_id: str) -> None:
+        entry = self.entries.pop((identity, slot_id), None)
+        if entry:
+            self.resident_bytes -= entry.nbytes
+
+    def get(self, identity: Hashable, slot_id: str, prompt_tokens: Sequence[int]) -> Optional[PrefixCachePlan]:
+        if not slot_id or not prompt_tokens:
+            return None
+        key = (identity, slot_id)
+        entry = self.entries.get(key)
+        if entry is None:
+            return None
+
+        cached_tokens = entry.tokens
+        prompt_tuple = tuple(int(t) for t in prompt_tokens)
+
+        # Compute common prefix length
+        common_len = 0
+        for t1, t2 in zip(cached_tokens, prompt_tuple):
+            if t1 == t2:
+                common_len += 1
+            else:
+                break
+
+        # Generate step requires at least 1 prompt token left over
+        if common_len >= len(prompt_tuple):
+            common_len = len(prompt_tuple) - 1
+
+        if common_len <= 0 or not supports_exact_prefix_cache(entry.cache):
+            return None
+
+        offsets = cache_offsets(entry.cache)
+        if offsets is None or not offsets or len(set(offsets)) != 1:
+            return None
+
+        current_offset = offsets[0]
+        # Truncate cache if current offset is beyond the shared common prefix
+        if current_offset > common_len:
+            if not truncate_exact_cache(entry.cache, common_len):
+                return None
+        elif current_offset < common_len:
+            return None
+
+        return PrefixCachePlan(
+            cache=entry.cache,
+            prompt_suffix=prompt_tuple[common_len:],
+            identity=identity,
+            session_id=f"slot:{slot_id}",
+            hit_tokens=common_len,
+            status="hit",
+        )
+
+    def put(self, identity: Hashable, slot_id: str, tokens: Sequence[int], cache: Any) -> bool:
+        if not slot_id or not tokens or not supports_exact_prefix_cache(cache):
+            return False
+        offsets = cache_offsets(cache)
+        if offsets is None or len(set(offsets)) != 1 or offsets[0] != len(tokens):
+            return False
+        weight_bytes = cache_bytes(cache)
+        size = weight_bytes + len(tokens) * 8
+        if weight_bytes <= 0:
+            return False
+        key = (identity, slot_id)
+        existing = self.entries.get(key)
+        if existing:
+            self.resident_bytes -= existing.nbytes
+        self.entries[key] = SlotCacheEntry(tuple(int(t) for t in tokens), cache, size, slot_id)
+        self.resident_bytes += size
+        return True
+

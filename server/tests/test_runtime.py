@@ -6,6 +6,7 @@ import unittest
 from server.runtime import (
     ExactPrefixCache,
     NativeWorker,
+    SlotPrefixCache,
     StateSnapshotPrefixCache,
     cache_offsets,
     clone_state_snapshot_cache,
@@ -294,6 +295,64 @@ class NativeExecutorLeaseTests(unittest.TestCase):
         finally:
             worker.shutdown()
         self.assertEqual(max(overlap), 1)
+
+
+class SlotPrefixCacheTests(unittest.TestCase):
+    def test_slot_hit_reuses_common_prefix(self):
+        store = SlotPrefixCache()
+        self.assertTrue(store.put("model-identity", "reducer", [10, 11, 12], [KVCache(offset=3)]))
+
+        plan = store.get("model-identity", "reducer", [10, 11, 12, 13, 14])
+
+        self.assertEqual(plan.prompt_suffix, (13, 14))
+        self.assertEqual(plan.hit_tokens, 3)
+        self.assertEqual(plan.status, "hit")
+        self.assertEqual(plan.session_id, "slot:reducer")
+        self.assertEqual(cache_offsets(plan.cache), (3,))
+
+    def test_slot_isolation_between_roles(self):
+        store = SlotPrefixCache()
+        store.put("model-identity", "reducer", [1, 2], [KVCache(offset=2)])
+
+        # A different role slot must not reuse another role's warmed cache.
+        self.assertIsNone(store.get("model-identity", "safety", [1, 2, 3]))
+        self.assertIsNotNone(store.get("model-identity", "reducer", [1, 2, 3]))
+
+    def test_slot_truncates_cache_to_common_prefix(self):
+        store = SlotPrefixCache()
+        cache = [KVCache(offset=4)]
+        store.put("model-identity", "compactor", [10, 11, 12, 13], cache)
+
+        # The next request shares only the first three tokens, so the cache is
+        # rolled back to the common prefix instead of replaying divergent tokens.
+        plan = store.get("model-identity", "compactor", [10, 11, 12, 99, 100])
+
+        self.assertEqual(plan.hit_tokens, 3)
+        self.assertEqual(plan.prompt_suffix, (99, 100))
+        self.assertEqual(cache_offsets(plan.cache), (3,))
+
+    def test_slot_rejects_cache_shorter_than_common_prefix(self):
+        store = SlotPrefixCache()
+        cache = [KVCache(offset=3)]
+        store.put("model-identity", "reducer", [10, 11, 12], cache)
+        cache[0].offset = 2
+
+        self.assertIsNone(store.get("model-identity", "reducer", [10, 11, 12, 13]))
+
+    def test_clear_specific_slot_only(self):
+        store = SlotPrefixCache()
+        store.put("model-identity", "reducer", [1], [KVCache(offset=1)])
+        store.put("model-identity", "safety", [2], [KVCache(offset=1)])
+
+        store.clear("reducer")
+
+        self.assertIsNone(store.get("model-identity", "reducer", [1, 9]))
+        self.assertIsNotNone(store.get("model-identity", "safety", [2, 9]))
+        self.assertGreater(store.resident_bytes, 0)
+
+    def test_put_rejects_offset_mismatch_and_rotating_cache(self):
+        self.assertFalse(SlotPrefixCache().put("m", "reducer", [1, 2], [KVCache(offset=1)]))
+        self.assertFalse(SlotPrefixCache().put("m", "reducer", [1, 2], [RotatingKVCache(offset=2)]))
 
 
 if __name__ == "__main__":
