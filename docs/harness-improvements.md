@@ -34,6 +34,8 @@ Queued task specifications are renamed from `.gobot/.tasks/task_*.md` (or legacy
 
 Hooks are opt-in project configuration in `.gobot/hooks.json`. They run sequentially as argv arrays, without a shell. `after_edit` runs after successful supported file-edit tools (`write_file`, `batch_write_files`, `modify_file_regex`, `apply_patch`, and the write/replace actions of `code_editor`). `before_complete` gates task completion. A nonzero exit, timeout, invalid configuration, or authorization failure blocks loop progress after the edit or prevents task completion. An `after_edit` failure does not roll back the file mutation. The same security guard authorizes hooks; headless mode fails closed when authorization would require an interactive answer.
 
+`user_prompt_submit` fires when the user submits a prompt (not a slash command), before routing or the model. The hook receives a JSON object on stdin (`session_id`, `cwd`, `hook_event_name`, `prompt`) and may print a JSON envelope on stdout (`additionalContext`, `systemMessage`, `continue`, `stopReason`) or plain text. Plain stdout or `additionalContext` is injected into the prompt context; `systemMessage` is shown to the user. Exit code 2 or `"continue": false` blocks the prompt, with the reason taken from stderr, `systemMessage`, or `stopReason`. This follows the Claude Code / Codex hook contract so shared scripts work unchanged. In headless `gobot exec` a hook that needs approval fails closed (nonzero exit).
+
 For example:
 
 ```json
@@ -54,7 +56,19 @@ For example:
 }
 ```
 
-The only supported events are `after_edit` and `before_complete`. `cwd` defaults to the project root; relative values resolve from there. A timeout of zero uses the 300-second maximum. Configuration is limited to 64 KiB, captured output to 8 KiB per run, and the session hook log to 512 KiB. Hook commands are external programs, so configure only commands you intend Gobot to run.
+Gobot also accepts the Claude Code / Codex nested form, keyed by event name, where each `command` is a string parsed into an argv array (shell metacharacters such as `;`, `|`, `&`, `>`, `<` are rejected, and a leading `~` is expanded):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "codegraph prompt-hook", "timeout": 300 } ] }
+    ]
+  }
+}
+```
+
+The supported events are `after_edit`, `before_complete`, and `user_prompt_submit`. `cwd` defaults to the project root; relative values resolve from there. A timeout of zero uses the 300-second maximum. Configuration is limited to 64 KiB, captured output to 8 KiB per run, and the session hook log to 512 KiB. Hook commands are external programs, so configure only commands you intend Gobot to run.
 
 ## Shell jobs
 

@@ -690,6 +690,27 @@ func main() {
 			continue
 		}
 
+		// UserPromptSubmit hook: fires when a real prompt (not a slash command)
+		// is submitted, before routing or the model. A block stops the turn;
+		// additionalContext is injected into the user turn below.
+		promptHooks := agent.NewHookRunner(projectRoot, sessionDir, security)
+		promptResult, promptHookErr := promptHooks.RunUserPromptSubmit(context.Background(), input, sessionID)
+		if promptHookErr != nil {
+			fmt.Printf("\033[31mUserPromptSubmit hook error: %v\033[0m\n", promptHookErr)
+			continue
+		}
+		if promptResult.SystemMessage != "" {
+			fmt.Printf("\033[36m%s\033[0m\n", promptResult.SystemMessage)
+		}
+		if promptResult.Blocked {
+			reason := promptResult.BlockReason
+			if reason == "" {
+				reason = "prompt blocked by UserPromptSubmit hook"
+			}
+			fmt.Printf("\033[33m⚠️ Prompt not submitted: %s\033[0m\n", reason)
+			continue
+		}
+
 		targetModelID := modelID
 
 		if *enableRouter && modelsCfg != nil && modelsCfg.RoutingModel != "" && !fusionMode.orchestratorMode() {
@@ -748,6 +769,10 @@ func main() {
 		if memoryContext != "" {
 			userTurnContent.WriteString("\n\n--- DYNAMIC CONTEXT (TAIL) ---")
 			userTurnContent.WriteString(fmt.Sprintf("\n[RELEVANT MEMORY CONTEXT]:\n%s", memoryContext))
+		}
+		if promptResult.AdditionalContext != "" {
+			userTurnContent.WriteString("\n\n--- HOOK CONTEXT (UserPromptSubmit) ---")
+			userTurnContent.WriteString(fmt.Sprintf("\n%s", promptResult.AdditionalContext))
 		}
 
 		messages = append(messages, types.Message{

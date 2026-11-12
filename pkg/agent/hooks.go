@@ -100,11 +100,12 @@ func (h *HookRunner) load() error {
 	if len(b) > maxHookConfigBytes {
 		return fmt.Errorf("hooks config %s exceeds %d bytes", path, maxHookConfigBytes)
 	}
-	if err := json.Unmarshal(b, &h.config); err != nil {
+	hooks, err := parseHookConfigBytes(b)
+	if err != nil {
 		return fmt.Errorf("parse hooks config %s: %w", path, err)
 	}
-	for i, hook := range h.config.Hooks {
-		if hook.Event != "after_edit" && hook.Event != "before_complete" {
+	for i, hook := range hooks {
+		if !isSupportedHookEvent(hook.Event) {
 			return fmt.Errorf("hook %d has unsupported event %q", i, hook.Event)
 		}
 		if len(hook.Command) == 0 || strings.TrimSpace(hook.Command[0]) == "" {
@@ -122,6 +123,7 @@ func (h *HookRunner) load() error {
 			return fmt.Errorf("hook %d timeout must be between 0 and %d seconds", i, int(maxHookTimeout.Seconds()))
 		}
 	}
+	h.config.Hooks = hooks
 	h.loaded = true
 	return nil
 }
@@ -145,7 +147,12 @@ func (h *HookRunner) Run(ctx context.Context, event string) error {
 	return nil
 }
 
-func (h *HookRunner) runOne(ctx context.Context, hook HookDefinition) error {
+// execHook runs one hook with optional stdin and returns captured stdout,
+// stderr, the run record, and a runErr. runErr is nil for a process that ran
+// and exited on any exit code; it is non-nil only for an authorization,
+// cancellation, timeout, start, or logging failure. Callers decide how to treat
+// a non-zero exit code.
+func (h *HookRunner) execHook(ctx context.Context, hook HookDefinition, stdin []byte) (stdout string, stderr string, record HookRunRecord, runErr error) {
 	cwd := h.ProjectDir
 	if hook.CWD != "" {
 		if filepath.IsAbs(hook.CWD) {
@@ -158,7 +165,7 @@ func (h *HookRunner) runOne(ctx context.Context, hook HookDefinition) error {
 		if err == nil {
 			err = errors.New("path is not a directory")
 		}
-		return fmt.Errorf("hook %q has invalid cwd %q: %w", hook.Command[0], cwd, err)
+		return "", "", record, fmt.Errorf("hook %q has invalid cwd %q: %w", hook.Command[0], cwd, err)
 	}
 	quoted := make([]string, len(hook.Command))
 	for i, arg := range hook.Command {
@@ -166,13 +173,13 @@ func (h *HookRunner) runOne(ctx context.Context, hook HookDefinition) error {
 	}
 	command := strings.Join(quoted, " ")
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%s hook canceled before authorization: %w", hook.Event, err)
+		return "", "", record, fmt.Errorf("%s hook canceled before authorization: %w", hook.Event, err)
 	}
 	if h.Security == nil {
-		return errors.New("hook execution could not be authorized: security guard is unavailable")
+		return "", "", record, errors.New("hook execution could not be authorized: security guard is unavailable")
 	}
 	if allowed, reason := h.Security.AuthorizeExecutionContext(ctx, "hook:"+hook.Event, true, command); !allowed {
-		return fmt.Errorf("hook execution was blocked by security policy: %s", reason)
+		return "", "", record, fmt.Errorf("hook execution was blocked by security policy: %s", reason)
 	}
 	timeout := maxHookTimeout
 	if hook.TimeoutSeconds > 0 {
@@ -186,32 +193,55 @@ func (h *HookRunner) runOne(ctx context.Context, hook HookDefinition) error {
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Cancel = func() error { return terminateHookProcessGroup(cmd) }
 	cmd.Dir = cwd
-	var output boundedBuffer
-	cmd.Stdout, cmd.Stderr = &output, &output
+	var outBuf, errBuf boundedBuffer
+	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	err := cmd.Start()
 	if err == nil {
 		defer func() { _ = terminateHookProcessGroup(cmd) }()
 		err = cmd.Wait()
 	}
-	record := HookRunRecord{Event: hook.Event, Command: append([]string(nil), hook.Command...), CWD: cwd, StartedAt: started, Duration: time.Since(started).String(), ExitCode: -1, Output: output.String()}
+	record = HookRunRecord{Event: hook.Event, Command: append([]string(nil), hook.Command...), CWD: cwd, StartedAt: started, Duration: time.Since(started).String(), ExitCode: -1}
 	if cmd.ProcessState != nil {
 		record.ExitCode = cmd.ProcessState.ExitCode()
 	}
 	if errors.Is(hookCtx.Err(), context.DeadlineExceeded) {
 		record.TimedOut = true
 	}
+	var exitErr *exec.ExitError
 	if err != nil {
 		record.Error = err.Error()
-	}
-	if logErr := h.appendRecord(record); logErr != nil {
-		if err == nil {
-			err = fmt.Errorf("record hook run: %w", logErr)
-		} else {
-			err = errors.Join(err, fmt.Errorf("record hook run: %w", logErr))
+		if errors.Is(hookCtx.Err(), context.DeadlineExceeded) || errors.Is(hookCtx.Err(), context.Canceled) {
+			runErr = hookCtx.Err()
+		} else if !errors.As(err, &exitErr) {
+			runErr = err
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("%s hook %q failed (exit %d, cwd %q): %w", hook.Event, hook.Command[0], record.ExitCode, cwd, err)
+	stdout = outBuf.String()
+	stderr = errBuf.String()
+	record.Output = stdout
+	if strings.TrimSpace(stderr) != "" {
+		record.Output = strings.TrimSpace(stdout + "\n" + stderr)
+	}
+	if logErr := h.appendRecord(record); logErr != nil {
+		if runErr == nil {
+			runErr = fmt.Errorf("record hook run: %w", logErr)
+		} else {
+			runErr = errors.Join(runErr, fmt.Errorf("record hook run: %w", logErr))
+		}
+	}
+	return stdout, stderr, record, runErr
+}
+
+func (h *HookRunner) runOne(ctx context.Context, hook HookDefinition) error {
+	_, _, record, runErr := h.execHook(ctx, hook, nil)
+	if runErr != nil {
+		return fmt.Errorf("%s hook %q failed (exit %d, cwd %q): %w", hook.Event, hook.Command[0], record.ExitCode, record.CWD, runErr)
+	}
+	if record.ExitCode != 0 {
+		return fmt.Errorf("%s hook %q failed (exit %d, cwd %q)", hook.Event, hook.Command[0], record.ExitCode, record.CWD)
 	}
 	return nil
 }

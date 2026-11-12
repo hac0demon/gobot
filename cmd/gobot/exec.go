@@ -182,6 +182,33 @@ func runHeadlessExec(args []string) int {
 	ctx, cancel := context.WithTimeout(signalCtx, time.Duration(*timeoutSec)*time.Second)
 	defer cancel()
 
+	// UserPromptSubmit hook: runs before the model sees the prompt. Headless is
+	// non-interactive, so a hook that needs approval fails closed here.
+	if loopCtx.Hooks != nil {
+		promptResult, hookErr := loopCtx.Hooks.RunUserPromptSubmit(ctx, taskPrompt, sessionID)
+		if hookErr != nil {
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("user_prompt_submit hook: %w", hookErr))
+			return 1
+		}
+		if promptResult.Blocked {
+			reason := promptResult.BlockReason
+			if reason == "" {
+				reason = "prompt blocked by UserPromptSubmit hook"
+			}
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("user_prompt_submit blocked: %s", reason))
+			return 2
+		}
+		if promptResult.AdditionalContext != "" && loopCtx.Messages != nil {
+			msgs := *loopCtx.Messages
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].Role == "user" {
+					msgs[i].Content += "\n\n--- HOOK CONTEXT (UserPromptSubmit) ---\n" + promptResult.AdditionalContext
+					break
+				}
+			}
+		}
+	}
+
 	// 4. Run Execution Loop
 	var execErr error
 	if *outputFormat == "text" {
