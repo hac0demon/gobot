@@ -56,6 +56,9 @@ func ConfigureSessionRuntime(lctx *LoopContext, projectDir string) error {
 		}
 		lctx.ToolProfileState = state
 	}
+	if lctx.Observations == nil && strings.TrimSpace(lctx.SessionDir) != "" {
+		lctx.Observations = NewObservationState(lctx.SessionDir)
+	}
 	registerSessionArtifactTools(lctx)
 	return nil
 }

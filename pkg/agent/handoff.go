@@ -11,7 +11,37 @@ import (
 
 	"gobot/pkg/acp"
 	"gobot/pkg/types"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
+
+// drainHandoffStdin flushes pending terminal input before an explicit,
+// user-initiated dialog so a leftover newline cannot auto-select a choice.
+// The security guard's approval path deliberately never drains: typed-ahead
+// input belongs to the AtSafePoint queue.
+func drainHandoffStdin() {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return
+	}
+
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
+		return
+	}
+	_, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags|unix.O_NONBLOCK)
+
+	var buf [1024]byte
+	for {
+		_, err := os.Stdin.Read(buf[:])
+		if err != nil {
+			break
+		}
+	}
+
+	_, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFL, flags)
+}
 
 // BuildCleanHandoffContext constructs a sanitized summary of user goals and recent actions,
 // stripping internal system warnings, reflection nudges, and auto-context bloat.
@@ -115,7 +145,7 @@ func GenerateHandoffDocument(ctx context.Context, lctx *LoopContext, targetPath 
 // PromptACPHandoffDialog presents the 4-option menu before triggering ACP delegation.
 // Returns (shouldResume bool, err error). If shouldResume is true, the caller must 'continue' the loop.
 func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt string) (bool, error) {
-	drainStdin()
+	drainHandoffStdin()
 
 	fmt.Println("\n\033[35m🤝 [DELEGATION REQUEST]: Task requires external agent handoff.\033[0m")
 	fmt.Println("   1. Proceed with ACP handoff (Claude Code)")

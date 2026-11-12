@@ -290,6 +290,15 @@ func beginLoopTask(lctx *LoopContext) error {
 	return lctx.TaskState.Start(lctx.SessionID, goal)
 }
 
+// withLoopTask wraps a loop run in the shared durable-task lifecycle:
+// begin before the body executes, finalize with the body's terminal error.
+func withLoopTask(ctx context.Context, lctx *LoopContext, body func() error) error {
+	if err := beginLoopTask(lctx); err != nil {
+		return &LoopOutcomeError{State: TaskFailed, Err: err}
+	}
+	return finishLoopTask(ctx, lctx, body())
+}
+
 // finishLoopTask finalizes the durable task record and runs the configured completion gate.
 func finishLoopTask(ctx context.Context, lctx *LoopContext, err error) error {
 	if lctx == nil || lctx.SkipTaskLifecycle {

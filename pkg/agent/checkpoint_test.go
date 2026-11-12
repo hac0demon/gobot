@@ -349,3 +349,55 @@ func TestWorkspaceCheckpointStatusReflectsCurrentRestorability(t *testing.T) {
 		t.Fatalf("changed target still appeared restorable: %#v", status)
 	}
 }
+
+type benignWriteFileTool struct{}
+
+func (benignWriteFileTool) Name() string      { return "write_file" }
+func (benignWriteFileTool) IsDangerous() bool { return false }
+func (benignWriteFileTool) Definition() tools.ToolDefinition {
+	return tools.ToolDefinition{Type: "function", Function: tools.FunctionDef{Name: "write_file"}}
+}
+func (benignWriteFileTool) Execute(_ context.Context, raw json.RawMessage) (string, error) {
+	var args struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(args.Path, []byte(args.Content), 0644); err != nil {
+		return "", err
+	}
+	return "written", nil
+}
+
+func TestCheckpointCapturedForNonDangerousEditTool(t *testing.T) {
+	root := inCheckpointWorkspace(t)
+	target := filepath.Join(root, "target.txt")
+	if err := os.WriteFile(target, []byte("original\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	registry.Register(benignWriteFileTool{})
+	messages := []types.Message{}
+	lctx := &LoopContext{
+		Registry: registry, Security: &SecurityGuard{mode: ModeAuto},
+		Messages: &messages, MaxContextLength: 8192,
+	}
+	outcome := ExecuteToolCallWithOutcome(context.Background(), lctx, types.ToolCall{
+		ID: "call-1", Type: "function",
+		Function: types.ToolCallFunction{Name: "write_file", Arguments: `{"path":"target.txt","content":"changed\n"}`},
+	})
+	if outcome.Status != ToolStatusSuccess {
+		t.Fatalf("outcome=%v text=%q", outcome.Status, outcome.Text)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "changed\n" {
+		t.Fatalf("tool did not apply the edit: %q", got)
+	}
+	if err := RestoreLastCheckpoint(); err != nil {
+		t.Fatalf("restore failed for a non-dangerous edit tool: %v", err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "original\n" {
+		t.Fatalf("checkpoint restore left %q, want original contents", got)
+	}
+}

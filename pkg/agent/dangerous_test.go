@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -251,4 +252,83 @@ func TestApprovalDefaultsFailClosedOnNoninteractiveAndEOF(t *testing.T) {
 			t.Fatalf("authorization=(%t,%q), want EOF denial", allowed, reason)
 		}
 	})
+}
+
+func TestPlanModeFailsClosedForUnclassifiedAndUntrustedTools(t *testing.T) {
+	guard := newSecurityGuardForTest(ModePlan)
+	for _, name := range []string{"write_file", "batch_write_files", "apply_patch", "code_editor", "modify_file_regex"} {
+		if allowed, _ := guard.AuthorizeExecution(name, false, "x"); allowed {
+			t.Fatalf("%s allowed in PLAN mode despite IsDangerous=false", name)
+		}
+	}
+	if allowed, _ := guard.AuthorizeExecution("third_party_mcp_tool", false, "{}"); allowed {
+		t.Fatal("unclassified tool allowed in PLAN mode; plan mode must fail closed")
+	}
+	if allowed, reason := guard.AuthorizeExecution("read_local_file", false, "file"); !allowed || reason != "" {
+		t.Fatalf("classified read-only tool blocked: allowed=%t reason=%q", allowed, reason)
+	}
+	if allowed, _ := guard.AuthorizeExecution("ask_user", false, "q"); !allowed {
+		t.Fatal("ask_user blocked in PLAN mode")
+	}
+}
+
+func TestValidateCommandCatchesPathedExecutablesAndTightRedirects(t *testing.T) {
+	guard := NewSecurityGuard()
+	for _, command := range []string{"/bin/rm -rf /tmp/x", "/usr/bin/mv a b", "echo x>/etc/y", "echo x > /etc/y", "echo x>>/etc/z"} {
+		if safe, _ := guard.ValidateCommand(command); safe {
+			t.Errorf("ValidateCommand(%q)=safe, want blocked", command)
+		}
+	}
+	for _, command := range []string{"ls -la", "go test ./pkg/agent", "echo x > ./out.txt"} {
+		if safe, reason := guard.ValidateCommand(command); !safe {
+			t.Errorf("ValidateCommand(%q) blocked: %s", command, reason)
+		}
+	}
+}
+
+func TestTruncateStringIsRuneSafeAndHandlesTinyLimits(t *testing.T) {
+	if got := TruncateString("héllo wörld", 6); got != "hél..." {
+		t.Fatalf("rune truncation=%q, want hél...", got)
+	}
+	if got := TruncateString("日本語テキスト", 2); got != "日本" {
+		t.Fatalf("tiny limit truncation=%q, want 日本 without panic", got)
+	}
+	if got := TruncateString("abc", 0); got != "" {
+		t.Fatalf("zero limit truncation=%q, want empty", got)
+	}
+	if got := TruncateString("日本語", 3); got != "日本語" {
+		t.Fatalf("exact fit truncation=%q, want unchanged", got)
+	}
+}
+
+func TestCycleModeFollowsOperatingModesSlice(t *testing.T) {
+	guard := NewSecurityGuard()
+	for step, want := range []OperatingMode{ModeAcceptEdits, ModePlan, ModeManual, ModeAuto} {
+		if got := guard.CycleMode(); got != want {
+			t.Fatalf("cycle step %d = %v, want %v", step, got, want)
+		}
+	}
+}
+
+func TestSecurityGuardConcurrentAuthorizationIsRaceClean(t *testing.T) {
+	guard := newSecurityGuardForTest(ModeManual)
+	guard.SetApprovalCallback(func(ApprovalRequest) ApprovalDecision { return ApprovalAllowSession })
+	var workers sync.WaitGroup
+	workers.Add(8)
+	for worker := 0; worker < 8; worker++ {
+		go func(worker int) {
+			defer workers.Done()
+			for round := 0; round < 25; round++ {
+				detail := fmt.Sprintf("op-%d-%d", worker, round)
+				if allowed, reason := guard.AuthorizeExecutionContext(context.Background(), fmt.Sprintf("tool-%d", worker%3), true, detail); !allowed {
+					t.Errorf("concurrent authorization denied: %s", reason)
+					return
+				}
+			}
+			guard.SetNonInteractive(worker%2 == 0)
+			_ = guard.IsNonInteractive()
+			_ = guard.GetMode()
+		}(worker)
+	}
+	workers.Wait()
 }
