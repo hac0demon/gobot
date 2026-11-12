@@ -33,3 +33,19 @@ func writeExecutable(t *testing.T, path, contents string) {
 		t.Fatal(err)
 	}
 }
+
+func TestCommandArgumentRuneSafeWithMismatchedView(t *testing.T) {
+	// The view reports a longer command token than the raw input actually has;
+	// the byte-offset version would land mid-rune and drop the argument. The
+	// rune-aware version measures the command token in the raw input instead.
+	input := "/abç rest"
+	view := "/abçXYZ rest"
+	if got := commandArgument(input, view); got != "rest" {
+		t.Fatalf("commandArgument() = %q, want %q", got, "rest")
+	}
+	// A wide (emoji) command name must not split the separator rune.
+	wide := "/🚀edit draft"
+	if got := commandArgument(wide, wide); got != "draft" {
+		t.Fatalf("commandArgument() wide = %q, want %q", got, "draft")
+	}
+}

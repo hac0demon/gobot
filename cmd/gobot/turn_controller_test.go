@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"gobot/pkg/agent"
 	"gobot/pkg/tools"
@@ -101,5 +104,42 @@ func TestTurnControllerDefersFusionModeTransitionUntilNextTurn(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "next turn") {
 		t.Fatalf("mode transition output did not explain deferred activation: %q", output.String())
+	}
+}
+
+func TestTurnControllerSetDraftCapsToOneMegabyte(t *testing.T) {
+	controller := newTurnController(nil, nil)
+	// A buffer larger than the queue limit, ending in a multi-byte rune that
+	// straddles the cap, must be truncated on a rune boundary.
+	draft := strings.Repeat("a", maxQueuedTurnBytes-1) + "é€"
+	controller.SetDraft(draft)
+	got := controller.TakeDraft()
+	if len(got) > maxQueuedTurnBytes {
+		t.Fatalf("draft length=%d, want <= %d", len(got), maxQueuedTurnBytes)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("draft truncated mid-rune: invalid UTF-8 tail %q", got[len(got)-8:])
+	}
+}
+
+func TestTurnControllerQueuedSlashCommandCannotWriteCanonicalHistory(t *testing.T) {
+	messages := []types.Message{{Role: "system", Content: "instructions"}, {Role: "user", Content: "goal"}}
+	sessionDir := t.TempDir()
+	controller := newTurnController(&inspectCommands{sessionID: "s1"}, nil)
+	if err := controller.QueueInput("/status"); err != nil {
+		t.Fatal(err)
+	}
+	loopCtx := &agent.LoopContext{Messages: &messages, SessionDir: sessionDir}
+	if err := controller.AtSafePoint(context.Background(), loopCtx); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("queued slash command mutated canonical history: %#v", messages)
+	}
+	if _, err := os.Stat(filepath.Join(sessionDir, "history.json")); !os.IsNotExist(err) {
+		t.Fatalf("queued slash command persisted canonical history from the safe point: err=%v", err)
+	}
+	if controller.QueueLength() != 0 {
+		t.Fatalf("slash command was not drained from the queue: %d", controller.QueueLength())
 	}
 }

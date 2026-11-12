@@ -60,17 +60,28 @@ func parseCommandArgs(command string) ([]string, error) {
 }
 
 func commandArgument(input string, commandView string) string {
-	leading := len(input) - len(strings.TrimLeftFunc(input, unicode.IsSpace))
 	parts := strings.Fields(commandView)
 	if len(parts) == 0 {
 		return ""
 	}
-	index := leading + len(parts[0])
+	leading := len(input) - len(strings.TrimLeftFunc(input, unicode.IsSpace))
+	// Measure the command token directly in `input` at rune boundaries. Using a
+	// byte length taken from a (possibly mismatched) commandView could land in
+	// the middle of a multi-byte rune and split it, so we never trust the view's
+	// offsets for the raw input bytes.
+	index := leading
+	for index < len(input) {
+		r, size := utf8.DecodeRuneInString(input[index:])
+		if r == utf8.RuneError || unicode.IsSpace(r) {
+			break
+		}
+		index += size
+	}
 	if index >= len(input) {
 		return ""
 	}
 	separator, size := utf8.DecodeRuneInString(input[index:])
-	if !unicode.IsSpace(separator) {
+	if separator == utf8.RuneError || !unicode.IsSpace(separator) {
 		return ""
 	}
 	return input[index+size:]

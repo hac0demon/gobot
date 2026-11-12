@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"gobot/pkg/types"
 )
@@ -30,7 +31,9 @@ func lastFencedCodeBlock(text string) (string, error) {
 		}
 		start := i + 1
 		for j := start; j < len(lines); j++ {
-			if _, _, closing := parseFenceLine(lines[j], true, fenceLen); closing && strings.TrimLeft(lines[j], " \t\r\n")[:1] == string(fenceChar) {
+			trimmed := strings.TrimLeft(lines[j], " \t\r\n")
+			first, _ := utf8.DecodeRuneInString(trimmed)
+			if _, _, closing := parseFenceLine(lines[j], true, fenceLen); closing && first == fenceChar {
 				latest = strings.Join(lines[start:j], "")
 				found = true
 				i = j
@@ -53,7 +56,7 @@ func parseFenceLine(line string, closing bool, minimum int) (rune, int, bool) {
 	if spaces > 3 || spaces >= len(line) {
 		return 0, 0, false
 	}
-	fenceChar := rune(line[spaces])
+	fenceChar, _ := utf8.DecodeRuneInString(line[spaces:])
 	if fenceChar != '`' && fenceChar != '~' {
 		return 0, 0, false
 	}

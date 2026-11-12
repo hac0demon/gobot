@@ -15,6 +15,11 @@ import (
 
 var artifactIDPattern = regexp.MustCompile(`\n\n\[Output truncated: [0-9]+ bytes total\. Full output saved as artifact "([A-Za-z0-9_-]+)"\.\]$`)
 
+// maxLastToolResultBytes bounds the in-memory read used by lastToolResult so a
+// large artifact cannot be loaded fully into memory. The streaming display path
+// (showLastToolResult) is bounded by the pager/terminal instead.
+const maxLastToolResultBytes = 16 << 20
+
 func openLastToolResult(messages []types.Message, sessionDir string) (io.ReadCloser, error) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		msg := messages[i]
@@ -46,8 +51,16 @@ func lastToolResult(messages []types.Message, sessionDir string) (string, error)
 		return "", err
 	}
 	defer reader.Close()
-	data, err := io.ReadAll(reader)
-	return string(data), err
+	data, err := io.ReadAll(io.LimitReader(reader, maxLastToolResultBytes))
+	if err != nil {
+		return "", err
+	}
+	// Detect whether content remains beyond the cap without loading it.
+	extra := make([]byte, 1)
+	if n, _ := reader.Read(extra); n > 0 {
+		return string(data) + fmt.Sprintf("\n\n[Truncated: showing the first %d bytes of the tool result.]", maxLastToolResultBytes), nil
+	}
+	return string(data), nil
 }
 
 func showLastToolResult(messages []types.Message, sessionDir string, stdout io.Writer, pager string, tty bool) error {

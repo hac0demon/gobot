@@ -42,3 +42,19 @@ func TestCopyToClipboardWithFakeCommand(t *testing.T) {
 		t.Fatalf("clipboard = %q, err %v", got, err)
 	}
 }
+
+func TestLastFencedCodeBlockPreservesMultiByteContent(t *testing.T) {
+	text := "note\n```go\n日本語 🚀 code\n```\n"
+	code, err := lastFencedCodeBlock(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != "日本語 🚀 code\n" {
+		t.Fatalf("multi-byte fence content mangled: %q", code)
+	}
+	// A line whose first character is multi-byte must not be mistaken for a
+	// fence (byte-to-rune conversion would previously produce a bogus rune).
+	if _, _, ok := parseFenceLine("é````", false, 0); ok {
+		t.Fatal("multi-byte leading char treated as a fence")
+	}
+}

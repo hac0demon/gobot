@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gobot/pkg/agent"
 	"gobot/pkg/types"
@@ -62,6 +63,15 @@ func (c *turnController) QueueLength() int {
 }
 
 func (c *turnController) SetDraft(draft string) {
+	// Bound the draft to the queue's 1 MiB limit so an unbounded editor buffer
+	// cannot grow without limit. Truncate on a rune boundary, never mid-rune.
+	if len(draft) > maxQueuedTurnBytes {
+		cutoff := maxQueuedTurnBytes
+		for cutoff > 0 && !utf8.RuneStart(draft[cutoff]) {
+			cutoff--
+		}
+		draft = draft[:cutoff]
+	}
 	c.mu.Lock()
 	c.draft = draft
 	c.mu.Unlock()
@@ -107,6 +117,10 @@ func (c *turnController) AtSafePoint(ctx context.Context, lctx *agent.LoopContex
 		}
 		if strings.HasPrefix(strings.TrimSpace(input), "/") {
 			if c.inspect != nil {
+				// Command handlers receive only the input text and the output
+				// writer, never the loop context, so a queued slash command can
+				// never append to or persist canonical history from the safe
+				// point; the active loop stays the sole history writer.
 				fusionTransition := queuedFusionTransition(input, c.inspect.fusion)
 				handled, err := c.inspect.handleInput(input, c.output)
 				if err != nil {

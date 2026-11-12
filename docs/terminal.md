@@ -18,7 +18,7 @@ Unicode text, cursor movement, bracketed paste, and multiline drafts.
 | Ctrl+R | Search submitted prompts in reverse order. Press Ctrl+R again to find an older match. Enter accepts the match into the editor; it does not submit it. Escape restores the draft that was present when search began. |
 | Ctrl+G | In an interactive terminal, edit the current draft in $VISUAL, falling back to $EDITOR. The edited text returns to the prompt and still needs Enter to submit. |
 | Shift+Tab | Cycle the security mode. |
-| Ctrl+D | Exit the interactive prompt. |
+| Ctrl+D | On an empty draft, exit the interactive prompt; on a non-empty draft it forward-deletes the character under the cursor (no-op at end of line) without exiting, so the draft is never lost. |
 | Ctrl+C during a turn | Cancel the active turn; session history is preserved. |
 | Ctrl+C at an idle prompt | First press displays an exit hint; press again within two seconds to exit. |
 
@@ -43,6 +43,7 @@ not submit it.
 | /unpin @path[:Lstart-Lend] | Remove a pinned context file or range. |
 | /pins | List persistent context pins. |
 | /tools [full\|compact\|enable NAME\|list] | Select the tool schema profile or inspect registered tools. New sessions begin in full mode. |
+| /thinking [level\|list] | Show or set the model thinking level offered by the connected provider. |
 | /fork [label] | Create and switch to a child session with copied history and supported durable session state. The old session's shell jobs stop; the child starts with fresh runtime metrics and jobs. |
 | /worktree <path> [branch] | Create a linked worktree at a detached HEAD or existing local branch. `/worktree <path> --new <branch>` creates a new branch. Quote paths containing spaces. The command prints a `cd` instruction and leaves the current session workspace unchanged. |
 
@@ -62,6 +63,19 @@ The `ask_user` tool presents its explicit question and options in the terminal.
 The answer is recorded as a user message and the same durable task resumes.
 Headless `gobot exec` cannot answer questions, so it exits nonzero with the
 `needs_input` status and structured question in its output.
+
+## Model tiers and thinking levels
+
+`~/.gobot/models.json` configures routing, default and escalation models. At
+startup Gobot asks the connected provider which models it can actually serve,
+and any configured tier the provider does not offer is disabled. A provider that
+serves a single model uses that model for every tier, so no request is ever made
+for a model it does not have.
+
+When a tier is unavailable, Gobot deepens the thinking of the current model
+instead of switching models. `/thinking list` shows the levels the provider
+reports; `GOBOT_REASONING_EFFORT=low` pins the starting level. If the provider
+reports no named levels, thinking-capable models are switched from off to on.
 
 ## Skills
 

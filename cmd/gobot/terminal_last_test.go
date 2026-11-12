@@ -78,3 +78,27 @@ func TestShowLastToolResultUsesConfiguredPager(t *testing.T) {
 		t.Fatalf("missing pager fallback length %d, want %d", missingPagerFallback.Len(), len(full))
 	}
 }
+
+func TestLastToolResultBoundsLargeArtifact(t *testing.T) {
+	sessionDir := t.TempDir()
+	storeDir := filepath.Join(sessionDir, "artifacts")
+	if err := os.Mkdir(storeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "huge-artifact"
+	full := bytes.Repeat([]byte("x"), maxLastToolResultBytes+4096)
+	if err := os.WriteFile(filepath.Join(storeDir, id+".txt"), full, 0600); err != nil {
+		t.Fatal(err)
+	}
+	preview := "preview\n\n[Output truncated: 16781312 bytes total. Full output saved as artifact \"" + id + "\".]"
+	got, err := lastToolResult([]types.Message{{Role: "tool", Content: preview}}, sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) > maxLastToolResultBytes+256 {
+		t.Fatalf("lastToolResult loaded %d bytes, want bounded near the cap", len(got))
+	}
+	if !strings.Contains(got, "Truncated") {
+		t.Fatalf("oversized artifact read was not marked truncated: %q", got[len(got)-80:])
+	}
+}

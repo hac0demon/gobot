@@ -501,3 +501,43 @@ func consumeEditorDecoder(t *testing.T, d *streamDecoder, e *lineEditor) {
 		}
 	}
 }
+
+func TestLineEditorCtrlCExitWindowIsPerEditor(t *testing.T) {
+	first := newLineEditor("draft a")
+	second := newLineEditor("draft b")
+
+	if done, exit := first.handle(editKey{kind: "ctrl_c"}); done || exit {
+		t.Fatalf("first ctrl+c in first editor should arm, not exit: done=%v exit=%v", done, exit)
+	}
+	if _, exit := first.handle(editKey{kind: "ctrl_c"}); !exit {
+		t.Fatal("second ctrl+c within 2s should exit first editor")
+	}
+
+	if done, exit := second.handle(editKey{kind: "ctrl_c"}); done || exit {
+		t.Fatalf("fresh editor must not inherit the armed window: done=%v exit=%v", done, exit)
+	}
+}
+
+func TestLineEditorCtrlDPreservesNonEmptyDraft(t *testing.T) {
+	e := newLineEditor("abcd")
+	e.cursor = 2
+	if done, exit := e.handle(editKey{kind: "ctrl_d"}); done || exit {
+		t.Fatalf("ctrl+d on non-empty line must not exit: done=%v exit=%v", done, exit)
+	}
+	if got := e.value(); got != "abd" {
+		t.Fatalf("ctrl+d forward delete=%q want %q", got, "abd")
+	}
+
+	e = newLineEditor("keep me")
+	if done, exit := e.handle(editKey{kind: "ctrl_d"}); done || exit {
+		t.Fatalf("ctrl+d at end of non-empty line must not exit: done=%v exit=%v", done, exit)
+	}
+	if got := e.value(); got != "keep me" {
+		t.Fatalf("ctrl+d at end damaged draft: %q", got)
+	}
+
+	e = newLineEditor("")
+	if _, exit := e.handle(editKey{kind: "ctrl_d"}); !exit {
+		t.Fatal("ctrl+d on empty line should signal exit")
+	}
+}

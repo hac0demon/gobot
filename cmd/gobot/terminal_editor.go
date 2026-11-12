@@ -252,6 +252,7 @@ type lineEditor struct {
 	draft       string
 	inPaste     bool
 	pasteCR     bool
+	lastCtrlC   time.Time
 }
 
 func newLineEditor(initial string) *lineEditor {
@@ -391,12 +392,17 @@ func (e *lineEditor) handle(k editKey) (submit, exit bool) {
 		e.beginSearch()
 	case "ctrl_g":
 	case "ctrl_c":
-		if time.Since(lastCtrlCTime) < 2*time.Second {
+		if time.Since(e.lastCtrlC) < 2*time.Second {
 			return false, true
 		}
-		lastCtrlCTime = time.Now()
+		e.lastCtrlC = time.Now()
 	case "ctrl_d":
-		return false, true
+		if len(e.runes) == 0 {
+			return false, true
+		}
+		if e.cursor < len(e.runes) {
+			e.remove(e.cursor, e.cursor+1)
+		}
 	}
 	return false, false
 }
@@ -641,7 +647,7 @@ func readInputOptionsContext(reader *bufio.Reader, security *agent.SecurityGuard
 			if k.kind == "unknown" || k.kind == "control" {
 				continue
 			}
-			if done == nil && k.kind == "ctrl_c" && !e.search && time.Since(lastCtrlCTime) >= 2*time.Second {
+			if done == nil && k.kind == "ctrl_c" && !e.search && time.Since(e.lastCtrlC) >= 2*time.Second {
 				fmt.Print("\r\n[Press Ctrl+C again within 2s to exit]\r\n")
 			}
 			if done != nil && k.kind == "ctrl_c" && !e.search {
@@ -679,7 +685,7 @@ func readInputOptionsContext(reader *bufio.Reader, security *agent.SecurityGuard
 			done, exit := e.handle(k)
 			if exit {
 				fmt.Print("\r\n")
-				return "", io.EOF, nil
+				return e.value(), io.EOF, nil
 			}
 			if done {
 				fmt.Print("\r\n")

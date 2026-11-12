@@ -24,8 +24,6 @@ var directCLIPattern = regexp.MustCompile(
 		`prettier\b|black\b|eslint\b|golangci-lint\b).*`,
 )
 
-var lastCtrlCTime time.Time
-
 func enableBracketedPaste() {
 	fmt.Print("\x1b[?2004h")
 	os.Stdout.Sync() // Ensure escape sequence is sent to iTerm2 immediately
@@ -87,7 +85,7 @@ func tryDirectExecutionWithSandbox(input string, security *agent.SecurityGuard, 
 	err = cmd.Run()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			fmt.Printf("\n\033[31m❌ Command timed out after 3 minutes\033[0m\n")
+			fmt.Printf("\n\033[31m❌ Command timed out after 7 minutes\033[0m\n")
 		} else {
 			fmt.Printf("\n\033[31m❌ Command exited with status error: %v\033[0m\n", err)
 		}
@@ -97,11 +95,11 @@ func tryDirectExecutionWithSandbox(input string, security *agent.SecurityGuard, 
 }
 
 func estimateContextTokens(messages []types.Message) (int, float64) {
-	totalChars := 0
-	for _, m := range messages {
-		totalChars += len(m.Role) + len(m.Content)
-	}
-	approxTokens := int(float64(totalChars) / 3.8)
+	// Use the canonical estimator so the spinner matches the loop's context math
+	// and includes reasoning and tool-call/argument bytes instead of counting
+	// only role+content. The request's tool schemas are not passed here, so this
+	// remains a display estimate of message history only.
+	approxTokens := types.EstimateMessageTokens(messages, nil)
 	return approxTokens, float64(approxTokens)
 }
 
