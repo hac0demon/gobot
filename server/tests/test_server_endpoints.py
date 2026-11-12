@@ -47,6 +47,22 @@ class ServerEndpointTests(unittest.TestCase):
         from server import dflash_server
         cls.server = dflash_server
 
+    def test_extract_slot_id_reads_standard_user_field(self):
+        extract = self.server.extract_slot_id
+        # Standard OpenAI "user" carrying a slot- namespace becomes the cache slot.
+        req = SimpleNamespace(user="slot-reducer", session_id=None)
+        self.assertEqual(extract(req, None), "reducer")
+        # An ordinary user string with no slot- prefix is not a cache namespace.
+        plain = SimpleNamespace(user="alice@example.com", session_id=None)
+        self.assertIsNone(extract(plain, None))
+        # Explicit slot_id still wins over the user field.
+        explicit = SimpleNamespace(slot_id="compactor", user="slot-reducer", session_id=None)
+        self.assertEqual(extract(explicit, None), "compactor")
+        # Legacy X-Gobot-Slot header still works as a fallback.
+        headers = {"X-Gobot-Slot": "safety"}
+        req2 = SimpleNamespace(user=None, session_id=None)
+        self.assertEqual(extract(req2, SimpleNamespace(headers=headers)), "safety")
+
     def test_openai_valid_request_reaches_generation_and_returns_correlation_id(self):
         request = SimpleNamespace(
             model="broadcom/mellum-2.1",

@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"gobot/pkg/config"
@@ -254,8 +256,19 @@ func TestResolveAuxRouteSeparateMicroEndpointSetsSlot(t *testing.T) {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	client.authorizeRequest(req)
-	if got := req.Header.Get("X-Gobot-Slot"); got != "reducer" {
-		t.Errorf("X-Gobot-Slot = %q, want reducer", got)
+	if got := req.Header.Get("X-Gobot-Slot"); got != "" {
+		t.Errorf("X-Gobot-Slot = %q, want empty (the slot now travels on the standard user field)", got)
+	}
+	if got := auxUserForSlot(client.Slot); got != "slot-reducer" {
+		t.Errorf("auxUserForSlot = %q, want slot-reducer", got)
+	}
+	out := PreparePayloadForGemmaTemplate(types.ChatRequest{Model: "m", User: auxUserForSlot(client.Slot)})
+	body, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal outbound: %v", err)
+	}
+	if !strings.Contains(string(body), `"user":"slot-reducer"`) {
+		t.Errorf("outbound body missing user field: %s", body)
 	}
 }
 

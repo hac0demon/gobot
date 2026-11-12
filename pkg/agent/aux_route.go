@@ -20,8 +20,9 @@ type AuxRoute struct {
 	ModelID       string
 	ContextLength int
 	SeparateRoute bool
-	// Slot is the server-side persistent KV slot id (== the role name) sent as
-	// the X-Gobot-Slot header. Empty for main-model traffic.
+	// Slot is the server-side persistent KV slot id (== the role name), carried
+	// on the standard OpenAI "user" field as "slot-<slot>". Empty for main-model
+	// traffic.
 	Slot string
 }
 
@@ -83,13 +84,14 @@ func ResolveAuxRoute(
 	block := auxBlock(cfg, role)
 	if block == nil {
 		// Nothing configured: use the main model and do NOT tag it with a slot,
-		// so main-model traffic never carries an X-Gobot-Slot header.
+		// so main-model traffic never carries a cache-namespace "user" value.
 		return AuxRoute{Client: mainClient, ModelID: mainModelID}, nil
 	}
 
 	if !block.IsConfigured() {
 		// Model-only shape: same host, different model. Tag a private copy of the
-		// client so the slot header reaches only auxiliary calls, never main traffic.
+		// client so the slot "user" value reaches only auxiliary calls, never main
+		// traffic.
 		route := AuxRoute{Client: mainClient, ModelID: mainModelID, Slot: slot}
 		if block.Model != "" {
 			route.ModelID = block.Model
@@ -125,7 +127,7 @@ func ResolveAuxRoute(
 }
 
 // withAuxSlot returns a slot-tagged copy of an OpenAI-compatible client so the
-// X-Gobot-Slot header reaches only auxiliary calls. A non-DefaultLLMClient is
+// slot "user" value reaches only auxiliary calls. A non-DefaultLLMClient is
 // returned unchanged because its request construction is opaque to us.
 func withAuxSlot(client types.LLMClient, slot string) types.LLMClient {
 	if slot == "" {

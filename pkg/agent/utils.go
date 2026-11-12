@@ -100,6 +100,7 @@ type OutboundChatRequest struct {
 	Messages           []OutboundMessage `json:"messages"`
 	SessionID          string            `json:"session_id,omitempty"`
 	UserID             string            `json:"user_id,omitempty"`
+	User               string            `json:"user,omitempty"`
 	RequestID          string            `json:"request_id,omitempty"`
 	MaxTokens          int               `json:"max_tokens,omitempty"`
 	Temperature        float64           `json:"temperature"`
@@ -162,8 +163,9 @@ type DefaultLLMClient struct {
 	HTTPClient *http.Client
 	BaseURL    string
 	APIKey     string
-	// Slot, when set, is sent as the X-Gobot-Slot header so the server keeps a
-	// role-specific persistent KV cache. Only auxiliary clients set it.
+	// Slot, when set, is carried on the standard OpenAI "user" field as
+	// "slot-<slot>" so the server keeps a role-specific persistent KV cache
+	// namespace without a custom header. Only auxiliary clients set it.
 	Slot string
 }
 
@@ -236,9 +238,16 @@ func (c *DefaultLLMClient) authorizeRequest(req *http.Request) {
 	if c != nil && c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
-	if c != nil && c.Slot != "" {
-		req.Header.Set("X-Gobot-Slot", c.Slot)
+}
+
+// auxUserForSlot maps an auxiliary slot name to the value carried on the
+// standard OpenAI "user" field. It returns "" for an unset slot so main-model
+// traffic never carries a cache namespace.
+func auxUserForSlot(slot string) string {
+	if slot == "" {
+		return ""
 	}
+	return "slot-" + slot
 }
 
 func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
@@ -281,6 +290,7 @@ func PreparePayloadForGemmaTemplate(req types.ChatRequest) OutboundChatRequest {
 		Messages:           outboundMsgs,
 		SessionID:          req.SessionID,
 		UserID:             req.UserID,
+		User:               req.User,
 		RequestID:          req.RequestID,
 		MaxTokens:          req.MaxTokens,
 		Temperature:        req.Temperature,
@@ -362,6 +372,11 @@ func (c *DefaultLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (
 	}
 	req = ApplyModelProfileDefaults(req)
 	outboundReq := PreparePayloadForGemmaTemplate(req)
+	// Carry the auxiliary cache namespace on the standard OpenAI "user" field
+	// instead of a custom header. An explicit request User always wins.
+	if outboundReq.User == "" && c != nil {
+		outboundReq.User = auxUserForSlot(c.Slot)
+	}
 
 	jsonData, err := json.Marshal(outboundReq)
 	if err != nil {

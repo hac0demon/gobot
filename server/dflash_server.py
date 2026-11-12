@@ -2252,19 +2252,29 @@ def extract_slot_id(request_obj: Any, client_request: Optional[Request] = None) 
     if slot_id:
         return str(slot_id).strip()
 
-    # 2. Metadata attribute (Anthropic)
+    # 2. Standard OpenAI "user" field carrying a "slot-<id>" cache namespace.
+    # Only a slot-prefixed value is treated as a namespace so an ordinary
+    # end-user "user" string never becomes a cache key.
+    user = getattr(request_obj, "user", None)
+    if isinstance(user, str) and user.startswith("slot-"):
+        slot = user[len("slot-"):].strip()
+        if slot:
+            return slot
+
+    # 3. Metadata attribute (Anthropic)
     metadata = getattr(request_obj, "metadata", None)
     if isinstance(metadata, dict):
         if metadata.get("slot_id"): return str(metadata["slot_id"]).strip()
         if metadata.get("slot"): return str(metadata["slot"]).strip()
 
-    # 3. Options attribute (Ollama)
+    # 4. Options attribute (Ollama)
     options = getattr(request_obj, "options", None)
     if isinstance(options, dict):
         if options.get("slot_id"): return str(options["slot_id"]).strip()
         if options.get("slot"): return str(options["slot"]).strip()
 
-    # 4. HTTP Request Header: X-Gobot-Slot
+    # 5. Legacy HTTP Request Header: X-Gobot-Slot (kept for backward compat;
+    # Gobot now sends the namespace on the standard "user" field instead).
     if client_request is not None and hasattr(client_request, "headers"):
         hdr = client_request.headers.get("X-Gobot-Slot") or client_request.headers.get("x-gobot-slot")
         if hdr:

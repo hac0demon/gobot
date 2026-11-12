@@ -39,11 +39,16 @@ type ToolCallFunction struct {
 
 // ChatRequest represents the payload sent to LM Studio / OpenAI-compatible endpoint
 type ChatRequest struct {
-	Model       string      `json:"model"`
-	Messages    []Message   `json:"messages"`
-	SessionID   string      `json:"session_id,omitempty"`
-	UserID      string      `json:"user_id,omitempty"`
-	RequestID   string      `json:"request_id,omitempty"`
+	Model     string    `json:"model"`
+	Messages  []Message `json:"messages"`
+	SessionID string    `json:"session_id,omitempty"`
+	UserID    string    `json:"user_id,omitempty"`
+	RequestID string    `json:"request_id,omitempty"`
+	// User is the standard OpenAI top-level "user" string field. For auxiliary
+	// micro-model traffic it carries a cache-namespace value such as
+	// "slot-reducer"; main-model traffic leaves it empty. It replaces the older
+	// custom X-Gobot-Slot header while staying 100% OpenAI-spec compliant.
+	User        string      `json:"user,omitempty"`
 	Tools       interface{} `json:"tools,omitempty"`
 	Temperature float64     `json:"temperature"`
 	// TemperatureSet distinguishes an intentional zero from an unset value
