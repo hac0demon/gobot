@@ -20,6 +20,8 @@ coverage.txt
 **/.gobot/sessions/
 **/.gobot/input_history.json
 **/.gobot/hook_runs.jsonl
+# Go tests run inside cmd/gobot and materialize embedded default prompts there.
+/cmd/gobot/.gobot/
 
 # Local per-dev tooling / indexes (not shared team config).
 /.codegraph/
