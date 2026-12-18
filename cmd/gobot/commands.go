@@ -203,6 +203,14 @@ func handleClaudePlanCommand(
 
 	fullPrompt := fmt.Sprintf("%s\n\n%s[USER FEATURE REQUEST]:\n%s", systemContext, claudePlanDirective, featurePrompt)
 	acpBinary := "claude-agent-acp"
+	if modelsCfg != nil {
+		resolved, resolveErr := modelsCfg.ResolveAgentAdapter()
+		if resolveErr != nil {
+			fmt.Printf("\033[31m❌ ACP adapter unavailable: %v\033[0m\n", resolveErr)
+			return
+		}
+		acpBinary = resolved
+	}
 	sandbox := config.AgentSandboxConfig{}
 	if modelsCfg != nil {
 		sandbox = modelsCfg.AgentSandbox

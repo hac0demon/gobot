@@ -166,7 +166,15 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 		goal, history := BuildCleanHandoffContext(lctx, prompt)
 		acpPrompt := fmt.Sprintf("TASK SPECIFICATION:\n%s\n\nRECENT CONTEXT & ATTEMPTS:\n%s\n\nINSTRUCTION: Please take over and complete this task in the current project codebase.", goal, history)
 
-		command := acp.SandboxCommand(sandbox, "claude-agent-acp")
+		adapter := "claude-agent-acp"
+		if lctx != nil && lctx.ModelsConfig != nil {
+			resolved, resolveErr := lctx.ModelsConfig.ResolveAgentAdapter()
+			if resolveErr != nil {
+				return false, resolveErr
+			}
+			adapter = resolved
+		}
+		command := acp.SandboxCommand(sandbox, adapter)
 		err := acp.DelegateTaskWithCommand(ctx, command, acpPrompt, nil, acp.ClientOptions{})
 		// Return FALSE because we handed off to Claude, local GoBot loop should stop
 		return false, err

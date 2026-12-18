@@ -114,10 +114,16 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 					return fmt.Errorf("persist history before ACP delegation: %w", err)
 				}
 				sandbox := config.AgentSandboxConfig{}
+				adapter := "claude-agent-acp"
 				if lctx.ModelsConfig != nil {
 					sandbox = lctx.ModelsConfig.AgentSandbox
+					resolved, resolveErr := lctx.ModelsConfig.ResolveAgentAdapter()
+					if resolveErr != nil {
+						return fmt.Errorf("ACP delegation adapter unavailable: %w", resolveErr)
+					}
+					adapter = resolved
 				}
-				command := acp.SandboxCommand(sandbox, "claude-agent-acp")
+				command := acp.SandboxCommand(sandbox, adapter)
 				return acp.DelegateTaskWithCommand(ctx, command, fmt.Sprintf("%s\n\nRemaining plan steps: %v", plan.Task, plan.Steps[i:]), nil, acp.ClientOptions{})
 			}
 
