@@ -23,6 +23,14 @@ var (
 	GemmaModelProfile  = ModelProfile{Name: "gemma", ToolProtocol: "gemma", SupportsThinking: true, ThinkingDefault: false}
 	MellumModelProfile = ModelProfile{Name: "mellum", ToolProtocol: "hermes", PreserveReasoning: true}
 	OSSModelProfile    = ModelProfile{Name: "oss", ToolProtocol: "oss", PreserveReasoning: true}
+	// DeepSeek reasoning models expose thinking through the server's native
+	// template controls. Tool calls stay structured OpenAI-style JSON on the
+	// OpenAI-compatible route and become tool_use blocks on the Anthropic route.
+	DeepSeekModelProfile = ModelProfile{
+		Name: "deepseek", ToolProtocol: "openai", SupportsThinking: true, ThinkingDefault: true,
+		PreserveReasoning: true, PreserveThinkingDefault: true,
+		DefaultTemperature: 1, DefaultTopP: 0.95,
+	}
 	Qwen36ModelProfile = ModelProfile{
 		Name: "qwen3.6", ToolProtocol: "qwen", SupportsThinking: true, ThinkingDefault: true,
 		PreserveReasoning: true, PreserveThinkingDefault: false,
@@ -62,6 +70,8 @@ func ProfileForModel(modelID string) ModelProfile {
 		return GemmaModelProfile
 	case strings.Contains(id, "oss"):
 		return OSSModelProfile
+	case strings.Contains(id, "deepseek"):
+		return DeepSeekModelProfile
 	default:
 		return OpenAIModelProfile
 	}

@@ -10,6 +10,7 @@ func TestProfileForModel(t *testing.T) {
 		{"broadcom/gemma-4-26b", "gemma", "gemma", true, false},
 		{"mellum-4b", "mellum", "hermes", false, true},
 		{"vendor/model", "openai", "openai", false, true},
+		{"deepseek-v4.1-flash", "deepseek", "openai", true, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
@@ -18,6 +19,16 @@ func TestProfileForModel(t *testing.T) {
 				t.Fatalf("unexpected profile: %+v", p)
 			}
 		})
+	}
+}
+
+func TestDeepSeekProfileKeepsReasoningAndTemplateDefaults(t *testing.T) {
+	profile := ProfileForModel("deepseek-v4.1-flash")
+	if !profile.SupportsThinking || !profile.ThinkingDefault || !profile.PreserveThinkingDefault || !profile.PreserveReasoning {
+		t.Fatalf("DeepSeek thinking profile is incomplete: %+v", profile)
+	}
+	if profile.DefaultTemperature != 1 || profile.DefaultTopP != 0.95 {
+		t.Fatalf("DeepSeek sampling defaults: %+v", profile)
 	}
 }
 

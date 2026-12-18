@@ -66,7 +66,12 @@ func (a *AuxEndpointConfig) IsConfigured() bool {
 }
 
 type ModelsConfig struct {
-	RoutingModel      string             `json:"routing_model"`
+	RoutingModel string `json:"routing_model"`
+	// Dialect selects the wire protocol for the main model endpoint:
+	// "openai" (default) or "anthropic". See api_dialect.go.
+	Dialect string `json:"dialect,omitempty"`
+	// AgentSandbox wraps delegated external agents (ACP adapters) in ai-jail.
+	AgentSandbox      AgentSandboxConfig `json:"agent_sandbox,omitempty"`
 	DefaultLocalModel string             `json:"default_local_model"`
 	ComplexLocalModel string             `json:"complex_local_model"`
 	Reducer           *AuxEndpointConfig `json:"reducer,omitempty"`
@@ -85,6 +90,9 @@ type FusionEndpointConfig struct {
 	Model         string `json:"model,omitempty"`
 	APIKey        string `json:"-"`
 	ContextLength int    `json:"context_length,omitempty"`
+	// Dialect selects the wire protocol for this Fusion role independently:
+	// "openai" (default) or "anthropic".
+	Dialect string `json:"dialect,omitempty"`
 }
 
 // FusionProviderConfig keeps orchestrator and worker routing independent.
@@ -113,7 +121,8 @@ func LoadFusionProviderConfigFromEnv() (*FusionProviderConfig, error) {
 		model := strings.TrimSpace(os.Getenv(prefix + "MODEL"))
 		apiKey := os.Getenv(prefix + "API_KEY")
 		contextValue := strings.TrimSpace(os.Getenv(prefix + "CONTEXT_LENGTH"))
-		if endpoint == "" && model == "" && apiKey == "" && contextValue == "" {
+		dialectValue := strings.TrimSpace(os.Getenv(prefix + "DIALECT"))
+		if endpoint == "" && model == "" && apiKey == "" && contextValue == "" && dialectValue == "" {
 			continue
 		}
 		configured = true
@@ -134,6 +143,11 @@ func LoadFusionProviderConfigFromEnv() (*FusionProviderConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%sENDPOINT: %w", prefix, err)
 		}
+		dialect, err := NormalizeDialect(dialectValue)
+		if err != nil {
+			return nil, fmt.Errorf("%sDIALECT: %w", prefix, err)
+		}
+		item.target.Dialect = dialect
 		item.target.Endpoint = validatedEndpoint
 		item.target.Model = model
 		item.target.APIKey = strings.TrimSpace(apiKey)
@@ -179,6 +193,8 @@ func LoadModelsConfig() (*ModelsConfig, error) {
 			RoutingModel:      "broadcom/gemma-4-e2b",
 			DefaultLocalModel: "broadcom/gemma-4-26b-a4b",
 			ComplexLocalModel: "broadcom/gemma-4-31b",
+			Dialect:           DialectOpenAI,
+			AgentSandbox:      DefaultAgentSandboxConfig(),
 			ExternalTool: ExternalToolConfig{
 				Command: "claude",
 				Args:    []string{"-p"},
@@ -216,6 +232,12 @@ func LoadModelsConfig() (*ModelsConfig, error) {
 	}
 	if err := normalizeAuxEndpoint(cfg.Compactor, AuxCompactor); err != nil {
 		return nil, fmt.Errorf("models.json \"compactor\": %w", err)
+	}
+	if err := normalizeDialect(&cfg); err != nil {
+		return nil, err
+	}
+	if err := resolveAgentSandbox(&cfg.AgentSandbox); err != nil {
+		return nil, fmt.Errorf("models.json \"agent_sandbox\": %w", err)
 	}
 
 	return &cfg, nil
