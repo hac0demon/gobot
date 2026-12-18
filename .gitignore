@@ -16,6 +16,10 @@ coverage.txt
 /.gobot/sessions/
 /.gobot/input_history.json
 /.gobot/hook_runs.jsonl
+# Nested runs and Go tests create their own session dirs.
+**/.gobot/sessions/
+**/.gobot/input_history.json
+**/.gobot/hook_runs.jsonl
 
 # Local per-dev tooling / indexes (not shared team config).
 /.codegraph/
