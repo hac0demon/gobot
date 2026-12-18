@@ -71,7 +71,10 @@ type ModelsConfig struct {
 	// "openai" (default) or "anthropic". See api_dialect.go.
 	Dialect string `json:"dialect,omitempty"`
 	// AgentSandbox wraps delegated external agents (ACP adapters) in ai-jail.
-	AgentSandbox      AgentSandboxConfig `json:"agent_sandbox,omitempty"`
+	AgentSandbox AgentSandboxConfig `json:"agent_sandbox,omitempty"`
+	// AgentAdapter names the delegated ACP adapter; empty prefers claude-agent-acp,
+	// then codex-acp, then gemini-acp when installed. See agent_adapter.go.
+	AgentAdapter      string             `json:"agent_adapter,omitempty"`
 	DefaultLocalModel string             `json:"default_local_model"`
 	ComplexLocalModel string             `json:"complex_local_model"`
 	Reducer           *AuxEndpointConfig `json:"reducer,omitempty"`
@@ -238,6 +241,9 @@ func LoadModelsConfig() (*ModelsConfig, error) {
 	}
 	if err := resolveAgentSandbox(&cfg.AgentSandbox); err != nil {
 		return nil, fmt.Errorf("models.json \"agent_sandbox\": %w", err)
+	}
+	if adapter := strings.TrimSpace(os.Getenv(AgentAdapterEnv)); adapter != "" {
+		cfg.AgentAdapter = adapter
 	}
 
 	return &cfg, nil
