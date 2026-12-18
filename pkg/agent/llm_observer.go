@@ -19,7 +19,11 @@ type LLMCallObservation struct {
 	Usage       *types.Usage
 	Timings     *types.Timings
 	PromptCache *types.PromptCache
-	Err         error
+	// Prefix fields describe the stable request prefix a provider can cache.
+	PrefixFingerprint string
+	PrefixSystemBytes int
+	PrefixToolBytes   int
+	Err               error
 }
 
 type LLMCallObserver interface {
@@ -38,6 +42,10 @@ type CacheEconomics struct {
 	PromptTokens int64  `json:"prompt_tokens"`
 	CachedTokens int64  `json:"cached_tokens"`
 	CacheHit     bool   `json:"cache_hit"`
+	// PrefixFingerprint joins this request's cache reuse to the exact prefix it
+	// reused, so a later change can be attributed instead of guessed.
+	PrefixFingerprint string `json:"prefix_fingerprint,omitempty"`
+	PrefixBytes       int    `json:"prefix_bytes,omitempty"`
 }
 
 // ObservedLLMClient transparently delegates canonical requests to an LLMClient
@@ -65,15 +73,19 @@ func ObserveLoopLLM(lctx *LoopContext) {
 
 func (c *ObservedLLMClient) CallLLM(ctx context.Context, req types.ChatRequest) (*types.ChatResponse, error) {
 	started := time.Now()
+	prefix := FingerprintSessionPrefix(req.Model, req.Messages, req.Tools)
 	resp, err := c.Inner.CallLLM(ctx, req)
 	if c.Observer != nil {
 		observation := LLMCallObservation{
-			SessionID: req.SessionID,
-			UserID:    req.UserID,
-			RequestID: req.RequestID,
-			Model:     req.Model,
-			Duration:  time.Since(started),
-			Err:       err,
+			SessionID:         req.SessionID,
+			UserID:            req.UserID,
+			RequestID:         req.RequestID,
+			Model:             req.Model,
+			Duration:          time.Since(started),
+			PrefixFingerprint: prefix.Fingerprint,
+			PrefixSystemBytes: prefix.SystemBytes,
+			PrefixToolBytes:   prefix.ToolBytes,
+			Err:               err,
 		}
 		if resp != nil {
 			if resp.Usage != nil {
@@ -121,10 +133,16 @@ type SessionMetricsSnapshot struct {
 	// LatestCacheEconomics joins the most recent request's cache reuse to that
 	// request's prompt size and identity, so the compaction economic gate can
 	// weigh rewriting the prefix against the warm cache it would destroy.
-	LatestCacheEconomics *CacheEconomics  `json:"latest_cache_economics,omitempty"`
-	BouncerVerdictCount  int              `json:"bouncer_verdict_count"`
-	BouncerAutoClears    int              `json:"bouncer_auto_clears"`
-	BouncerVerdicts      []BouncerVerdict `json:"bouncer_verdicts,omitempty"`
+	LatestCacheEconomics *CacheEconomics `json:"latest_cache_economics,omitempty"`
+	// Prefix telemetry attributes a warm cache to the exact stable prefix and
+	// counts resets, so /cache can explain a cold turn instead of guessing.
+	LatestPrefixFingerprint string           `json:"latest_prefix_fingerprint,omitempty"`
+	LatestPrefixSystemBytes int              `json:"latest_prefix_system_bytes,omitempty"`
+	LatestPrefixToolBytes   int              `json:"latest_prefix_tool_bytes,omitempty"`
+	PrefixChangeCount       int              `json:"prefix_change_count"`
+	BouncerVerdictCount     int              `json:"bouncer_verdict_count"`
+	BouncerAutoClears       int              `json:"bouncer_auto_clears"`
+	BouncerVerdicts         []BouncerVerdict `json:"bouncer_verdicts,omitempty"`
 }
 
 // SessionMetrics aggregates actual usage and response telemetry per session.
@@ -142,6 +160,14 @@ func (m *SessionMetrics) ObserveLLMCall(observation LLMCallObservation) {
 	m.snapshot.RequestCount++
 	m.snapshot.RequestWallTimeMs += float64(observation.Duration) / float64(time.Millisecond)
 	m.snapshot.LatestModel = observation.Model
+	if observation.PrefixFingerprint != "" {
+		if m.snapshot.LatestPrefixFingerprint != "" && m.snapshot.LatestPrefixFingerprint != observation.PrefixFingerprint {
+			m.snapshot.PrefixChangeCount++
+		}
+		m.snapshot.LatestPrefixFingerprint = observation.PrefixFingerprint
+		m.snapshot.LatestPrefixSystemBytes = observation.PrefixSystemBytes
+		m.snapshot.LatestPrefixToolBytes = observation.PrefixToolBytes
+	}
 	if observation.Err != nil {
 		m.snapshot.FailedRequestCount++
 	}
@@ -171,20 +197,24 @@ func (m *SessionMetrics) ObserveLLMCall(observation LLMCallObservation) {
 			promptTokens = int64(observation.Usage.PromptTokens)
 		}
 		m.snapshot.LatestCacheEconomics = &CacheEconomics{
-			Available:    true,
-			RequestID:    observation.RequestID,
-			Model:        observation.Model,
-			PromptTokens: promptTokens,
-			CachedTokens: int64(observation.PromptCache.CachedTokens),
-			CacheHit:     observation.PromptCache.CacheHit,
+			Available:         true,
+			RequestID:         observation.RequestID,
+			Model:             observation.Model,
+			PromptTokens:      promptTokens,
+			CachedTokens:      int64(observation.PromptCache.CachedTokens),
+			CacheHit:          observation.PromptCache.CacheHit,
+			PrefixFingerprint: observation.PrefixFingerprint,
+			PrefixBytes:       observation.PrefixSystemBytes + observation.PrefixToolBytes,
 		}
 	} else {
 		m.snapshot.LatestPromptCache = nil
 		m.snapshot.PromptCacheStatusAvailable = false
 		m.snapshot.LatestCacheEconomics = &CacheEconomics{
-			Available: false,
-			RequestID: observation.RequestID,
-			Model:     observation.Model,
+			Available:         false,
+			RequestID:         observation.RequestID,
+			Model:             observation.Model,
+			PrefixFingerprint: observation.PrefixFingerprint,
+			PrefixBytes:       observation.PrefixSystemBytes + observation.PrefixToolBytes,
 		}
 	}
 }
