@@ -52,15 +52,25 @@ Default `models.json` block:
 "agent_sandbox": {
   "enabled": true,
   "command": "ai-jail",
-  "args": ["--exec", "--network", "--"]
+  "args": ["--exec", "--"]
 }
 ```
+
+Gobot derives the rest per delegated command:
+
+- It declares the harness (`codex-acp`/`codex` -> `codex`, `claude-agent-acp`/`claude` -> `claude`) so ai-jail applies that harness's state mount and model API policy.
+- It grants the harness's filtered model API hosts (`api.openai.com`, `chatgpt.com` for Codex; `api.anthropic.com`, `console.anthropic.com` for Claude) instead of forcing `--network`, which conflicts with a saved filtered-egress project policy.
+- It maps the adapter, its interpreter, and the toolchain root the jail's private home hides, and puts that `bin` on PATH. JS adapters also need their sibling `node_modules`, so the toolchain root is mapped read-only.
+- It disables mise when a PATH override is needed, because ai-jail's mise integration rewrites PATH inside the jail.
+
+A local model server on loopback is not reachable through ai-jail's filtered proxy; delegate with `--network` (or a saved policy without filtered hosts) when the agent must reach `127.0.0.1`. Unrestricted network overrides filtered egress only when no project allow-host list conflicts.
 
 | Variable | Effect |
 | --- | --- |
 | `GOBOT_AGENT_SANDBOX=0\|1` | Explicitly disable or enable the wrapper; any other value fails |
 | `GOBOT_AGENT_SANDBOX_COMMAND` | Replace the launcher |
 | `GOBOT_AGENT_SANDBOX_ARGS` | JSON string array replacing launcher arguments |
+| `GOBOT_AGENT_ADAPTER` | Delegated ACP adapter; empty prefers `claude-agent-acp`, then `codex-acp`, then `gemini-acp` |
 
 `--exec` avoids a nested PTY and status bar. `--network` keeps the delegated
 agent's model API reachable because ai-jail's network posture is off by default;
@@ -73,4 +83,10 @@ When the launcher is absent from `PATH`, Gobot falls back to the unwrapped
 command rather than failing delegation; startup and `/status` report which
 posture is active. The first ai-jail run for an unknown command may use
 restricted defaults and save nothing; run `ai-jail configure <harness>` once
-if the delegated agent needs saved access.
+if the delegated agent needs saved access. Gobot's adapter preference and
+harness declaration make that saved policy apply to `codex-acp`.
+
+Verified end to end on this workstation: `ai-jail configure codex` saved the
+project policy, then Gobot wrapped `codex-acp` in ai-jail and completed a real
+ACP turn against the local `deepseek-v4.1-flash` Responses route, returning
+`pong` (opt-in test `GOBOT_TEST_ACP_DELEGATE=1 go test ./pkg/acp -run TestLiveJailedACPDelegation`).

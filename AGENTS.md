@@ -68,7 +68,7 @@ Read the call path before editing: `cmd/gobot` builds a `LoopContext`, an agent 
 ## Security and execution modes
 
 - Review `pkg/agent/dangerous.go`, `pkg/agent/executor.go`, and the relevant tool before changing approval behavior. Keep validation close to the operation that needs it.
-- Delegated external agents (ACP handoff, `/claude`, `/claude-plan`, the plan-loop fallback, and the Fusion ACP orchestrator) run under ai-jail by default through models.json `agent_sandbox` (`--exec --network --`); `GOBOT_AGENT_SANDBOX=0` opts out. Gobot's own tools keep their own shell sandbox.
+- Delegated external agents (ACP handoff, `/claude`, `/claude-plan`, the plan-loop fallback, and the Fusion ACP orchestrator) run under ai-jail by default through models.json `agent_sandbox` (`--exec --` plus derived harness, filtered API hosts, maps, PATH, and `--no-mise`); `GOBOT_AGENT_SANDBOX=0` opts out and `GOBOT_AGENT_ADAPTER` selects the adapter. Gobot's own tools keep their own shell sandbox.
 - Fusion orchestration is explicit: `/fusion on`, `--orchestrator`, or `GOBOT_ORCHESTRATOR=1`; headless uses `exec --fusion|--orchestrator`. Enabling without configured providers fails closed, and workers cannot delegate further. Headless Fusion approves only its internal `fusion_delegate` dispatch; every other dangerous operation still fails closed.
 - Interactive mode can request approval for dangerous operations. Headless mode sets the security guard to non-interactive; operations that require an unanswered prompt fail closed.
 - Do not bypass the registry or security guard to make a test or loop succeed. Check that tool results remain linked to their originating call and that cancellation reaches the active operation.

@@ -122,8 +122,10 @@ Configure both OpenAI-compatible providers with these environment variables:
 Each Fusion role also accepts `_DIALECT` (`openai` default or `anthropic`).
 ACP orchestrators and every delegated agent Gobot launches (ACP handoff,
 `/claude`, `/claude-plan`, plan fallback) run under ai-jail unless
-`GOBOT_AGENT_SANDBOX=0`; see `docs/orchestrator-mode.md` for the default argv and
-overrides.
+`GOBOT_AGENT_SANDBOX=0`; Gobot declares the adapter's harness, maps the hidden
+adapter/interpreter/toolchain dirs, and grants that harness's filtered API hosts.
+`GOBOT_AGENT_ADAPTER` selects the adapter when several are installed. See
+`docs/orchestrator-mode.md` for the default argv and overrides.
 
 The HTTP endpoint is an HTTP(S) OpenAI-compatible base URL, optionally ending
 in `/v1`; context length must be a positive integer. Configure either the HTTP
