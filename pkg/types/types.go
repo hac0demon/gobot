@@ -118,8 +118,12 @@ type Usage struct {
 }
 
 type TokenDetails struct {
-	CachedTokens    int `json:"cached_tokens,omitempty"`
-	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+	CachedTokens int `json:"cached_tokens,omitempty"`
+	// CacheWriteTokens is the provider-reported prompt-cache write count. The
+	// Anthropic route reports cache_creation_input_tokens separately from
+	// cache_read_input_tokens, so a write is never mistaken for a reuse.
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
 }
 
 type Timings struct {

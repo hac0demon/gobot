@@ -212,6 +212,20 @@ func NewDefaultLLMClient(client *http.Client, baseURL string) *DefaultLLMClient 
 	}
 }
 
+// NewDialectLLMClient selects the explicit wire protocol for an endpoint. The
+// dialect is never inferred from a response body; callers pass the resolved
+// config or CLI value.
+func NewDialectLLMClient(client *http.Client, endpoint, apiKey, dialect string) (types.LLMClient, error) {
+	normalized, err := config.NormalizeDialect(dialect)
+	if err != nil {
+		return nil, err
+	}
+	if normalized == config.DialectAnthropic {
+		return NewAnthropicLLMClient(client, endpoint, apiKey)
+	}
+	return NewProviderLLMClient(client, endpoint, apiKey)
+}
+
 // NewProviderLLMClient creates an OpenAI-compatible client with optional
 // bearer authentication. It validates endpoints before any requests are made.
 func NewProviderLLMClient(client *http.Client, endpoint, apiKey string) (*DefaultLLMClient, error) {
