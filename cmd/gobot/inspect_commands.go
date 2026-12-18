@@ -76,6 +76,19 @@ func (c *inspectCommands) handle(args []string, out io.Writer) (bool, error) {
 			return true, fmt.Errorf("Fusion mode is unavailable")
 		}
 		return true, c.fusion.handle(args, out)
+	case "/orchestrator":
+		if c.fusion == nil {
+			return true, fmt.Errorf("Orchestrator mode is unavailable")
+		}
+		if len(args) != 2 {
+			return true, fmt.Errorf("usage: /orchestrator on|off|status")
+		}
+		return true, c.fusion.handle([]string{"/fusion", args[1]}, out)
+	case "/cache":
+		if len(args) != 1 {
+			return true, fmt.Errorf("usage: /cache")
+		}
+		return true, c.showCache(out)
 	default:
 		return false, nil
 	}
@@ -294,6 +307,57 @@ func (c *inspectCommands) showStatus(out io.Writer) error {
 		}
 	}
 	return writeJSONBounded(out, value)
+}
+
+// showCache reports actual provider cache telemetry joined to the stable
+// request prefix, so a cold turn is attributable instead of guessed.
+func (c *inspectCommands) showCache(out io.Writer) error {
+	if c.metrics == nil {
+		return fmt.Errorf("session metrics are unavailable")
+	}
+	snapshot := c.metrics.Snapshot()
+	type report struct {
+		RequestCount               int                   `json:"request_count"`
+		UsageRequestCount          int                   `json:"usage_request_count"`
+		PromptCacheHitCount        int                   `json:"prompt_cache_hit_count"`
+		PromptCacheTokens          int64                 `json:"prompt_cache_tokens"`
+		PromptCacheStatusAvailable bool                  `json:"prompt_cache_status_available"`
+		PrefixFingerprint          string                `json:"prefix_fingerprint,omitempty"`
+		PrefixSystemBytes          int                   `json:"prefix_system_bytes"`
+		PrefixToolBytes            int                   `json:"prefix_tool_bytes"`
+		PrefixChangeCount          int                   `json:"prefix_change_count"`
+		LatestCacheEconomics       *agent.CacheEconomics `json:"latest_cache_economics,omitempty"`
+		Hint                       string                `json:"hint"`
+	}
+	value := report{
+		RequestCount:               snapshot.RequestCount,
+		UsageRequestCount:          snapshot.UsageRequestCount,
+		PromptCacheHitCount:        snapshot.PromptCacheHitCount,
+		PromptCacheTokens:          snapshot.PromptCacheTokens,
+		PromptCacheStatusAvailable: snapshot.PromptCacheStatusAvailable,
+		PrefixFingerprint:          snapshot.LatestPrefixFingerprint,
+		PrefixSystemBytes:          snapshot.LatestPrefixSystemBytes,
+		PrefixToolBytes:            snapshot.LatestPrefixToolBytes,
+		PrefixChangeCount:          snapshot.PrefixChangeCount,
+		LatestCacheEconomics:       snapshot.LatestCacheEconomics,
+		Hint:                       cacheHint(snapshot),
+	}
+	return writeJSONBounded(out, value)
+}
+
+func cacheHint(snapshot agent.SessionMetricsSnapshot) string {
+	switch {
+	case snapshot.RequestCount == 0:
+		return "no model requests yet"
+	case snapshot.PrefixChangeCount > 0:
+		return "prefix changed during this session; compaction, a prompt edit, or a tool-profile switch reset the warm cache"
+	case !snapshot.PromptCacheStatusAvailable:
+		return "provider reported no cache metadata; reuse cannot be proven for this endpoint"
+	case snapshot.LatestPrefixFingerprint == "":
+		return "prefix fingerprint unavailable"
+	default:
+		return "prefix stable; keep the same system prompt, tool schema, and model to reuse the warm KV cache"
+	}
 }
 
 func (c *inspectCommands) showPins(out io.Writer) error {

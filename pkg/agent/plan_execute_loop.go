@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gobot/pkg/acp"
+	"gobot/pkg/config"
 	"gobot/pkg/types"
 )
 
@@ -112,7 +113,12 @@ func (p *PlanExecuteLoop) Run(ctx context.Context, lctx *LoopContext) error {
 				if err := p.persist(lctx); err != nil {
 					return fmt.Errorf("persist history before ACP delegation: %w", err)
 				}
-				return acp.DelegateTask(ctx, "claude-agent-acp", fmt.Sprintf("%s\n\nRemaining plan steps: %v", plan.Task, plan.Steps[i:]))
+				sandbox := config.AgentSandboxConfig{}
+				if lctx.ModelsConfig != nil {
+					sandbox = lctx.ModelsConfig.AgentSandbox
+				}
+				command := acp.SandboxCommand(sandbox, "claude-agent-acp")
+				return acp.DelegateTaskWithCommand(ctx, command, fmt.Sprintf("%s\n\nRemaining plan steps: %v", plan.Task, plan.Steps[i:]), nil, acp.ClientOptions{})
 			}
 
 			currentStep := plan.Steps[i]

@@ -166,7 +166,11 @@ func handleExternalDelegation(
 	}
 
 	fullPrompt := fmt.Sprintf("%s\n\n%s[USER TASK]:\n%s", systemContext, claudeDirective, prompt)
-	_, _ = agent.PromptACPHandoffDialog(context.Background(), lctx, fullPrompt)
+	sandbox := config.AgentSandboxConfig{}
+	if modelsCfg != nil {
+		sandbox = modelsCfg.AgentSandbox
+	}
+	_, _ = agent.PromptACPHandoffDialog(context.Background(), lctx, fullPrompt, sandbox)
 }
 
 func handleUndoCommand() {
@@ -199,8 +203,12 @@ func handleClaudePlanCommand(
 
 	fullPrompt := fmt.Sprintf("%s\n\n%s[USER FEATURE REQUEST]:\n%s", systemContext, claudePlanDirective, featurePrompt)
 	acpBinary := "claude-agent-acp"
-
-	err := acp.DelegateTask(context.Background(), acpBinary, fullPrompt)
+	sandbox := config.AgentSandboxConfig{}
+	if modelsCfg != nil {
+		sandbox = modelsCfg.AgentSandbox
+	}
+	command := acp.SandboxCommand(sandbox, acpBinary)
+	err := acp.DelegateTaskWithCommand(context.Background(), command, fullPrompt, nil, acp.ClientOptions{})
 	if err != nil {
 		fmt.Printf("\033[31m❌ ACP Claude Planning delegation failed: %v\033[0m\n", err)
 		return

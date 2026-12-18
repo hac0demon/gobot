@@ -36,6 +36,8 @@ func runHeadlessExec(args []string) int {
 	modeFlag := execFlags.String("mode", "auto", "Security mode: auto, accept-edits, plan, manual")
 	timeoutSec := execFlags.Int("timeout", 1200, "Execution timeout in seconds")
 	fusionFlag := execFlags.Bool("fusion", false, "Enable configured Fusion orchestration for this run")
+	orchestratorFlag := execFlags.Bool("orchestrator", false, "Alias for --fusion: run in orchestrator mode")
+	dialectFlag := execFlags.String("dialect", "", "Model API dialect: openai (default) or anthropic")
 	sandboxFlag := execFlags.Bool("sandbox", false, "Contain shell subprocesses in the OS sandbox")
 	sandboxNoNetworkFlag := execFlags.Bool("sandbox-no-network", false, "Disable network access for sandboxed shell subprocesses")
 
@@ -67,14 +69,27 @@ func runHeadlessExec(args []string) int {
 		return 1
 	}
 
+	modelsCfg, err := config.LoadModelsConfig()
+	if err != nil {
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed loading models config: %w", err))
+		return 1
+	}
+	dialect, dialectErr := config.ResolveDialect(*dialectFlag, modelsCfg)
+	if dialectErr != nil {
+		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("invalid model dialect: %w", dialectErr))
+		return 1
+	}
 	if *outputFormat == "stream-json" {
 		emitter.Emit(events.EventSessionStart, map[string]string{
 			"mode":          *modeFlag,
 			"output":        *outputFormat,
+			"dialect":       dialect,
 			"shell_sandbox": formatShellSandboxStatus(sandboxConfig),
+			"agent_sandbox": modelsCfg.AgentSandbox.Describe(),
 		})
 	} else if *outputFormat == "text" {
 		fmt.Fprintln(os.Stderr, formatShellSandboxStatus(sandboxConfig))
+		fmt.Fprintln(os.Stderr, modelsCfg.AgentSandbox.Describe())
 	}
 
 	// 1. Validate Input Source
@@ -84,15 +99,17 @@ func runHeadlessExec(args []string) int {
 		return 1
 	}
 
-	// 3. System Initialization
-	modelsCfg, err := config.LoadModelsConfig()
-	if err != nil {
-		emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("failed loading models config: %w", err))
-		return 1
-	}
-
 	client := agent.NewConfiguredHTTPClient(*timeoutSec)
-	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
+	defaultLLMClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
+	var llmClient types.LLMClient = defaultLLMClient
+	if dialect == config.DialectAnthropic {
+		anthropicClient, anthropicErr := agent.NewAnthropicLLMClient(client, agent.GetBaseURL(), strings.TrimSpace(os.Getenv("GOBOT_LLM_API_KEY")))
+		if anthropicErr != nil {
+			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("configure Anthropic model client: %w", anthropicErr))
+			return 1
+		}
+		llmClient = anthropicClient
+	}
 
 	// Resolve tiers against the connected provider so a single-model backend is
 	// used as-is rather than a configured Gemma tier it does not serve.
@@ -103,8 +120,9 @@ func runHeadlessExec(args []string) int {
 	}
 	targetModel := tiers.ActiveModel
 	maxCtx := tiers.ContextLength
+	fusionEnabled := *fusionFlag || *orchestratorFlag || orchestratorRequested(false)
 	var fusionMode *fusionSession
-	if *fusionFlag {
+	if fusionEnabled {
 		acpCommand, acpConfigured, acpErr := loadFusionACPCommand()
 		if acpErr != nil {
 			emitHeadlessError(emitter, stdout, *outputFormat, acpErr)
@@ -148,7 +166,7 @@ func runHeadlessExec(args []string) int {
 		return 1
 	}
 	defer func() { _ = shellJobs.Close() }()
-	if *fusionFlag {
+	if fusionEnabled {
 		workspaceRoot, rootErr := os.Getwd()
 		if rootErr != nil {
 			emitHeadlessError(emitter, stdout, *outputFormat, fmt.Errorf("resolve workspace root: %w", rootErr))
@@ -164,6 +182,7 @@ func runHeadlessExec(args []string) int {
 			return 1
 		}
 		fusionMode.apply(loopCtx)
+		allowHeadlessFusionDelegation(loopCtx.Security)
 	}
 	// A single-model provider has no bigger tier to escalate to, so record the
 	// thinking levels this model supports for in-session deepening.

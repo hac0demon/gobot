@@ -45,6 +45,8 @@ func main() {
 	resumeFlag := flag.Bool("resume", false, "Interactive menu to select and resume a previous session")
 	sandboxFlag := flag.Bool("sandbox", false, "Contain shell subprocesses in the OS sandbox")
 	sandboxNoNetworkFlag := flag.Bool("sandbox-no-network", false, "Disable network access for sandboxed shell subprocesses")
+	dialectFlag := flag.String("dialect", "", "Model API dialect: openai (default) or anthropic")
+	orchestratorFlag := flag.Bool("orchestrator", false, "Start in Fusion orchestrator mode using the configured Fusion providers")
 
 	// 2. Discover available MCP servers and register dynamic --mcp-<name> flags BEFORE flag.Parse()
 	mcpManager := mcp.NewManager()
@@ -71,6 +73,11 @@ func main() {
 	if err != nil {
 		fmt.Printf("\033[33m[Warning] Models config error: %v. Using defaults.\033[0m\n", err)
 	}
+	dialect, err := config.ResolveDialect(*dialectFlag, modelsCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid model dialect: %v\n", err)
+		os.Exit(2)
+	}
 	sandboxConfig, err := config.ResolveShellSandboxConfig(*sandboxFlag, *sandboxNoNetworkFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Invalid shell sandbox configuration: %v\n", err)
@@ -91,7 +98,16 @@ func main() {
 	}
 
 	client := agent.NewConfiguredHTTPClient(*timeoutSec)
-	llmClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
+	defaultLLMClient := agent.NewDefaultLLMClient(client, agent.GetBaseURL())
+	llmClient := types.LLMClient(defaultLLMClient)
+	if dialect == config.DialectAnthropic {
+		anthropicClient, err := agent.NewAnthropicLLMClient(client, agent.GetBaseURL(), strings.TrimSpace(os.Getenv("GOBOT_LLM_API_KEY")))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Could not configure Anthropic model client: %v\n", err)
+			os.Exit(1)
+		}
+		llmClient = anthropicClient
+	}
 
 	// Resolve every configured tier against the models this provider can actually
 	// serve, so a single-model backend is used as-is instead of a Gemma-only tier.
@@ -200,7 +216,7 @@ func main() {
 	// it already classified as dangerous; any YES/uncertainty/timeout/absent route
 	// still prompts. The guard remains the sole authority. A dedicated client is
 	// used so bouncer traffic never inherits the main client's timeout mutations.
-	if safetyRoute, safetyErr := agent.ResolveAuxRoute(modelsCfg, config.AuxSafety, llmClient, modelID, nil, 15); safetyErr != nil {
+	if safetyRoute, safetyErr := agent.ResolveAuxRoute(modelsCfg, config.AuxSafety, defaultLLMClient, modelID, nil, 15); safetyErr != nil {
 		fmt.Printf("\033[33m[Warning] Safety bouncer route unavailable: %v. Dangerous calls will always prompt.\033[0m\n", safetyErr)
 	} else if safetyRoute.Slot == string(config.AuxSafety) {
 		security.SetSafetyBouncer(agent.NewSafetyBouncer(safetyRoute, func() string {
@@ -228,12 +244,26 @@ func main() {
 	}
 	inspector.fusion = fusionCommand
 	inspector.syncFusion = fusionMode.apply
+	if orchestratorRequested(*orchestratorFlag) {
+		if mode := security.GetMode(); mode != agent.ModeAuto {
+			fusionMode.workerMode = &mode
+		}
+		if err := fusionMode.enable(); err != nil {
+			fmt.Fprintf(os.Stderr, "Orchestrator mode: %v\n", err)
+			fmt.Fprintln(os.Stderr, "Configure GOBOT_FUSION_ORCHESTRATOR_* and GOBOT_FUSION_WORKER_* (or GOBOT_FUSION_ORCHESTRATOR_ACP_COMMAND) before enabling orchestrator mode.")
+			os.Exit(1)
+		}
+		fmt.Println("🧠 Orchestrator mode enabled: this session plans and delegates; workers cannot delegate further.")
+	}
 
 	ctxManager := gobotCtx.NewContextManager(*maxMsgs, maxContextLength, client, agent.GetBaseURL(), promptManager)
 	fmt.Println("==================================================")
-	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \033[1m%d\033[0m\n", agent.GetBaseURL(), modelID, maxContextLength)
+	fmt.Printf("✔ Connection:   %s 📦 Active Model: \033[1m%s\033[1m Context: \033[1m%d\033[0m Dialect: %s\n", agent.GetBaseURL(), modelID, maxContextLength, dialect)
 	fmt.Printf("🛠️  Active Tools: \033[1m%d Registered (%d MCP Tools)\033[0m\n", len(registry.GetDefinitions()), mcpCount)
 	fmt.Printf("🧱 %s\n", formatShellSandboxStatus(sandboxConfig))
+	if modelsCfg != nil {
+		fmt.Printf("🤖 %s\n", modelsCfg.AgentSandbox.Describe())
+	}
 	fmt.Printf("💻 Skills:       %d Loaded | 📜 Session: \033[36m%s\033[0m (%d msgs)\n", len(discoveredSkills), sessionID, len(messages))
 	fmt.Println("--------------------------------------------------")
 	fmt.Println("⚡ Modes Available (Press Shift-Tab to switch):")
@@ -417,7 +447,8 @@ func main() {
 				fmt.Println("Ctrl+G edits the current draft. /edit [text] opens the editor and returns a draft for review; both require an interactive terminal.")
 				fmt.Println("/copy [code] copies the latest assistant answer or its last fenced code block. /last pages the complete latest tool result.")
 				fmt.Println("/diff, /context, /status inspect the current session. /pin @path[:L1-L2], /unpin, /pins manage context references.")
-				fmt.Println("/fusion on|off|status enables explicit Fusion orchestration, disables it, or reports provider/task status.")
+				fmt.Println("/fusion on|off|status enables explicit Fusion orchestration, disables it, or reports provider/task status. /orchestrator is its alias.")
+				fmt.Println("/cache reports actual prompt-cache reuse and whether the request prefix stayed stable.")
 				fmt.Println("/tools [full|compact|enable NAME|list], /fork [label], /worktree <path> [branch] or /worktree <path> --new <branch].")
 				fmt.Println("Up/Down: history | Ctrl+R: search | Ctrl+J: newline | Enter: submit | Ctrl+A/E: start/end | Ctrl+W/U/K: edit line")
 				fmt.Println("During a turn, submitted text is queued at the next completed tool batch. Ctrl+C cancels the current turn and keeps its history.")

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gobot/pkg/acp"
+	"gobot/pkg/config"
 	"gobot/pkg/types"
 
 	"golang.org/x/sys/unix"
@@ -144,7 +145,7 @@ func GenerateHandoffDocument(ctx context.Context, lctx *LoopContext, targetPath 
 
 // PromptACPHandoffDialog presents the 4-option menu before triggering ACP delegation.
 // Returns (shouldResume bool, err error). If shouldResume is true, the caller must 'continue' the loop.
-func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt string) (bool, error) {
+func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt string, sandbox config.AgentSandboxConfig) (bool, error) {
 	drainHandoffStdin()
 
 	fmt.Println("\n\033[35m🤝 [DELEGATION REQUEST]: Task requires external agent handoff.\033[0m")
@@ -165,7 +166,8 @@ func PromptACPHandoffDialog(ctx context.Context, lctx *LoopContext, prompt strin
 		goal, history := BuildCleanHandoffContext(lctx, prompt)
 		acpPrompt := fmt.Sprintf("TASK SPECIFICATION:\n%s\n\nRECENT CONTEXT & ATTEMPTS:\n%s\n\nINSTRUCTION: Please take over and complete this task in the current project codebase.", goal, history)
 
-		err := acp.DelegateTask(ctx, "claude-agent-acp", acpPrompt)
+		command := acp.SandboxCommand(sandbox, "claude-agent-acp")
+		err := acp.DelegateTaskWithCommand(ctx, command, acpPrompt, nil, acp.ClientOptions{})
 		// Return FALSE because we handed off to Claude, local GoBot loop should stop
 		return false, err
 

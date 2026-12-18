@@ -28,7 +28,7 @@ type fusionOrchestrator interface {
 type fusionOrchestratorFactory func(*http.Client, config.FusionEndpointConfig) (fusionOrchestrator, error)
 
 type httpFusionOrchestrator struct {
-	client  *agent.DefaultLLMClient
+	client  types.LLMClient
 	model   string
 	context int
 	label   string
@@ -40,7 +40,7 @@ func (p *httpFusionOrchestrator) ContextLength() int         { return p.context 
 func (p *httpFusionOrchestrator) Label() string              { return p.label }
 
 func newHTTPFusionOrchestrator(client *http.Client, endpoint config.FusionEndpointConfig) (fusionOrchestrator, error) {
-	provider, err := agent.NewProviderLLMClient(client, endpoint.Endpoint, endpoint.APIKey)
+	provider, err := agent.NewDialectLLMClient(client, endpoint.Endpoint, endpoint.APIKey, endpoint.Dialect)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +125,13 @@ func (s *fusionSession) configure() error {
 	if err != nil {
 		return err
 	}
+	if command != nil && s.modelsConfig != nil {
+		path, args, applied := s.modelsConfig.AgentSandbox.WrapCommand(command.Path, command.Args)
+		command = &acp.Command{Path: path, Args: args}
+		if applied {
+			fmt.Printf("🤖 Delegated agents run under %s\n", s.modelsConfig.AgentSandbox.Describe())
+		}
+	}
 	var orchestrator fusionOrchestrator
 	if acpConfigured {
 		if cfg.Orchestrator.Endpoint != "" || cfg.Orchestrator.Model != "" || cfg.Orchestrator.ContextLength > 0 {
@@ -145,7 +152,7 @@ func (s *fusionSession) configure() error {
 	}
 	factory := agent.FusionWorkerFactoryFunc(func(ctx context.Context, task agent.FusionTask) (*agent.FusionWorker, error) {
 		workerClient := agent.NewConfiguredHTTPClient(s.timeoutSeconds)
-		provider, err := agent.NewProviderLLMClient(workerClient, cfg.Worker.Endpoint, cfg.Worker.APIKey)
+		provider, err := agent.NewDialectLLMClient(workerClient, cfg.Worker.Endpoint, cfg.Worker.APIKey, cfg.Worker.Dialect)
 		if err != nil {
 			return nil, fmt.Errorf("configure Fusion worker provider: %w", err)
 		}
@@ -163,7 +170,7 @@ func (s *fusionSession) configure() error {
 		if err != nil {
 			return nil, err
 		}
-		workerContext.CtxManager = gobotCtx.NewContextManager(s.maxMessages, cfg.Worker.ContextLength, workerClient, provider.BaseURL, workerContext.PromptManager)
+		workerContext.CtxManager = gobotCtx.NewContextManager(s.maxMessages, cfg.Worker.ContextLength, workerClient, cfg.Worker.Endpoint, workerContext.PromptManager)
 		workerContext.DisableEscalation = true
 		return &agent.FusionWorker{
 			Loop: agent.NewReActLoop(10), Context: workerContext,
@@ -286,14 +293,23 @@ func (s *fusionSession) status(out io.Writer) error {
 		Configured       bool                       `json:"configured"`
 		OrchestratorMode string                     `json:"orchestrator_mode,omitempty"`
 		ACPCommand       string                     `json:"acp_command,omitempty"`
+		AgentSandbox     string                     `json:"agent_sandbox,omitempty"`
 		Orchestrator     endpointStatus             `json:"orchestrator"`
 		Worker           endpointStatus             `json:"worker"`
 		Tasks            []agent.FusionTaskSnapshot `json:"tasks,omitempty"`
 	}
 	value := status{Enabled: s.enabled}
+	if s.modelsConfig != nil {
+		value.AgentSandbox = s.modelsConfig.AgentSandbox.Describe()
+	}
 	command, acpConfigured, err := loadFusionACPCommand()
 	if err != nil {
 		return err
+	}
+	if command != nil && s.modelsConfig != nil {
+		path, args, applied := s.modelsConfig.AgentSandbox.WrapCommand(command.Path, command.Args)
+		command = &acp.Command{Path: path, Args: args}
+		_ = applied
 	}
 	if acpConfigured {
 		value.OrchestratorMode = "acp"
