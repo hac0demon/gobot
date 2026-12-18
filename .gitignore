@@ -22,6 +22,9 @@ coverage.txt
 **/.gobot/hook_runs.jsonl
 # Go tests run inside cmd/gobot and materialize embedded default prompts there.
 /cmd/gobot/.gobot/
+# ai-jail project marker/config created by configure or delegated runs.
+.ai-jail
+.ai-jail/
 
 # Local per-dev tooling / indexes (not shared team config).
 /.codegraph/
