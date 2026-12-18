@@ -38,7 +38,9 @@ not submit it.
 | /diff | Show bounded staged and unstaged unified diffs, untracked paths, and the latest captured checkpoint status. |
 | /context | Show estimated context token parts, selected tool schema cost, and the last selected attachments. |
 | /status | Show durable task state, actual model usage/cache metrics, shell job counts, and shell sandbox policy. |
+| /cache | Report actual prompt-cache reuse and whether the request prefix stayed stable. |
 | /fusion on\|off\|status | Explicitly enable or disable Fusion mode for this session, or inspect provider and delegated-task status. |
+| /orchestrator on\|off\|status | Alias for `/fusion`; enables, disables, or reports orchestrator mode. |
 | /pin @path[:Lstart-Lend] | Persist a workspace file or line range as context. Paths with spaces can be quoted, for example `@"src/my file.go":L4-L20`. |
 | /unpin @path[:Lstart-Lend] | Remove a pinned context file or range. |
 | /pins | List persistent context pins. |
@@ -51,7 +53,7 @@ While a model turn is running, the terminal remains the only owner of stdin.
 Submitted prompts are queued and consumed between complete tool-call/result
 batches, after the batch is persisted. The queue is FIFO and bounded to 16
 items and 1 MiB total. `/diff`, `/context`, `/status`, `/pins`, `/tools`,
-`/pin`, `/unpin`, and `/fusion` can run at those same safe points. If a turn ends before
+`/pin`, `/unpin`, `/fusion`, `/orchestrator`, and `/cache` can run at those same safe points. If a turn ends before
 queued input reaches a safe point, that input is returned to the interactive
 prompt for the next turn.
 An unsubmitted draft remains in the editor when the turn finishes or Ctrl+C
@@ -96,12 +98,15 @@ needs an approval it cannot request.
 
 ## Fusion mode
 
-Fusion mode is opt-in. In an interactive session use `/fusion on` to route
-orchestration to the configured HTTP provider or explicitly configured ACP
-adapter and expose the Fusion delegate tool; `/fusion off` restores the
-ordinary local model path. `/fusion status` reports whether the mode is active,
-the configured orchestrator and worker model/endpoints, and delegated task
-state. API keys are never shown.
+Fusion mode is opt-in. In an interactive session use `/fusion on` (or the
+`/orchestrator on` alias) to route orchestration to the configured HTTP provider
+or explicitly configured ACP adapter and expose the Fusion delegate tool;
+`/fusion off` restores the ordinary local model path. `/fusion status` reports
+whether the mode is active, the configured orchestrator and worker
+model/endpoints, the delegated-agent sandbox, and delegated task state. API keys
+are never shown. `--orchestrator` at startup and `GOBOT_ORCHESTRATOR=1` select
+the same mode without a slash command; `gobot exec --fusion|--orchestrator`
+does so for one headless run. See `docs/orchestrator-mode.md`.
 The mode can be changed while a turn is running; queued `/fusion` commands are
 recorded at the next safe point and take effect on the next turn. Any following
 queued prompt remains at the prompt until that next turn starts.
@@ -113,6 +118,12 @@ Configure both OpenAI-compatible providers with these environment variables:
 | HTTP orchestrator | `GOBOT_FUSION_ORCHESTRATOR_ENDPOINT`, `GOBOT_FUSION_ORCHESTRATOR_MODEL`, `GOBOT_FUSION_ORCHESTRATOR_CONTEXT_LENGTH` | `GOBOT_FUSION_ORCHESTRATOR_API_KEY` |
 | ACP orchestrator | `GOBOT_FUSION_ORCHESTRATOR_ACP_COMMAND` | `GOBOT_FUSION_ORCHESTRATOR_ACP_ARGS` as a JSON string array |
 | Worker | `GOBOT_FUSION_WORKER_ENDPOINT`, `GOBOT_FUSION_WORKER_MODEL`, `GOBOT_FUSION_WORKER_CONTEXT_LENGTH` | `GOBOT_FUSION_WORKER_API_KEY` |
+
+Each Fusion role also accepts `_DIALECT` (`openai` default or `anthropic`).
+ACP orchestrators and every delegated agent Gobot launches (ACP handoff,
+`/claude`, `/claude-plan`, plan fallback) run under ai-jail unless
+`GOBOT_AGENT_SANDBOX=0`; see `docs/orchestrator-mode.md` for the default argv and
+overrides.
 
 The HTTP endpoint is an HTTP(S) OpenAI-compatible base URL, optionally ending
 in `/v1`; context length must be a positive integer. Configure either the HTTP

@@ -43,6 +43,7 @@ Read the call path before editing: `cmd/gobot` builds a `LoopContext`, an agent 
 
 - `types.Message` is the canonical history format. Keep assistant `tool_calls`, matching `tool_call_id` tool results, and `reasoning_content` in their separate fields. Do not convert tool results into user messages or discard assistant calls during request preparation.
 - Model protocols are chosen by explicit profiles in `pkg/config/model_profiles.go`. Gemma uses its native `<|tool_call>…<tool_call|>` syntax, Mellum uses Hermes-style `<tool_call>JSON</tool_call>`, and supported Qwen versions use their native XML-like tool-call format. API tool arguments remain JSON strings; the server converts them at its template boundary.
+- The wire protocol is selected explicitly by `--dialect`, `GOBOT_MODEL_DIALECT`, or models.json `dialect` (flag > env > file > `openai`). `pkg/agent/anthropic_client.go` speaks `/v1/messages` for DeepSeek with thinking and `tool_use` blocks, two `cache_control` breakpoints, and cache-write/read accounting; the `deepseek` profile keeps reasoning. Never infer a dialect from response text.
 - Only a complete, valid, explicit protocol block may become a tool call. Bare JSON, shell examples, markdown fences, reasoning examples, and malformed/truncated blocks are inert. Structured API `tool_calls` remain authoritative.
 - Keep reasoning separate from user-visible content. Do not run broad tag or regex cleanup over code, tool arguments, or examples.
 - Streaming deltas are display-only. Keep content and reasoning separate, and execute tools only from the completed canonical response after protocol validation and registry/security checks. A callback or partial protocol block is never authoritative tool input.
@@ -51,6 +52,7 @@ Read the call path before editing: `cmd/gobot` builds a `LoopContext`, an agent 
 ## Context, tool results, and recovery
 
 - Context estimates include message content, reasoning, tool calls/arguments, and tool schemas. Keep tool-call/result groups together, preserve system/developer instructions and the latest user goal, and pass the caller's context for cancellation.
+- `FingerprintSessionPrefix` digests the stable model/system/tool prefix, and `SessionMetrics` counts prefix resets; `/cache` reports actual reuse and attributes a cold turn to a prefix change. Cache breakpoints are markers, not prefix content, and missing provider counters stay unavailable rather than zero.
 - `/context` and attachment token counts are heuristic estimates; keep them labeled as estimates. Response usage, timing, and prompt-cache fields are actual provider metadata only when supplied; missing fields mean unavailable, not a measured zero or cache miss. Pinned context is session-scoped and must stay inside the workspace, preserve quoted-path/line-range parsing, and pass readability and budget checks before persistence.
 - Tool profile state is shared across loop copies and persisted per session. A profile or enabled-tool change changes the request schemas/prefix; keep that state synchronized and do not interpret schema availability as security authorization.
 - Interactive input queued during generation is consumed only at the loop's `AtSafePoint`, after the previous tool-call batch is fully paired and persisted. The active loop remains the sole writer of canonical history; preserve queued input on validation or persistence failure and propagate cancellation.
@@ -66,6 +68,8 @@ Read the call path before editing: `cmd/gobot` builds a `LoopContext`, an agent 
 ## Security and execution modes
 
 - Review `pkg/agent/dangerous.go`, `pkg/agent/executor.go`, and the relevant tool before changing approval behavior. Keep validation close to the operation that needs it.
+- Delegated external agents (ACP handoff, `/claude`, `/claude-plan`, the plan-loop fallback, and the Fusion ACP orchestrator) run under ai-jail by default through models.json `agent_sandbox` (`--exec --network --`); `GOBOT_AGENT_SANDBOX=0` opts out. Gobot's own tools keep their own shell sandbox.
+- Fusion orchestration is explicit: `/fusion on`, `--orchestrator`, or `GOBOT_ORCHESTRATOR=1`; headless uses `exec --fusion|--orchestrator`. Enabling without configured providers fails closed, and workers cannot delegate further. Headless Fusion approves only its internal `fusion_delegate` dispatch; every other dangerous operation still fails closed.
 - Interactive mode can request approval for dangerous operations. Headless mode sets the security guard to non-interactive; operations that require an unanswered prompt fail closed.
 - Do not bypass the registry or security guard to make a test or loop succeed. Check that tool results remain linked to their originating call and that cancellation reaches the active operation.
 - Project hooks are explicit opt-in configuration in `.gobot/hooks.json`; commands run as argv arrays, never through a shell (the Claude/Codex nested form accepts a `command` string, but it is parsed into argv and shell metacharacters are rejected). `after_edit`, `before_complete`, and `user_prompt_submit` are supported. Authorize hooks through the same security guard; headless mode must fail closed if a hook cannot be authorized. Hook failures block loop progress or the completion gate; an `after_edit` failure does not undo an edit already made. `after_edit` is limited to supported file-edit tools; do not claim shell changes trigger it. `user_prompt_submit` fires before the model sees a submitted prompt: it reads stdin JSON, may inject stdout `additionalContext`/`systemMessage`, and exit code 2 or `"continue": false` blocks the prompt.
@@ -103,6 +107,10 @@ python3 -m unittest discover -s server/tests -p 'test_*.py'
 # Optional real MLX cache snapshot smoke test (requires GOBOT_TEST_MLX=1,
 # installed MLX/MLX-LM, and a working Apple Metal runtime)
 GOBOT_TEST_MLX=1 python3 -m unittest discover -s server/tests -p 'test_mlx_cache_snapshot_smoke.py'
+
+# Opt-in live Anthropic Messages check (no model load unless the endpoint serves one)
+GOBOT_TEST_ANTHROPIC_ENDPOINT=http://127.0.0.1:8080/v1 \
+  go test ./pkg/agent -run TestLiveAnthropicEndpoint -v
 
 # Local evaluation harness tests
 python3 -m unittest scripts.test_eval_local
